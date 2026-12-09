@@ -4,7 +4,7 @@ Ladle plans lunch and dinner for one home in India, shows the cook today's meal 
 
 ## Current state
 
-H0 (setup) is in this PR: repo files, public specs, tooling and CI; `app/` is an empty package. Gates A to D passed; Gate E: #1 to #9 marked `ready` (9 Dec). Next ready issues: H1, H7, H8, H9, H10 (wave 1, guards); every build issue waits for them. Update this section in every PR.
+H0 (setup) is in this PR: repo files, public specs, tooling and CI; `app/` is an empty package. Gates A to D passed; Gate E: #1 to #9 marked `ready` (9 Dec). Next ready issues: H1, H7, H8, H9, H10 (wave 1, guards); every build issue waits for them. 🆕 H9 personal-data check (`harness/pii_check.py`, CI step on PRs) is in PR for #8. Update this section in every PR.
 
 ## Read first
 
@@ -47,4 +47,5 @@ Each command is run once in the setup PR and kept exact; anything not built yet 
 - Unit and acceptance, no network, everything faked: `pytest -q --ignore=acceptance/e2e`
 - Kitchen E2E: `pytest acceptance/e2e -q` with Playwright (not built yet; issue K2 adds Playwright, the exact flags and a path-filtered CI job)
 - Acceptance guard: `python harness/acceptance_guard.py` (not built yet; harness issue H1)
+- 🆕 Personal-data check (H9): `python harness/pii_check.py --base origin/main --head HEAD`. CI runs it on every PR. A synthetic fixture that must hold such data is listed in `acceptance/fixtures/SYNTHETIC` by the test author.
 - Paid, not part of "every command": evals with the test key, only when the issue's eval type includes a model set: `python evals/run.py --step <name>` (not built yet). The cap comes from `evals/caps.yaml` (his; seeded from tech-design 16.2 plus a per-issue eval cap); `--cap` can only lower it. The report is written by `run.py` with the run ID, commit and prompt hash, never by hand; only scores and case IDs are posted to the PR, never case text.
