@@ -1,0 +1,1 @@
+"""Ladle application package."""
