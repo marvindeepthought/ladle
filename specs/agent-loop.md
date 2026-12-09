@@ -20,7 +20,7 @@ Goal (linked to a PRD or tech-design section), acceptance criteria as checks (wh
 
 ## Protected tests
 
-`acceptance/` is written only by the test author, whose commits carry `Ladle-Role: test-author`. The acceptance guard (harness issue H1, not built yet) will fail CI when a commit without the trailer touches it. Until then the reviewer checks every commit touching `acceptance/` for the trailer, and Kirushanth's merge is the backstop. If a builder thinks a test is wrong, it stops and reports; the fix goes back through the test author and, if it changes a criterion, through Kirushanth.
+`acceptance/` is written only by the test author, whose commits carry `Ladle-Role: test-author`. 🆕 The acceptance guard (`harness/acceptance_guard.py`, H1) fails CI when a commit in the PR without the trailer touches it; a test-author commit that also touches other files is a warning the reviewer judges. The reviewer still checks every commit touching `acceptance/`, and Kirushanth's merge is the backstop. If a builder thinks a test is wrong, it stops and reports; the fix goes back through the test author and, if it changes a criterion, through Kirushanth.
 
 ## Two kinds of evals
 

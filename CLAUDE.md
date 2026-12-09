@@ -4,7 +4,7 @@ Ladle plans lunch and dinner for one home in India, shows the cook today's meal 
 
 ## Current state
 
-H0 (setup) is in this PR: repo files, public specs, tooling and CI; `app/` is an empty package. Gates A to D passed; Gate E: #1 to #9 marked `ready` (9 Dec). Next ready issues: H1, H7, H8, H9, H10 (wave 1, guards); every build issue waits for them. Update this section in every PR.
+H0 (setup) merged: repo files, public specs, tooling and CI; `app/` is an empty package. H1 (acceptance guard, `harness/acceptance_guard.py` plus a CI step) is in this PR. Gates A to D passed; Gate E: #1 to #9 marked `ready` (9 Dec). Next ready issues: H1, H7, H8, H9, H10 (wave 1, guards); every build issue waits for them. Update this section in every PR.
 
 ## Read first
 
@@ -40,11 +40,11 @@ Always his (full list in `specs/gates.md`): specs and locked decisions; eval set
 
 ## Commands
 
-Each command is run once in the setup PR and kept exact; anything not built yet says which issue builds it. Python 3.12; install with `pip install -e ".[dev]"`. CI runs the first three on every PR (`.github/workflows/ci.yml`, job `checks`).
+Each command is run once in the setup PR and kept exact; anything not built yet says which issue builds it. Python 3.12; install with `pip install -e ".[dev]"`. CI runs the first three and the acceptance guard on every PR (`.github/workflows/ci.yml`, job `checks`).
 
 - Lint and format: `ruff check . && ruff format --check .`
-- Types: `mypy app`
+- Types: `mypy app harness`
 - Unit and acceptance, no network, everything faked: `pytest -q --ignore=acceptance/e2e`
 - Kitchen E2E: `pytest acceptance/e2e -q` with Playwright (not built yet; issue K2 adds Playwright, the exact flags and a path-filtered CI job)
-- Acceptance guard: `python harness/acceptance_guard.py` (not built yet; harness issue H1)
+- Acceptance guard: `python harness/acceptance_guard.py` (defaults to `origin/main..HEAD`; CI passes `--base` and `--head` from the PR, pull requests only; exit 1 names each commit that touches `acceptance/` without `Ladle-Role: test-author`)
 - Paid, not part of "every command": evals with the test key, only when the issue's eval type includes a model set: `python evals/run.py --step <name>` (not built yet). The cap comes from `evals/caps.yaml` (his; seeded from tech-design 16.2 plus a per-issue eval cap); `--cap` can only lower it. The report is written by `run.py` with the run ID, commit and prompt hash, never by hand; only scores and case IDs are posted to the PR, never case text.

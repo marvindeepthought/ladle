@@ -11,7 +11,8 @@ Status: Locked 8 Dec 2026. Each entry is added in the PR that creates it. Format
 | Voice notes not understood | Text first for v1 | A household member prefers voice |
 | One machine, one SQLite file; a host failure means restoring last night's backup | Cost and simplicity | Data loss of a day hurts |
 | Merge rules rely on the `protect-main` ruleset (PR, 1 approval, no bypass), set 8 Dec | Every merge is Kirushanth's | Ruleset changed or lapses (H10 checks monthly) |
-| Acceptance guard not built yet; until H1, protection is the reviewer's trailer check plus his merge | Guard is the first harness issue | H1 merged |
+| 🆕 The acceptance guard (H1) runs only on pull requests, and only blocks a merge once its job is a required check | Direct pushes to `main` are blocked by `protect-main`; Kirushanth adds the check after merging H1 | The ruleset changes or the check is not required |
+| 🆕 A PR can edit the guard or `ci.yml` to switch itself off | `harness/` and workflows are high-risk merges (gates.md); the reviewer checks every workflow and harness edit | An agent edits the guard outside its own issue |
 | The `Ladle-Role` trailer can be copied: the guard stops mistakes, not a determined cheater | Reviewer and his merge cover the rest | Never, by design |
 | Household activity is tracked only as bot_message per person per day (prd 8.1) | Two users | v2 needs engagement data |
 | 🆕 The test Anthropic key is an environment variable (`LADLE_TEST_ANTHROPIC_KEY`) in the cloud environment, readable by any session there; network secrets do not cover api.anthropic.com (verified, code.claude.com cloud-environments, 8 Dec) | $40 monthly limit on the separate test workspace caps the damage; prod key lives only in Fly secrets | Network secrets support api.anthropic.com, or the key leaks |
