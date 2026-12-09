@@ -2,7 +2,7 @@ Public copy; the private original is in project files.
 
 # Ladle issues (stage 11)
 
-Status: 🆕 draft, 9 Dec 2026, revised after one fresh-context review. Filed on GitHub only after Kirushanth reviews this file; he alone applies `ready` (Gate E).
+Status: reviewed by Kirushanth 9 Dec 2026; filed as GitHub issues #1 to #59. He applies `ready` (Gate E; #1 to #9 marked 9 Dec).
 
 Criterion IDs (K, W, I, S, B, G, A, C, D) are the checks in prd.md section 12, section 13 and tech-design 16.4; each lives in exactly one issue. G tests not listed sit inside the B/I/C test they map to (tech-design 16.4). Issue text on GitHub is public: IDs and spec links only, no household data.
 
@@ -119,7 +119,7 @@ Every criterion in the issue is a test in `acceptance/`, written by the test aut
 | C4 | Bake-off: computer use vs browser use | D8 | C3 | model set |
 | C5 | Live capture | C4 | C4, L1 | live |
 
-## Not filed: needs a Locked line from Kirushanth
+## Dropped for v1 (decisions.md, 9 Dec)
 
 H2 risk-label rule, H3 merge enforcer, H4 daily digest, H5 direct-push alert, H6 rollback rehearsal: they only switch on auto-merge, which would end at go-live anyway (decisions.md, 8 Dec), and the ruleset already blocks direct pushes. H10 takes over the monthly hardening check. Dropping them changes gates.md.
 

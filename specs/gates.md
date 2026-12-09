@@ -10,7 +10,7 @@ Only Kirushanth approves, and only in his own words in the project or a choice h
 | --- | --- |
 | Specs and any change to a locked decision | prd.md, tech-design.md, cost-estimate.md, any `Locked:` line, pass bars in `evals/bars.yaml`, eval caps in `evals/caps.yaml` |
 | Which issues are `ready`, and paid eval runs | He applies `ready` from his own account and asks for paid eval runs in words; agents use their own GitHub identity, never his token; builders check who applied a label and stop otherwise |
-| High-risk merges (all merges until the merge policy goes live; the first PR is always his) | migrations; bot auth and the allow-list; proposals and Confirm; `llm.py` caps and model, effort and max_tokens per purpose; secrets; new hosts; `acceptance/`; `evals/` data, labels and `bars.yaml`; `harness/`; workflows; `evals/caps.yaml`; capture allow-list; dependency pins; `.gitignore`; the files that govern agents (`CLAUDE.md`, `specs/*`, `.claude/agents/*`). The risk-label rule defaults to high for anything it can't classify |
+| High-risk merges (every merge is his for all of v1) | migrations; bot auth and the allow-list; proposals and Confirm; `llm.py` caps and model, effort and max_tokens per purpose; secrets; new hosts; `acceptance/`; `evals/` data, labels and `bars.yaml`; `harness/`; workflows; `evals/caps.yaml`; capture allow-list; dependency pins; `.gitignore`; the files that govern agents (`CLAUDE.md`, `specs/*`, `.claude/agents/*`) |
 | Anything that spends money or raises a cap | the $14 month cap, Console limits, the test workspace limit, Fly plan |
 | New accounts or services | Anthropic workspaces, Telegram bot (BotFather), Fly.io, backup bucket, uptime checker, TTS provider, Jev |
 | New network hosts or secrets | api.telegram.org, api.anthropic.com, TTS host, bucket host, blinkit.com and swiggy.com for capture (tech-design 10), the Playwright browser download host for CI |
@@ -32,7 +32,7 @@ Accounts, keys and dashboards are done by Kirushanth, one step at a time (includ
 
 ## Open items
 
-1. GitHub plan: a free private repo can't enforce branch rules [unverified]; the fallback is the direct-push alert plus the rule in `CLAUDE.md`.
+1. Resolved 8 to 9 Dec: the repo is public and the `protect-main` ruleset blocks direct pushes and needs Kirushanth's approval; the rule in `CLAUDE.md`.
 
 ## 🆕 Public repo hardening (Kirushanth chose public, 8 Dec)
 

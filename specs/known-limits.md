@@ -10,7 +10,7 @@ Status: Locked 8 Dec 2026. Each entry is added in the PR that creates it. Format
 | plan_now and a saved bill can't be undone except by new changes | Nothing is deleted; swaps and corrections fix it | A mistake needs a real undo |
 | Voice notes not understood | Text first for v1 | A household member prefers voice |
 | One machine, one SQLite file; a host failure means restoring last night's backup | Cost and simplicity | Data loss of a day hurts |
-| 🆕 Free plan merge rules: a ruleset on a public repo can require PRs and checks [unverified, docs.github.com blocked] | Rule in CLAUDE.md plus direct-push alert as backup | Ruleset confirmed at setup |
+| Merge rules rely on the `protect-main` ruleset (PR, 1 approval, no bypass), set 8 Dec | Every merge is Kirushanth's | Ruleset changed or lapses (H10 checks monthly) |
 | Acceptance guard not built yet; until H1, protection is the reviewer's trailer check plus his merge | Guard is the first harness issue | H1 merged |
 | The `Ladle-Role` trailer can be copied: the guard stops mistakes, not a determined cheater | Reviewer and his merge cover the rest | Never, by design |
 | Household activity is tracked only as bot_message per person per day (prd 8.1) | Two users | v2 needs engagement data |

@@ -2,7 +2,7 @@ Public copy; the private original is in project files.
 
 # Ladle PRD (v1)
 
-Status: **Locked by Kirushanth, 7 Dec 2026** (PRD part of Gate B). Round 2 (household side as a Telegram bot) reviewed and accepted; round 1 (5 Dec) was the first draft. Later changes get marked 🆕 until reviewed. Playbook stage 3. Brief: `ladle-v1-spec.md` (approved 4 Dec 2026). Decisions: `decisions.md`. Numbers marked **[guess]** are made up and need your eye; **[choice]** marks a free design choice.
+Status: **Locked by Kirushanth, 7 Dec 2026** (PRD part of Gate B). Round 2 (household side as a Telegram bot) reviewed and accepted; round 1 (5 Dec) was the first draft. Later changes get marked 🆕 until reviewed. Playbook stage 3. Brief: `the original brief, private` (approved 4 Dec 2026). Decisions: `decisions.md`. Numbers marked **[guess]** are made up and need your eye; **[choice]** marks a free design choice.
 
 ## 1. What v1 is
 
@@ -358,7 +358,7 @@ Week and planner
 Intake
 - I1 Unit: lines that sum to the total within tolerance pass; ₹50 off fails and is flagged.
 - I2 Unit: same order_ref twice → second is a duplicate; same store, date and total → duplicate.
-- I3 Unit: alias "Tmto Hybrid 1kg" → tomato; unknown name → model suggestion, not saved as alias until confirmed.
+- I3 Unit: alias "Tmt Hyb 500g (made-up example)" → tomato; unknown name → model suggestion, not saved as alias until confirmed.
 - I4 Integration (mocked model and Telegram): a fixture bill photo sent to the bot → ledger and pantry updated at once and one summary reply; a confirmed correct_bill_line updates both and stores line_corrected.
 - I6 Unit: a bill that fails validation is not in the pantry; after 24 h unconfirmed it is applied as extracted.
 - I7 Unit: an `item_bought` note creates a note purchase in the ledger and a pantry item.

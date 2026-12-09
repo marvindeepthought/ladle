@@ -4,18 +4,18 @@ Public copy; the private original is in project files.
 
 One line per decision, newest last. Never edited; a later line supersedes an earlier one.
 
-- 2026-12-02 — **Locked:** Ladle is a learning build for one home, not a business. (ladle-context.md)
+- 2026-12-02 — **Locked:** Ladle is a learning build for one home, not a business. (private project files)
 - 2026-12-02 — **Locked:** No custom hardware or embedded work; a spare phone or tablet is the kitchen device. (prd 1)
-- 2026-12-03 — **Locked:** Goal is that nobody tells the cook what to cook; menu set in advance from a catalog of dishes she makes. (ladle-v1-spec.md Goal)
+- 2026-12-03 — **Locked:** Goal is that nobody tells the cook what to cook; menu set in advance from a catalog of dishes she makes. (the original brief, private Goal)
 - 2026-12-03 — **Locked:** Cook days are Mon to Sat, lunch and dinner; no breakfast; nothing needs night-before prep. (prd 3)
 - 2026-12-03 — **Locked:** Ladle app for the household, not WhatsApp. (prd 2)
 - 2026-12-03 — **Locked:** Silence means the plan is approved. (prd 3, 5.1)
 - 2026-12-03 — **Locked:** Hard rules are checked in code; the model only picks among candidates and handles judgement. (prd 5.2, 5.3)
-- 2026-12-03 — **Locked:** Blinkit and Instamart item lines come from a read-only computer-use agent, weekly, never checks out, never forwards one-time codes; built only if all four web logins last at least 2 weeks. (prd 5.6; Notion decision, private)
+- 2026-12-03 — **Locked:** Blinkit and Instamart item lines come from a read-only computer-use agent, weekly, never checks out, never forwards one-time codes; built only if all four web logins last at least 2 weeks. (prd 5.6; private decision log)
 - 2026-12-03 — **Locked:** Out of v1: WhatsApp, e-ink, nutrient check, payment alerts, placing orders. (prd 2)
-- 2026-12-03 — **Locked:** Prediction: neither of us tells the cook what to cook on at least 4 days a week by 9 Jan 2027. Kill line: fewer than 4 of 6 days by the end of week 3. (ladle-v1-spec.md; Notion decision, private)
+- 2026-12-03 — **Locked:** Prediction: neither of us tells the cook what to cook on at least 4 days a week by 9 Jan 2027. Kill line: fewer than 4 of 6 days by the end of week 3. (the original brief, private; private decision log)
 - 2026-12-03 — **Locked:** Stack: Python, FastAPI, Jinja and HTMX, SQLite, one small host. (tech-design 1)
-- 2026-12-04 — **Locked:** Schedule compressed: build front-loaded, v1 closes 3 Jan 2027; kill check moved to end of week 2 (19 Dec). Supersedes the 2026-12-03 kill-line timing. (ladle-v1-spec.md Plan)
+- 2026-12-04 — **Locked:** Schedule compressed: build front-loaded, v1 closes 3 Jan 2027; kill check moved to end of week 2 (19 Dec). Supersedes the 2026-12-03 kill-line timing. (the original brief, private Plan)
 - 2026-12-04 — **Locked:** Spec (brief) approved by Kirushanth: Gate A. (project chat, 4 Dec)
 - 2026-12-05 — Proposed, awaiting Gate B: Pre-dev follows "Pre-dev playbook idea to first PR"; specs are prd.md, tech-design.md, cost-estimate.md, this file.
 - 2026-12-05 — Proposed, awaiting Gate B: Success signal is one daily yes or no, "Did anyone tell the cook what to cook today?" (prd 8.3)
@@ -59,7 +59,7 @@ One line per decision, newest last. Never edited; a later line supersedes an ear
 - 2026-12-08 — **Locked:** Eval pass bars as in evals/bars.yaml. Bot intent: ≥ 25 of 27 action-correct, ≥ 7 of 8 held out, 0 reads or out-of-scope lines treated as writes, 5 of 5 out-of-scope lines answered "can't", fields ≥ 85%. Other steps keep the tech-design 16.2 bars. (evals/bars.yaml; decision card, 8 Dec)
 - 2026-12-08 — **Locked:** Intent set grows to 32 lines (5 named-dish swap lines added by Kirushanth); full-set bar becomes ≥ 30 of 32 (same 92%). Supersedes "≥ 25 of 27" in the bars line above. (evals/bars.yaml; Kirushanth, 8 Dec)
 - 2026-12-08 — **Locked:** Gate B passed: PRD, tech design, cost estimate, bill spike, intent eval set (32 lines) and bars all locked. Next: stage 8 gate list and stage 9 repo setup drafts, fresh-context review, then to Kirushanth. (decision card, 8 Dec)
-- 2026-12-08 — **Locked:** Stage 8/9 drafts approved (repo-draft/: CLAUDE.md, specs/gates.md, agent-loop.md, known-limits.md, role files, .gitignore, evals/caps.yaml) after one fresh-context review. Agents act on GitHub only through the Claude GitHub App, never Kirushanth's token; only his account applies `ready` and `run-evals` and merges. `run-evals` runs code from main with the test key. (Kirushanth, 8 Dec)
+- 2026-12-08 — **Locked:** Stage 8/9 drafts approved (CLAUDE.md, specs/gates.md, agent-loop.md, known-limits.md, role files, .gitignore, evals/caps.yaml) after one fresh-context review. Agents act on GitHub only through the Claude GitHub App, never Kirushanth's token; only his account applies `ready` and `run-evals` and merges. `run-evals` runs code from main with the test key. (Kirushanth, 8 Dec)
 - 2026-12-08 — **Locked:** The household counts as real users from go-live, so risk-tiered auto-merge (if switched on) ends at go-live and every merge is his again. (gates.md; Kirushanth, 8 Dec)
 - 2026-12-08 — **Locked:** Per-issue model-eval cap $3 (2 tuning rounds + 1 held-out score); per-run caps as tech-design 16.2. (evals/caps.yaml; Kirushanth, 8 Dec)
 - 2026-12-08 — **Locked:** The ladle repo goes public for free hosted CI, hardened first (push protection, ruleset on main, fork-PR approval, read-only token, collaborators-only interactions, clean history). No household data in the repo, issues, PRs or logs; eval sets stay in private project files; paid evals run in a Claude eval session, and no model key is stored in GitHub. Chosen over the mac-runner-kit option Claude recommended. Supersedes the `run-evals` label design. (gates.md, CLAUDE.md, tech-design 3 and 14; decision card, 8 Dec)
