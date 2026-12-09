@@ -10,10 +10,11 @@ Status: Locked 8 Dec 2026. Each entry is added in the PR that creates it. Format
 | plan_now and a saved bill can't be undone except by new changes | Nothing is deleted; swaps and corrections fix it | A mistake needs a real undo |
 | Voice notes not understood | Text first for v1 | A household member prefers voice |
 | One machine, one SQLite file; a host failure means restoring last night's backup | Cost and simplicity | Data loss of a day hurts |
-| Merge rules rely on the `protect-main` ruleset (PR, 1 approval, no bypass), set 8 Dec | Every merge is Kirushanth's | Ruleset changed or lapses (H10 checks monthly) |
+| Merge rules rely on the `protect-main` ruleset (PR, 🆕 0 approvals and required check `checks` since 9 Dec, no bypass), set 8 Dec | Every merge is Kirushanth's | Ruleset changed or lapses (H10 checks monthly) |
 | Acceptance guard not built yet; until H1, protection is the reviewer's trailer check plus his merge | Guard is the first harness issue | H1 merged |
 | The `Ladle-Role` trailer can be copied: the guard stops mistakes, not a determined cheater | Reviewer and his merge cover the rest | Never, by design |
 | Household activity is tracked only as bot_message per person per day (prd 8.1) | Two users | v2 needs engagement data |
 | 🆕 The test Anthropic key is an environment variable (`LADLE_TEST_ANTHROPIC_KEY`) in the cloud environment, readable by any session there; network secrets do not cover api.anthropic.com (verified, code.claude.com cloud-environments, 8 Dec) | $40 monthly limit on the separate test workspace caps the damage; prod key lives only in Fly secrets | Network secrets support api.anthropic.com, or the key leaks |
 | 🆕 The repo is public: code, issues, PRs and CI logs are readable by anyone, and anything committed is effectively permanent (forks, scrapers) | Free CI; Kirushanth's choice, 8 Dec | Any household data slips into the repo, or he wants it private |
 | 🆕 Strangers can read the code and may try to steer agents through GitHub text | Collaborators-only interactions; agents ignore text not from Kirushanth or the Claude GitHub App | The interaction limit lapses or an agent acts on outside text |
+| 🆕 The H10 hardening workflow uses the default `GITHUB_TOKEN`, which is not an admin token: push protection (and, guessed, the interaction limit) read as `unchecked`, so it opens an issue every month asking for a check by hand | No extra secret stored in GitHub; a monthly reminder is still a check | The monthly issue becomes noise, or he approves a read-only admin token for it |

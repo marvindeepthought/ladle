@@ -36,9 +36,9 @@ Accounts, keys and dashboards are done by Kirushanth, one step at a time (includ
 
 ## 🆕 Public repo hardening (Kirushanth chose public, 8 Dec)
 
-Set by Kirushanth before the repo goes public, checked again each month by the daily digest:
+Set by Kirushanth before the repo goes public, checked again each month by 🆕 the H10 hardening workflow (`.github/workflows/hardening.yml`, 06:00 UTC on the 1st, plus on demand), which opens an issue for him when a setting is off, the interaction limit has under 30 days left, or the workflow token can't read a setting (reported `unchecked`, never passed):
 1. Secret scanning and push protection on.
-2. A ruleset on `main`: changes only by PR, required checks green, no force-push or delete, linear history.
+2. A ruleset on `main`: changes only by PR, required checks green, no force-push or delete, linear history. 🆕 Required approvals are 0 since 9 Dec; the `checks` status check is required.
 3. Actions: fork PR workflows need approval for all outside contributors; default `GITHUB_TOKEN` read-only; no `pull_request_target` workflows; no model, Telegram or Fly secrets stored in GitHub at all.
 4. Interaction limit "collaborators only", renewed before it lapses (it expires; [unverified] 6 months).
 5. Private vulnerability reporting on.
