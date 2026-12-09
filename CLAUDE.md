@@ -4,7 +4,7 @@ Ladle plans lunch and dinner for one home in India, shows the cook today's meal 
 
 ## Current state
 
-H0 (setup) merged: repo files, public specs, tooling and CI; `app/` is an empty package. H1 (acceptance guard, `harness/acceptance_guard.py` plus a CI step) is in this PR. Gates A to D passed; Gate E: #1 to #9 marked `ready` (9 Dec). Next ready issues: H1, H7, H8, H9, H10 (wave 1, guards); every build issue waits for them. Update this section in every PR.
+H0 (setup) merged: repo files, public specs, tooling and CI; `app/` is an empty package. H1 (acceptance guard, `harness/acceptance_guard.py` plus a CI step) is in this PR. Gates A to D passed; Gate E: #1 to #9 marked `ready` (9 Dec). Next ready issues: H7, H8, H9, H10 (wave 1, guards, in parallel); every build issue waits for them. Update this section in every PR.
 
 ## Read first
 

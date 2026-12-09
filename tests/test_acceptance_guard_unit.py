@@ -105,3 +105,25 @@ def test_evil_merge_editing_acceptance_fails(repo: Path) -> None:
     assert result.returncode == 1
     assert merge[:7] in result.stdout
     assert "acceptance/test_a.py" in result.stdout
+
+
+def test_merge_ours_reverting_acceptance_change_fails(repo: Path) -> None:
+    _commit(repo, "acceptance/test_a.py", "tests v1\n\nLadle-Role: test-author")
+    _git(repo, "checkout", "-q", "-b", "feature")
+    _commit(repo, "app/x.py", "feature work")
+    _git(repo, "checkout", "-q", "main")
+    _commit(repo, "acceptance/test_a.py", "tests v2\n\nLadle-Role: test-author")
+    main_tip = _git(repo, "rev-parse", "HEAD")
+    _git(repo, "checkout", "-q", "feature")
+    _git(repo, "merge", "-q", "-s", "ours", "--no-edit", "main")
+    result = _guard(repo, "--base", main_tip, "--head", "HEAD")
+    assert result.returncode == 1, result.stdout
+    assert "acceptance/test_a.py" in result.stdout
+
+
+def test_later_test_author_edit_is_the_one_that_counts(repo: Path) -> None:
+    base = _git(repo, "rev-parse", "HEAD")
+    _commit(repo, "acceptance/test_a.py", "v1\n\nLadle-Role: test-author")
+    _commit(repo, "acceptance/test_a.py", "v2\n\nLadle-Role: test-author")
+    result = _guard(repo, "--base", base, "--head", "HEAD")
+    assert result.returncode == 0, result.stdout
