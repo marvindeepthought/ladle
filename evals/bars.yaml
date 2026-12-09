@@ -1,0 +1,28 @@
+# LOCKED 8 Dec 2026 (Kirushanth, decision card). Changing a bar = a new Locked line in specs/decisions.md.
+# Small sets, so bars are written as counts as well as rates.
+bot_intent:
+  set: intent/phrasings.jsonl        # 32 lines, all K, 8 held out; +10 real lines (both of you) after week 1
+  action_correct_full_set: ">= 30 of 32 (92%)"   # was 25 of 27; superseded 8 Dec
+  action_correct_held_out: ">= 7 of 8"
+  write_when_should_not: 0           # a read, unclear or out-of-scope line labelled as a write action
+  out_of_scope_says_cant: "5 of 5"
+  fields_exact: ">= 85% (date, slot, dish, note type)"
+  dish_name_slice: ">= 85% once it has 10+ lines"   # today only 2 lines name a dish
+  baseline: keyword router
+bill_extraction:
+  set: bills/                        # 1 bill today (SMK 28 Nov); target 15 bills/orders, 4 held out
+  line_f1: ">= 0.90 on (item, qty, price)"
+  total: "100% match, or flagged"
+  invented_lines: 0
+  category: ">= 90%"
+order_extraction: same_as_bill_extraction
+item_normalization: { top1: ">= 85%", baseline: fuzzy match alone }
+note_parse: { type_and_date: ">= 90%", baseline: keyword rules }
+week_plan:
+  hard_rules: "100% (code check)"
+  blind_pick_model_over_code: ">= 60% of 15 weeks"
+  false_reasons: 0
+daily_check: { fixes_only_what_broke: "100%", locked_meals_untouched: "100%" }
+swap_by_preference: { at_least_one_of_top3_fits: ">= 80% of 10" }
+capture: { orders_found: "100%", lines: ">= 95%", disallowed_urls: 0 }
+tamil_audio: { cook_understands: ">= 90% of dishes" }

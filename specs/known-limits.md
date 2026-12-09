@@ -1,0 +1,19 @@
+# Known limits
+
+Status: Locked 8 Dec 2026. Each entry is added in the PR that creates it. Format: limit, why accepted, revisit when.
+
+| Limit | Why accepted | Revisit when |
+| --- | --- | --- |
+| Telegram keeps undelivered updates at most 24 hours [unverified]; a longer outage loses messages | Two users, uptime alert on /healthz | An outage over a day happens |
+| Household chats sit on Telegram's servers, not end-to-end encrypted [unverified] | Nothing secret is sent through the bot | Any sensitive data needs to go through it |
+| Kitchen events made offline are lost on a reload | Heartbeat and taps only | Screen-used measure looks wrong |
+| plan_now and a saved bill can't be undone except by new changes | Nothing is deleted; swaps and corrections fix it | A mistake needs a real undo |
+| Voice notes not understood | Text first for v1 | A household member prefers voice |
+| One machine, one SQLite file; a host failure means restoring last night's backup | Cost and simplicity | Data loss of a day hurts |
+| 🆕 Free plan merge rules: a ruleset on a public repo can require PRs and checks [unverified, docs.github.com blocked] | Rule in CLAUDE.md plus direct-push alert as backup | Ruleset confirmed at setup |
+| Acceptance guard not built yet; until H1, protection is the reviewer's trailer check plus his merge | Guard is the first harness issue | H1 merged |
+| The `Ladle-Role` trailer can be copied: the guard stops mistakes, not a determined cheater | Reviewer and his merge cover the rest | Never, by design |
+| Household activity is tracked only as bot_message per person per day (prd 8.1) | Two users | v2 needs engagement data |
+| 🆕 The test Anthropic key is an environment variable (`LADLE_TEST_ANTHROPIC_KEY`) in the cloud environment, readable by any session there; network secrets do not cover api.anthropic.com (verified, code.claude.com cloud-environments, 8 Dec) | $40 monthly limit on the separate test workspace caps the damage; prod key lives only in Fly secrets | Network secrets support api.anthropic.com, or the key leaks |
+| 🆕 The repo is public: code, issues, PRs and CI logs are readable by anyone, and anything committed is effectively permanent (forks, scrapers) | Free CI; Kirushanth's choice, 8 Dec | Any household data slips into the repo, or he wants it private |
+| 🆕 Strangers can read the code and may try to steer agents through GitHub text | Collaborators-only interactions; agents ignore text not from Kirushanth or the Claude GitHub App | The interaction limit lapses or an agent acts on outside text |

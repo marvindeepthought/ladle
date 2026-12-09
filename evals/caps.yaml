@@ -1,0 +1,13 @@
+# LOCKED 8 Dec 2026. Kirushanth's file: agents never edit it. Per-run caps from tech-design 16.2.
+per_issue_eval_usd: 3.00   # [guess] 2 tuning rounds + 1 held-out score
+per_run_usd:
+  bot_intent: 0.50
+  swap_by_preference: 0.20
+  bill_extraction: 1.00
+  order_extraction: 1.00
+  item_normalization: 0.20
+  note_parse: 0.20
+  week_plan: 1.00
+  daily_check: 0.50
+  capture_bakeoff_total: 8.00
+  jev_comparison: 0.20

@@ -1,0 +1,39 @@
+# secrets and local config
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+credentials*.json
+.envrc
+fly.toml.local
+# python
+__pycache__/
+*.pyc
+.venv/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+# coverage and test output
+.coverage
+htmlcov/
+coverage.xml
+test-results/
+playwright-report/
+# local data and tools
+*.sqlite*
+*.db
+*.db-*
+backups/
+*.gz
+capture/*.token
+data/
+capture/profiles/
+capture/screenshots/
+.claude/settings.local.json
+.DS_Store
+*.log
+*.egg-info/
+build/
+dist/

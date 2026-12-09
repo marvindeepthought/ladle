@@ -1,0 +1,34 @@
+# Agent loop
+
+Status: Locked 8 Dec 2026. Until the dev playbook exists, this is how every issue moves from `ready` to merged.
+
+## A `ready` issue contains
+
+Goal (linked to a PRD or tech-design section), acceptance criteria as checks (what is run, what result proves it), dependencies by ID, eval type (code only, or code plus a model test set), out of scope, and its risk tier. Kirushanth applies `ready`; nothing else starts work.
+
+## The loop
+
+| Step | Who | Does | Done when |
+| --- | --- | --- | --- |
+| 1. Pick up | Builder (the issue's thread, started by the coordinator) | Checks Kirushanth's account applied `ready`; reads `CLAUDE.md`, the issue, linked specs; writes a short plan in the PR | Plan posted |
+| 2. Tests first | Test author (separate agent, `.claude/agents/test-author.md`), started by the coordinator, never the builder, with only the issue ID and "read and follow .claude/agents/test-author.md"; nobody adds implementation notes | Writes failing acceptance tests in `acceptance/` from the issue and specs only, never the implementation; commits carry `Ladle-Role: test-author` | Tests committed on the branch, red for the right reason |
+| 3. Build | Builder | Writes code and unit tests until acceptance is green; never touches `acceptance/` | CI green |
+| 4. Evals | Eval session (started by the coordinator after Kirushanth asks) | Only if the issue's eval type includes a model set: runs `evals/run.py` on the PR's commit in a cloud session, sets from project files, under the cap in `evals/caps.yaml`; tuning runs use the non-held-out part only; the held-out slice is scored once. No locked bar in `bars.yaml` for the step → stop and report | `run.py` report (run ID, commit, prompt hash; scores and case IDs only) posted to the PR; every bar met, or stop and report |
+| 5. Self-check | Builder | Runs every unpaid command in `CLAUDE.md`; fills "Verified (ran) vs assumed" in the PR; updates `CLAUDE.md`, specs, `known-limits.md` | Checklist complete |
+| 6. Review | Reviewer (separate agent, fresh context, `.claude/agents/reviewer.md`, started by the coordinator with only the PR number and its role file) | Checks diff against issue, specs, DoD and tech-design 16; runs the unpaid checks; reads the eval report and checks its commit and prompt hash match the diff instead of re-running evals; posts its report as a PR review itself; judges guard warnings | No blocking findings (max 3 fix rounds, then stop and report) |
+| 7. Merge | Kirushanth (all merges for now) | Reads the reviewer report and merges, or asks for changes | Merged |
+
+## Protected tests
+
+`acceptance/` is written only by the test author, whose commits carry `Ladle-Role: test-author`. The acceptance guard (harness issue H1, not built yet) will fail CI when a commit without the trailer touches it. Until then the reviewer checks every commit touching `acceptance/` for the trailer, and Kirushanth's merge is the backstop. If a builder thinks a test is wrong, it stops and reports; the fix goes back through the test author and, if it changes a criterion, through Kirushanth.
+
+## Two kinds of evals
+
+1. **Code checks** (every push, free): unit, acceptance, red-team cases G1 to G12, hard rules, schema validation. All models, Telegram and TTS faked.
+2. **Model evals** (test key, capped): the sets in tech-design 16.2. Any change to a prompt, model, effort or schema re-runs that step's set before merge. 🆕 Paid evals run only when Kirushanth asks, in an eval session the coordinator starts; no model key is stored in GitHub, and the sets never enter the public repo. Eval sets, labels, the held-out split and bars are his; agents run them through `evals/run.py` and never edit them or open the raw files.
+
+## Caps and stop rules
+
+- Per issue: $1 for test runs, plus evals capped per run (tech-design 16.2) and per issue in `evals/caps.yaml` ($3, locked 8 Dec): at most 2 tuning rounds and 1 held-out score. The test workspace Console limit is the backstop.
+- Stop and report (don't push on) when: a cap is hit, a bar fails after 2 tuning rounds, review hits 3 rounds, an acceptance test looks wrong, or the work needs anything in `specs/gates.md`.
+- Never skip, disable or loosen a test to get green.
