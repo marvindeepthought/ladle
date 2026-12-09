@@ -30,3 +30,29 @@ jobs:
         run: mypy app
       - name: Unit and acceptance
         run: pytest -q --ignore=acceptance/e2e
+
+  # H8: fail when the PR's commits (each one, plus the net diff) add a secret.
+  secret-scan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Secret scan
+        env:
+          BASE: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event.before }}
+          HEAD: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}
+        run: |
+          if [ -z "$BASE" ] || [ "$BASE" = "0000000000000000000000000000000000000000" ]; then
+            git show --text --diff-merges=first-parent --format='commit %H' "$HEAD" > commits.diff
+            : > net.diff
+          else
+            git log -p --text --no-merges --no-ext-diff --format='commit %H' "$BASE..$HEAD" > commits.diff
+            git diff --text --no-ext-diff "$BASE...$HEAD" > net.diff
+          fi
+          python harness/secret_scan.py --diff commits.diff --diff net.diff
