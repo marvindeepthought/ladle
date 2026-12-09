@@ -213,10 +213,15 @@ def render_issue(results: list[Result], now: datetime) -> dict[str, Any]:
 
 
 def _open_issue_exists(get: Get, repo: str) -> bool:
-    code, issues = get(f"/repos/{repo}/issues?state=open&per_page=100")
-    if code != 200 or not isinstance(issues, list):
-        return False  # can't tell; opening a duplicate is safer than staying silent
-    return any(isinstance(i, dict) and i.get("title") == ISSUE_TITLE for i in issues)
+    for page in range(1, 11):  # up to 1,000 open issues and PRs
+        code, issues = get(f"/repos/{repo}/issues?state=open&per_page=100&page={page}")
+        if code != 200 or not isinstance(issues, list):
+            return False  # can't tell; opening a duplicate is safer than staying silent
+        if any(isinstance(i, dict) and i.get("title") == ISSUE_TITLE for i in issues):
+            return True
+        if len(issues) < 100:
+            return False
+    return False
 
 
 def main(get: Get, post: Post, repo: str, now: datetime) -> int:
