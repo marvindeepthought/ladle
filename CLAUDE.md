@@ -4,7 +4,7 @@ Ladle plans lunch and dinner for one home in India, shows the cook today's meal 
 
 ## Current state
 
-H0 (setup) merged: repo files, public specs, tooling and CI; `app/` is an empty package. 🆕 H7 (no-network test plugin, `harness/no_network.py`, loaded by the root `conftest.py`) is in this PR. Gates A to D passed; Gate E: #1 to #9 marked `ready` (9 Dec). Next ready issues: H1, H7, H8, H9, H10 (wave 1, guards); every build issue waits for them. Update this section in every PR.
+H0 (setup) merged: repo files, public specs, tooling and CI; `app/` is an empty package. 🆕 H7 (no-network test plugin, `harness/no_network.py`, loaded by the root `conftest.py`) is in this PR. Gates A to D passed; Gate E: #1 to #9 marked `ready` (9 Dec). Next ready issues: H1, H8, H9, H10 (wave 1, guards); every build issue waits for them. Update this section in every PR.
 
 ## Read first
 
