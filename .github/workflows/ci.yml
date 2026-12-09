@@ -18,6 +18,8 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0 # the acceptance guard reads every commit in the PR
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
@@ -27,7 +29,13 @@ jobs:
       - name: Lint and format
         run: ruff check . && ruff format --check .
       - name: Types
-        run: mypy app
+        run: mypy app harness
+      - name: Acceptance guard
+        if: github.event_name == 'pull_request'
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: python harness/acceptance_guard.py --base "$BASE_SHA" --head "$HEAD_SHA"
       - name: Unit and acceptance
         run: pytest -q --ignore=acceptance/e2e
 
