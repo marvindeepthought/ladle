@@ -33,7 +33,7 @@ jobs:
       - name: Unit and acceptance
         run: pytest -q --ignore=acceptance/e2e
       - name: Personal-data check
-        if: github.event_name == 'pull_request'
+        if: ${{ !cancelled() && github.event_name == 'pull_request' }}
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}

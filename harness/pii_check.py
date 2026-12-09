@@ -7,8 +7,9 @@ Fails when the diff base...head adds any of:
 - an email address;
 - a file under evals/ other than run.py, bars.yaml and caps.yaml.
 
-Files listed in acceptance/fixtures/SYNTHETIC (read at head) are exempt. Only what the PR
-adds is checked: lines already on base and deleted files are not.
+Files under acceptance/fixtures/ that are listed in acceptance/fixtures/SYNTHETIC (read at
+head) are exempt; entries outside that folder are ignored, and evals/ is never exempt.
+Only what the PR adds is checked: lines already on base and deleted files are not.
 
 The repo is public and CI logs are public, so findings name the file, line and category
 but never echo the matched value.
@@ -26,7 +27,8 @@ import sys
 from dataclasses import dataclass
 from pathlib import PurePosixPath
 
-SYNTHETIC_LIST = "acceptance/fixtures/SYNTHETIC"
+FIXTURES_DIR = "acceptance/fixtures/"
+SYNTHETIC_LIST = FIXTURES_DIR + "SYNTHETIC"
 EVALS_ALLOWED = frozenset({"evals/run.py", "evals/bars.yaml", "evals/caps.yaml"})
 
 IMAGE_EXTENSIONS = frozenset(
@@ -58,6 +60,14 @@ IMAGE_MAGIC = (
 
 EMAIL_RE = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}")
 LONG_NUMBER_RE = re.compile(r"(?<!\d)\d{9,}(?!\d)")
+# Digits written in groups (card, account or landline numbers): 3+ groups of 2+ digits
+# joined by one space or dash, counted as long-number when they total 9+ digits.
+GROUPED_NUMBER_RE = re.compile(r"(?<![\d.-])\d{2,}(?:[ -]\d{2,}){2,}(?!\d)")
+# Hex hashes (commit SHAs, sha256 pins) often hold 9+ digit runs; they are not personal
+# data, so tokens of 32+ hex chars with at least one letter are blanked before scanning.
+HEX_TOKEN_RE = re.compile(
+    r"(?<![0-9A-Za-z])(?=[0-9a-fA-F]*[a-fA-F])[0-9a-fA-F]{32,}(?![0-9A-Za-z])"
+)
 PHONE_RES = (
     # Indian mobile: optional +91 / 91 / 0 prefix (bracketed or not), then 10 digits
     # starting 6-9, with at most one space, dot or dash between digits.
@@ -97,8 +107,12 @@ def read_synthetic(head: str) -> frozenset[str]:
     paths = set()
     for line in raw.decode("utf-8", errors="replace").splitlines():
         entry = line.strip()
-        if entry and not entry.startswith("#"):
-            paths.add(entry.removeprefix("./"))
+        if not entry or entry.startswith("#"):
+            continue
+        entry = entry.removeprefix("./")
+        # Only fixtures can be exempt; an entry elsewhere (app/, evals/ ...) is ignored.
+        if entry.startswith(FIXTURES_DIR) and ".." not in PurePosixPath(entry).parts:
+            paths.add(entry)
     return frozenset(paths)
 
 
@@ -131,13 +145,15 @@ def added_lines(base: str, head: str, path: str) -> list[tuple[int, str]]:
     raw = git("diff", "-U0", "--no-color", "--no-ext-diff", f"{base}...{head}", "--", path)
     lines: list[tuple[int, str]] = []
     new_line = 0
+    in_hunk = False
     hunk = re.compile(rb"^@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@")
     for line in raw.split(b"\n"):
         match = hunk.match(line)
         if match:
             new_line = int(match.group(1))
+            in_hunk = True
             continue
-        if line.startswith(b"+++"):
+        if not in_hunk:  # file headers (diff --git, index, ---, +++) come before any hunk
             continue
         if line.startswith(b"+"):
             lines.append((new_line, line[1:].decode("utf-8", errors="replace")))
@@ -148,7 +164,11 @@ def added_lines(base: str, head: str, path: str) -> list[tuple[int, str]]:
 def scan_text(text: str) -> list[str]:
     """Categories found in one added line, in a fixed order."""
     found = []
-    if LONG_NUMBER_RE.search(text):
+    text = HEX_TOKEN_RE.sub(" ", text)
+    grouped = any(
+        sum(c.isdigit() for c in m.group(0)) >= 9 for m in GROUPED_NUMBER_RE.finditer(text)
+    )
+    if LONG_NUMBER_RE.search(text) or grouped:
         found.append("long-number")
     if any(rx.search(text) for rx in PHONE_RES):
         found.append("phone")
@@ -161,10 +181,12 @@ def check(base: str, head: str) -> list[Finding]:
     synthetic = read_synthetic(head)
     findings: list[Finding] = []
     for path in changed_files(base, head):
-        if path in synthetic:
-            continue
+        # evals/ is Kirushanth's; nothing exempts a stray file there.
         if path.startswith("evals/") and path not in EVALS_ALLOWED:
             findings.append(Finding(path, "evals-file"))
+            continue
+        if path in synthetic:
+            continue
         binary = is_binary(base, head, path)
         if looks_like_image(path, head):
             findings.append(Finding(path, "image"))
