@@ -25,7 +25,9 @@ PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     # May follow "bot", as in the Bot API URL path ".../bot<token>/sendMessage".
     (
         "telegram bot token",
-        re.compile(r"(?:(?<=bot)|(?<![A-Za-z0-9_]))\d{5,}:[A-Za-z0-9_-]{35}(?![A-Za-z0-9_-])"),
+        re.compile(
+            r"(?:(?<=[Bb][Oo][Tt])|(?<![A-Za-z0-9_]))\d{5,}:[A-Za-z0-9_-]{35}(?![A-Za-z0-9_-])"
+        ),
     ),
     ("private key block", re.compile(r"-{5}BEGIN[A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-{5}")),
     ("fly.io token", re.compile(r"\bfo1_[A-Za-z0-9_-]{20,}")),

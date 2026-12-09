@@ -47,5 +47,5 @@ Each command is run once in the setup PR and kept exact; anything not built yet 
 - Unit and acceptance, no network, everything faked: `pytest -q --ignore=acceptance/e2e`
 - Kitchen E2E: `pytest acceptance/e2e -q` with Playwright (not built yet; issue K2 adds Playwright, the exact flags and a path-filtered CI job)
 - Acceptance guard: `python harness/acceptance_guard.py` (not built yet; harness issue H1)
-- 🆕 Secret scan (CI job `secret-scan`, H8): `git diff origin/main...HEAD > /tmp/pr.diff && python harness/secret_scan.py --diff /tmp/pr.diff` (CI also scans each commit with `git log -p --text`, so files git treats as binary are read too)
+- 🆕 Secret scan (CI job `secret-scan`, H8): `git diff --text origin/main...HEAD > /tmp/pr.diff && python harness/secret_scan.py --diff /tmp/pr.diff` (CI also scans each commit with `git log -p --text`, so files git treats as binary are read too)
 - Paid, not part of "every command": evals with the test key, only when the issue's eval type includes a model set: `python evals/run.py --step <name>` (not built yet). The cap comes from `evals/caps.yaml` (his; seeded from tech-design 16.2 plus a per-issue eval cap); `--cap` can only lower it. The report is written by `run.py` with the run ID, commit and prompt hash, never by hand; only scores and case IDs are posted to the PR, never case text.

@@ -115,8 +115,9 @@ def test_main_exit_codes(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> 
     [
         "url = 'https://api.telegram.org/bot" + TELEGRAM + "/sendMessage'",
         "path bot" + TELEGRAM,
+        "path Bot" + TELEGRAM,
     ],
-    ids=["bot-api-url", "bot-prefix"],
+    ids=["bot-api-url", "bot-prefix", "Bot-prefix"],
 )
 def test_telegram_token_after_bot_prefix_is_caught(line: str) -> None:
     diff = f"diff --git a/a b/a\n--- a/a\n+++ b/a\n@@ -0,0 +1 @@\n+{line}\n"
