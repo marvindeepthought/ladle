@@ -108,3 +108,32 @@ def test_main_exit_codes(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> 
     assert scan.main(["--diff", str(clean), "--diff", str(dirty)]) == 1
     assert "::error file=a,line=1::" in capsys.readouterr().out
     assert scan.main(["--diff", str(tmp_path / "missing.diff")]) == 2
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "url = 'https://api.telegram.org/bot" + TELEGRAM + "/sendMessage'",
+        "path bot" + TELEGRAM,
+    ],
+    ids=["bot-api-url", "bot-prefix"],
+)
+def test_telegram_token_after_bot_prefix_is_caught(line: str) -> None:
+    diff = f"diff --git a/a b/a\n--- a/a\n+++ b/a\n@@ -0,0 +1 @@\n+{line}\n"
+    assert [f.kind for f in scan.scan_diff(diff)] == ["telegram bot token"]
+
+
+def test_each_diff_file_starts_without_a_commit(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Net-diff findings must not inherit the last commit header of the per-commit log."""
+    log = tmp_path / "commits.diff"
+    log.write_text(
+        "commit " + "a" * 40 + "\ndiff --git a/b b/b\n--- a/b\n+++ b/b\n@@ -0,0 +1 @@\n+y=1\n"
+    )
+    net = tmp_path / "net.diff"
+    net.write_text(f"diff --git a/a b/a\n--- a/a\n+++ b/a\n@@ -0,0 +1 @@\n+{TELEGRAM}\n")
+    assert scan.main(["--diff", str(log), "--diff", str(net)]) == 1
+    out = capsys.readouterr()
+    assert "commit" not in out.out
+    assert "1 possible" in out.err

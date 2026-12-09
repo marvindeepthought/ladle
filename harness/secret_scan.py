@@ -22,9 +22,10 @@ from pathlib import Path
 PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("anthropic api key", re.compile(r"sk-ant-[A-Za-z0-9_-]{20,}")),
     # Bot id (digits), colon, 35-character secret. Digit count kept loose (brief: \d+).
+    # May follow "bot", as in the Bot API URL path ".../bot<token>/sendMessage".
     (
         "telegram bot token",
-        re.compile(r"(?<![A-Za-z0-9_])\d{5,}:[A-Za-z0-9_-]{35}(?![A-Za-z0-9_-])"),
+        re.compile(r"(?:(?<=bot)|(?<![A-Za-z0-9_]))\d{5,}:[A-Za-z0-9_-]{35}(?![A-Za-z0-9_-])"),
     ),
     ("private key block", re.compile(r"-{5}BEGIN[A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-{5}")),
     ("fly.io token", re.compile(r"\bfo1_[A-Za-z0-9_-]{20,}")),
@@ -116,11 +117,12 @@ def main(argv: list[str] | None = None) -> int:
     if not findings:
         print("secret scan: no secrets found in added lines")
         return 0
-    for finding in dict.fromkeys(findings):
+    unique = list(dict.fromkeys(findings))
+    for finding in unique:
         # GitHub annotation on the file and line; the message never holds the value.
         print(f"::error file={finding.path},line={finding.line}::{finding}")
     print(
-        f"secret scan: {len(findings)} possible secret(s). Remove the value, rotate the "
+        f"secret scan: {len(unique)} possible secret(s). Remove the value, rotate the "
         "real key if it was one, and rewrite the branch history so no commit keeps it.",
         file=sys.stderr,
     )

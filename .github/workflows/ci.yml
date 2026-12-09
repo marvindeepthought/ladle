@@ -49,9 +49,10 @@ jobs:
           HEAD: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}
         run: |
           if [ -z "$BASE" ] || [ "$BASE" = "0000000000000000000000000000000000000000" ]; then
-            git show --diff-merges=first-parent --format='commit %H' "$HEAD" > pr.diff
+            git show --text --diff-merges=first-parent --format='commit %H' "$HEAD" > commits.diff
+            : > net.diff
           else
-            git log -p --no-merges --no-ext-diff --format='commit %H' "$BASE..$HEAD" > pr.diff
-            git diff --no-ext-diff "$BASE...$HEAD" >> pr.diff
+            git log -p --text --no-merges --no-ext-diff --format='commit %H' "$BASE..$HEAD" > commits.diff
+            git diff --text --no-ext-diff "$BASE...$HEAD" > net.diff
           fi
-          python harness/secret_scan.py --diff pr.diff
+          python harness/secret_scan.py --diff commits.diff --diff net.diff
