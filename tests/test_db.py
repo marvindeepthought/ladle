@@ -182,3 +182,36 @@ def test_migrate_fails_when_the_image_has_no_migrations(
     monkeypatch.setattr(db, "MIGRATIONS_DIR", empty)
     with pytest.raises(db.MigrationError, match="no migrations found"):
         db.migrate(tmp_path / "ladle.db")
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "CREATE TABLE c (z INTEGER);\n/* oops\n",
+        "CREATE TABLE c (z INTEGER);\nINSERT INTO c (z) VALUES ('open",
+        "CREATE TABLE c (z INTEGER);\nCREATE TRIGGER t AFTER INSERT ON c BEGIN\n  SELECT 1;\n",
+    ],
+)
+def test_load_refuses_an_incomplete_last_statement(mig_dir: Path, sql: str) -> None:
+    _write(mig_dir, "003_c.sql", sql)
+    with pytest.raises(db.MigrationError, match="003_c.sql ends inside"):
+        db.load_migrations(mig_dir)
+
+
+def test_load_allows_trailing_comments_and_no_final_semicolon(mig_dir: Path) -> None:
+    _write(mig_dir, "003_c.sql", "CREATE TABLE c (z INTEGER) -- no semicolon, line comment")
+    _write(mig_dir, "004_d.sql", "CREATE TABLE d (z INTEGER);\n/* closed */\n")
+    assert [m.name for m in db.load_migrations(mig_dir)][-2:] == ["003_c.sql", "004_d.sql"]
+
+
+def test_open_transaction_after_script_rolls_back_and_stops(
+    conn: sqlite3.Connection, mig_dir: Path
+) -> None:
+    # Bypasses load_migrations' check, so the runner's own guard is what is tested.
+    db.apply_migrations(conn, db.load_migrations(mig_dir))
+    bad = db.Migration(3, "003_c.sql", "CREATE TABLE half (q INTEGER);\n/* oops\n")
+    with pytest.raises(db.MigrationError, match="003_c.sql left its transaction open"):
+        db.apply_migrations(conn, [*db.load_migrations(mig_dir), bad])
+    assert not conn.in_transaction
+    assert "half" not in _tables(conn)
+    assert sorted(db.applied_migrations(conn)) == [1, 2]

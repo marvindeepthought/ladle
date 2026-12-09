@@ -11,6 +11,9 @@ so the fix is a new migration or a restore from backup (tech-design 11), never a
 A migration file must not contain its own BEGIN, COMMIT, END, ROLLBACK, SAVEPOINT or RELEASE:
 the runner wraps each file in one transaction with its record row, so a failure leaves nothing
 half applied, and `load_migrations` refuses a file that tries to manage its own transaction.
+It also refuses a file that ends inside a comment, string or trigger body: that would swallow
+the record row and COMMIT the runner appends. If a transaction is somehow still open after the
+script runs, the runner rolls it back and stops startup instead of reporting the file applied.
 A missing or empty `migrations/` directory also stops startup, so a broken image never boots
 on an empty schema.
 """
@@ -112,11 +115,24 @@ def _check_no_transaction_control(name: str, sql: str) -> None:
             )
 
 
+def _check_complete(name: str, sql: str) -> None:
+    """Refuse a migration whose text ends inside a comment, string literal or trigger body.
+
+    `_apply_one` appends `;`, the record row and `COMMIT`; an unterminated `/*` or quote would
+    swallow them, leaving the transaction open and the file reported as applied.
+    """
+    if not sqlite3.complete_statement(sql + "\n;"):
+        raise MigrationError(
+            f"migration {name} ends inside an unclosed comment, string or trigger body; "
+            "its last statement is incomplete"
+        )
+
+
 def load_migrations(directory: Path | None = None) -> list[Migration]:
     """Every numbered migration in `directory`, sorted.
 
-    Refuses a missing or empty directory, gaps, duplicates, odd names and files that manage
-    their own transaction.
+    Refuses a missing or empty directory, gaps, duplicates, odd names, files that manage
+    their own transaction and files whose last statement is incomplete.
     """
     if directory is None:
         directory = MIGRATIONS_DIR
@@ -128,6 +144,7 @@ def load_migrations(directory: Path | None = None) -> list[Migration]:
         if match is None:
             raise MigrationError(f"migration file name must look like 001_name.sql: {path.name}")
         sql = path.read_text(encoding="utf-8")
+        _check_complete(path.name, sql)
         _check_no_transaction_control(path.name, sql)
         migrations.append(Migration(int(match.group(1)), path.name, sql))
     if not migrations:
@@ -205,6 +222,14 @@ def _apply_one(conn: sqlite3.Connection, migration: Migration) -> None:
         if conn.in_transaction:
             conn.execute("ROLLBACK")
         raise MigrationError(f"migration {migration.name} failed: {exc}") from exc
+    if conn.in_transaction:
+        # The script ran without error but its COMMIT never executed (swallowed by an
+        # unterminated comment or string, for example): nothing is recorded, so undo it all.
+        conn.execute("ROLLBACK")
+        raise MigrationError(
+            f"migration {migration.name} left its transaction open (its COMMIT never ran); "
+            "rolled back, nothing applied"
+        )
 
 
 def migrate(path: Path) -> list[str]:

@@ -1,3 +1,12 @@
-# Direct runtime dependencies (same pins as pyproject.toml); compiled into requirements.lock.
+# Direct runtime dependencies (same pins as pyproject.toml), compiled into requirements.lock with
+# every transitive dependency and its hashes (issue F1). The Dockerfile installs only the lock,
+# with --require-hashes and --no-deps, so two builds of one commit install the same code.
+# tests/test_build_files.py fails if the pins here, in pyproject.toml and in the lock disagree.
+#
+# requirements.lock is generated output with no hand-written lines: never edit it by hand.
+# After changing a runtime pin, regenerate it with exactly this command, then check the
+# versions against `pip freeze` of a fresh install:
+#   uv pip compile requirements.in --generate-hashes --python-version 3.12 \
+#     --python-platform x86_64-manylinux_2_28 --no-header --no-annotate -o requirements.lock
 fastapi==0.166.0
 uvicorn==0.56.0

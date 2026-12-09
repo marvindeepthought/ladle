@@ -65,6 +65,16 @@ def test_lock_matches_pyproject_runtime_pins() -> None:
         )
 
 
+def test_lock_is_pure_generated_output() -> None:
+    # The regenerate command (in requirements.in) writes the lock with --no-header, so any
+    # hand-written line in the lock would be lost on the next regeneration.
+    lock = (ROOT / "requirements.lock").read_text(encoding="utf-8")
+    assert not [line for line in lock.splitlines() if line.lstrip().startswith("#")]
+    header = (ROOT / "requirements.in").read_text(encoding="utf-8")
+    assert "uv pip compile requirements.in --generate-hashes" in header
+    assert "-o requirements.lock" in header
+
+
 def test_requirements_in_matches_pyproject() -> None:
     lines = (ROOT / "requirements.in").read_text(encoding="utf-8").splitlines()
     pins = {}
