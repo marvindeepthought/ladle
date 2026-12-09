@@ -60,14 +60,16 @@ IMAGE_MAGIC = (
 
 EMAIL_RE = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}")
 LONG_NUMBER_RE = re.compile(r"(?<!\d)\d{9,}(?!\d)")
-# Digits written in groups (card, account or landline numbers): 3+ groups of 3-5 digits,
+# Digits written in groups (card, account or landline numbers): 3+ groups of 2+ digits,
 # joined by one space or dash, counted as long-number when they total 9+ digits and one
 # group has 4+ digits.
-GROUPED_NUMBER_RE = re.compile(r"(?<![\d.-])\d{3,5}(?:[ -]\d{3,5}){2,}(?![\d])")
+GROUPED_NUMBER_RE = re.compile(r"(?<![\d.-])\d{2,}(?:[ -]\d{2,}){2,}(?![\d])")
 # Hex hashes (commit SHAs, sha256 pins) often hold 9+ digit runs; they are not personal
 # data, so tokens of 32+ hex chars with at least one letter are blanked before scanning.
 # ISO dates and datetimes (str(datetime), SQLite) and UUIDs are blanked too.
-ISO_DATETIME_RE = re.compile(r"\d{4}-\d{2}-\d{2}(?:[ T]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?)?")
+ISO_DATETIME_RE = re.compile(
+    r"(?<![\d-])\d{4}-[01]\d-[0-3]\d(?:[ T][0-2]\d:[0-5]\d(?::[0-5]\d(?:\.\d+)?)?)?(?![\d-])"
+)
 UUID_RE = re.compile(
     r"(?<![0-9A-Za-z])[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}"
     r"(?![0-9A-Za-z])"

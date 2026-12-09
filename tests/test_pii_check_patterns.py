@@ -40,6 +40,10 @@ def test_clean_lines_have_no_findings(text: str) -> None:
         ("call " + "0" + "98765" + "-" + "43210", "phone"),
         ("call " + "+44 " + "20 " + "7946 " + "0000", "phone"),
         ("mail a.b" + "@" + "example" + ".org", "email"),
+        ("call " + "9876" + "-12-" + "3456", "phone"),
+        ("call +91 " + "9876" + "-12-" + "3456", "phone"),
+        ("id " + "12345678" + "-12-" + "09", "long-number"),
+        ("ref " + "1234567" + "2026-12-09", "long-number"),
     ],
 )
 def test_personal_data_found(text: str, category: str) -> None:
