@@ -26,6 +26,14 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     yield
 
 
+# Roles per route (tech-design 9, default deny). TODO(K1): K1 builds the real mechanism, which
+# checks the role on each request and fails a test for any route without one; until then this
+# table is the declaration and tests/test_main.py fails if a route is missing from it.
+# "public" means no auth on purpose: only /healthz, which returns no data (tech-design 8).
+ROUTE_ROLES: dict[str, frozenset[str]] = {
+    "/healthz": frozenset({"public"}),
+}
+
 app = FastAPI(
     title="Ladle",
     lifespan=lifespan,

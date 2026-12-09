@@ -1,0 +1,3 @@
+# Direct runtime dependencies (same pins as pyproject.toml); compiled into requirements.lock.
+fastapi==0.166.0
+uvicorn==0.56.0

@@ -43,7 +43,8 @@ ladle/
     tts.py          clip generation
     templates/  static/  (kitchen page only: sw.js, css)
   migrations/       001_init.sql ...
-  🆕 Dockerfile, .dockerignore, fly.toml   the image and Fly config (F1); the image copies only pyproject.toml, app/ and migrations/
+  🆕 Dockerfile, .dockerignore, fly.toml   the image and Fly config (F1); the image copies only requirements.lock, app/ and migrations/
+  🆕 requirements.in, requirements.lock   runtime pins; the lock holds every runtime dependency with its hashes, and the image installs only it (`--require-hashes --no-deps`)
   capture/          agent.py, allowlist.py (week 3)
   evals/            run.py, bars.yaml, caps.yaml only 🆕 (the repo is public; sets live in private project files, 8 Dec)
   acceptance/       protected tests (test-author only)
@@ -160,6 +161,7 @@ One run at a time per job kind: an in-process lock, enough because there is one 
 - **Model output is untrusted.** It is parsed only through the `choose_action` schema; unknown actions or fields are rejected; IDs are looked up, never interpolated. Text inside a bill photo or a note can't add actions, because the action list is code. Writes need a Confirm callback from an allowed ID whose proposal row matches.
 - **What Telegram sees:** every message, button and photo in the household chats sits on Telegram's servers. No secrets, logins or codes are ever sent through the bot.
 - Default deny: every route declares its roles; a test fails if any route lacks a declaration.
+- 🆕 Until K1 builds the role check, `ROUTE_ROLES` in `app/main.py` is the declaration and `tests/test_main.py` fails for a route missing from it (F1). `/healthz` is the one `public` route: no auth, no data (section 8).
 - Server-only keys: Anthropic, TTS, backup bucket, Telegram bot token. Nothing secret in templates or JS.
 - Capture agent: browser profiles, screenshots and its token stay on Kirushanth's computer; it strips name, address and phone from order text before upload; it never types passwords or codes; a URL allow-list blocks cart, checkout and payment paths.
 - Bill photos: received as Telegram photos (already compressed by Telegram; the largest size is downloaded through getFile, 20 MB limit, search result, unverified); a photo sent as a file over 10 MB [guess] is refused. Resized on the server to ≤ 1,568 px long edge before the model call; stored outside the static folder.
@@ -173,6 +175,8 @@ One run at a time per job kind: an in-process lock, enough because there is one 
 | api.sarvam.ai or texttospeech.googleapis.com | Tamil TTS, once per dish | one call per clip; cached forever |
 | backup bucket host (Tigris on Fly [choice]) | nightly backup | one upload a day |
 | blinkit.com, swiggy.com (Instamart) | capture, from Kirushanth's computer only | one read-only run a week per account; stop at first warning |
+| 🆕 registry-1.docker.io (Docker Hub) | build time only, on Fly's builder: pulls the base image `python:3.12.16-slim-trixie` (F1) | pinned by digest in `Dockerfile`; the running app never calls it; pending Kirushanth's approval |
+| 🆕 pypi.org, files.pythonhosted.org (PyPI) | build time only, on Fly's builder: installs `requirements.lock` (F1) | every file checked against its hash (`--require-hashes --no-deps`); the running app never calls it; pending Kirushanth's approval |
 
 ## 11. Alerts, backups and recovery
 
@@ -207,6 +211,8 @@ One run at a time per job kind: an in-process lock, enough because there is one 
 | TELEGRAM_BOT_TOKEN (test bot) | local and evals | test | pending (Gate D) |
 | BOT_USERS (two Telegram user IDs and chat IDs, roles, admin flag, who gets the 8 PM question; kept only in Fly secrets, loaded into memory) | bot | prod | pending (Gate D) |
 | GitHub repo `ladle` (public) | code | n/a | exists |
+| 🆕 Docker Hub (registry-1.docker.io), no account: base image pull at build time | Fly's builder (F1) | prod | pending Kirushanth's approval |
+| 🆕 PyPI (pypi.org, files.pythonhosted.org), no account: hashed dependency install at build time | Fly's builder (F1) | prod | pending Kirushanth's approval |
 
 ## 14. Platform limits verified
 

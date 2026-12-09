@@ -8,8 +8,11 @@ up-to-date database changes nothing. An applied file whose text has changed, or 
 that has a migration this code does not know, stops startup: migrations are forward-only,
 so the fix is a new migration or a restore from backup (tech-design 11), never an edit.
 
-A migration file must not contain its own BEGIN, COMMIT or ROLLBACK: the runner wraps each
-file in one transaction with its record row, so a failure leaves nothing half applied.
+A migration file must not contain its own BEGIN, COMMIT, END, ROLLBACK, SAVEPOINT or RELEASE:
+the runner wraps each file in one transaction with its record row, so a failure leaves nothing
+half applied, and `load_migrations` refuses a file that tries to manage its own transaction.
+A missing or empty `migrations/` directory also stops startup, so a broken image never boots
+on an empty schema.
 """
 
 from __future__ import annotations
@@ -26,6 +29,13 @@ DB_ENV = "LADLE_DB_PATH"
 MIGRATIONS_DIR = Path(__file__).resolve().parents[1] / "migrations"
 
 _MIGRATION_NAME = re.compile(r"^(\d{3})_[a-z0-9_]+\.sql$")
+
+# Statements that start or end a transaction. Checked against the first keyword of each
+# whole statement (split with sqlite3.complete_statement, which keeps a trigger's
+# BEGIN ... END body and string literals in one piece), after leading comments.
+_TRANSACTION_KEYWORDS = frozenset({"BEGIN", "COMMIT", "END", "ROLLBACK", "SAVEPOINT", "RELEASE"})
+_LEADING_COMMENTS = re.compile(r"\A(?:\s+|--[^\n]*(?:\n|\Z)|/\*.*?\*/)*", re.DOTALL)
+_FIRST_WORD = re.compile(r"[A-Za-z]+")
 
 _BOOKKEEPING = """
 CREATE TABLE IF NOT EXISTS schema_migrations (
@@ -75,15 +85,53 @@ def connect(path: Path) -> sqlite3.Connection:
     return conn
 
 
-def load_migrations(directory: Path = MIGRATIONS_DIR) -> list[Migration]:
-    """Every numbered migration in `directory`, sorted; refuses gaps, duplicates and odd names."""
+def _statements(sql: str) -> list[str]:
+    """Split a script into whole statements; a trailing incomplete piece is kept as one."""
+    statements: list[str] = []
+    current = ""
+    for piece in sql.split(";"):
+        current += piece + ";"
+        if sqlite3.complete_statement(current):
+            statements.append(current)
+            current = ""
+    if current.strip(" \t\r\n;"):
+        statements.append(current)
+    return statements
+
+
+def _check_no_transaction_control(name: str, sql: str) -> None:
+    """Refuse a migration that would begin, commit or roll back a transaction itself."""
+    for statement in _statements(sql):
+        body = _LEADING_COMMENTS.sub("", statement, count=1)
+        word = _FIRST_WORD.match(body)
+        if word is not None and word.group(0).upper() in _TRANSACTION_KEYWORDS:
+            raise MigrationError(
+                f"migration {name} contains {word.group(0).upper()}; the runner wraps each "
+                "file in its own transaction, so a migration must not begin, commit or roll "
+                "back one"
+            )
+
+
+def load_migrations(directory: Path | None = None) -> list[Migration]:
+    """Every numbered migration in `directory`, sorted.
+
+    Refuses a missing or empty directory, gaps, duplicates, odd names and files that manage
+    their own transaction.
+    """
+    if directory is None:
+        directory = MIGRATIONS_DIR
+    if not directory.is_dir():
+        raise MigrationError(f"the migrations directory does not exist: {directory}")
     migrations: list[Migration] = []
     for path in sorted(directory.glob("*.sql")):
         match = _MIGRATION_NAME.match(path.name)
         if match is None:
             raise MigrationError(f"migration file name must look like 001_name.sql: {path.name}")
         sql = path.read_text(encoding="utf-8")
+        _check_no_transaction_control(path.name, sql)
         migrations.append(Migration(int(match.group(1)), path.name, sql))
+    if not migrations:
+        raise MigrationError(f"no migrations found in {directory}; the image is incomplete")
     for expected, migration in enumerate(migrations, start=1):
         if migration.version != expected:
             raise MigrationError(
@@ -102,7 +150,13 @@ def applied_migrations(conn: sqlite3.Connection) -> dict[int, tuple[str, str]]:
 def apply_migrations(
     conn: sqlite3.Connection, migrations: list[Migration] | None = None
 ) -> list[str]:
-    """Apply every pending migration in order; return the names applied (empty if none)."""
+    """Apply every pending migration in order; return the names applied (empty if none).
+
+    The applied set is read before each file's `BEGIN IMMEDIATE`. If two processes start at
+    once (Fly runs one machine with deploy strategy `immediate`, so this is not expected), the
+    second fails on the `schema_migrations` primary key, rolls back and refuses to start; it
+    never applies a migration twice. Restarting it then finds nothing pending.
+    """
     if migrations is None:
         migrations = load_migrations()
     conn.execute(_BOOKKEEPING)

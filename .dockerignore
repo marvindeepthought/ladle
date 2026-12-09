@@ -1,7 +1,7 @@
 # Keep the build context small and free of secrets and household data (the Dockerfile copies
-# only pyproject.toml, app/ and migrations/, but the whole context is uploaded to the builder).
+# only requirements.lock, app/ and migrations/, but the whole context is uploaded to the builder).
 *
-!pyproject.toml
+!requirements.lock
 !app/
 !migrations/
 **/__pycache__

@@ -118,3 +118,67 @@ def test_connect_refuses_missing_directory(tmp_path: Path) -> None:
     with pytest.raises(RuntimeError, match="does not exist"):
         db.connect(tmp_path / "nope" / "ladle.db")
     assert not (tmp_path / "nope").exists()
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "BEGIN;\nCREATE TABLE c (z INTEGER);\nCOMMIT;",
+        "CREATE TABLE c (z INTEGER);\ncommit;",
+        "CREATE TABLE c (z INTEGER);\n-- note\n  ROLLBACK;",
+        "/* lead */ BEGIN IMMEDIATE;\nCREATE TABLE c (z INTEGER);",
+        "CREATE TABLE c (z INTEGER); END TRANSACTION;",
+        "SAVEPOINT s;\nCREATE TABLE c (z INTEGER);\nRELEASE s;",
+    ],
+)
+def test_load_refuses_transaction_control(mig_dir: Path, sql: str) -> None:
+    _write(mig_dir, "003_c.sql", sql)
+    with pytest.raises(db.MigrationError, match="003_c.sql contains"):
+        db.load_migrations(mig_dir)
+
+
+def test_load_allows_trigger_bodies_and_keywords_in_text(
+    conn: sqlite3.Connection, mig_dir: Path
+) -> None:
+    _write(
+        mig_dir,
+        "003_c.sql",
+        "-- a comment that says COMMIT is fine\n"
+        "CREATE TABLE c (z INTEGER, note TEXT);\n"
+        "CREATE TRIGGER c_note AFTER INSERT ON c BEGIN\n"
+        "    UPDATE c SET note = 'commit; rollback' WHERE rowid = NEW.rowid;\n"
+        "END;\n"
+        "INSERT INTO c (z) VALUES (1);",
+    )
+    db.apply_migrations(conn, db.load_migrations(mig_dir))
+    assert conn.execute("SELECT note FROM c").fetchone()[0] == "commit; rollback"
+
+
+def test_commit_inside_a_migration_never_reaches_the_db(
+    conn: sqlite3.Connection, mig_dir: Path
+) -> None:
+    db.apply_migrations(conn, db.load_migrations(mig_dir))
+    _write(mig_dir, "003_c.sql", "CREATE TABLE half (q INTEGER);\nCOMMIT;\nNOT SQL;")
+    with pytest.raises(db.MigrationError, match="COMMIT"):
+        db.apply_migrations(conn, db.load_migrations(mig_dir))
+    assert "half" not in _tables(conn)
+
+
+def test_load_refuses_missing_directory(tmp_path: Path) -> None:
+    with pytest.raises(db.MigrationError, match="does not exist"):
+        db.load_migrations(tmp_path / "nope")
+
+
+def test_load_refuses_empty_directory(tmp_path: Path) -> None:
+    with pytest.raises(db.MigrationError, match="no migrations found"):
+        db.load_migrations(tmp_path)
+
+
+def test_migrate_fails_when_the_image_has_no_migrations(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    empty = tmp_path / "migrations"
+    empty.mkdir()
+    monkeypatch.setattr(db, "MIGRATIONS_DIR", empty)
+    with pytest.raises(db.MigrationError, match="no migrations found"):
+        db.migrate(tmp_path / "ladle.db")

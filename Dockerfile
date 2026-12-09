@@ -9,13 +9,17 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 
 WORKDIR /app
 
-# Only what the app needs; never .env, databases, backups or capture files.
-COPY pyproject.toml ./
+# Every runtime dependency, pinned with hashes (requirements.lock). --no-deps means nothing
+# unlisted is resolved at build time; --require-hashes refuses any file whose hash differs.
+COPY requirements.lock ./
+RUN pip install --require-hashes --no-deps -r requirements.lock
+
+# Only what the app needs; never .env, databases, backups or capture files. The app is not
+# pip-installed: it runs from /app, so app/db.py finds /app/migrations next to it (and refuses
+# to start if that directory is missing or empty).
 COPY app/ app/
 COPY migrations/ migrations/
-
-# Editable install keeps app/ next to migrations/, which app/db.py finds by path.
-RUN pip install -e .
+ENV PYTHONPATH=/app
 
 EXPOSE 8080
 CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8080", "--workers", "1"]

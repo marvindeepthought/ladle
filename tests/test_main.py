@@ -8,7 +8,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from app import db
-from app.main import app
+from app.main import ROUTE_ROLES, app
 
 
 def test_startup_without_db_path_fails(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -31,3 +31,13 @@ def test_healthz_body_is_plain_ok(tmp_path: Path, monkeypatch: pytest.MonkeyPatc
     assert response.status_code == 200
     assert response.text == "ok"
     assert response.headers["content-type"].startswith("text/plain")
+
+
+def test_every_route_declares_roles() -> None:
+    """Default deny (tech-design 9): a route not in ROUTE_ROLES fails. K1 replaces this."""
+    paths = {str(getattr(route, "path", "")) for route in app.routes}
+    assert paths, "the app has no routes"
+    assert paths <= set(ROUTE_ROLES), f"routes without a role: {sorted(paths - set(ROUTE_ROLES))}"
+    assert all(ROUTE_ROLES[p] for p in paths), "a route declares an empty role set"
+    public = {p for p in paths if "public" in ROUTE_ROLES[p]}
+    assert public == {"/healthz"}, f"only /healthz may be public, found {sorted(public)}"
