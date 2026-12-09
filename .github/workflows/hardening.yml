@@ -1,0 +1,34 @@
+name: hardening
+
+# H10 (issue #9): monthly recheck of the public-repo hardening settings (specs/gates.md).
+# Opens an issue for Kirushanth if anything is off, expiring, or unreadable by this token.
+on:
+  schedule:
+    - cron: "0 6 1 * *" # 06:00 UTC (11:30 IST) on the 1st of every month
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: hardening
+  cancel-in-progress: false
+
+jobs:
+  hardening:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read # checkout
+      security-events: read # secret scanning alerts endpoint
+      issues: write # open the issue for Kirushanth
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Check hardening settings
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: python harness/hardening_check.py

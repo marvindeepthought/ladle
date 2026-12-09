@@ -4,7 +4,7 @@ Ladle plans lunch and dinner for one home in India, shows the cook today's meal 
 
 ## Current state
 
-H0 (setup) merged 9 Dec: repo files, public specs, tooling and CI; `app/` is an empty package. Gates A to D passed; Gate E: #1 to #9 marked `ready` (9 Dec). Next ready issues: H1, H9, H10 (wave 1, guards); every build issue waits for them. H8 (secret scan) merged in PR 62. 🆕 H7 (no-network test plugin, `harness/no_network.py`, loaded by the root `conftest.py`) is in this PR. Update this section in every PR.
+H0 (setup) merged 9 Dec: repo files, public specs, tooling and CI; `app/` is an empty package. Gates A to D passed; Gate E: #1 to #9 marked `ready` (9 Dec). Wave 1 (guards) in progress: H1, H7, H8, H9, H10; every build issue waits for them. 🆕 H8 (secret scan) merged in PR 62. H10 (monthly hardening check: `.github/workflows/hardening.yml`, `harness/hardening_check.py`) merged in PR 66. 🆕 H7 (no-network test plugin, `harness/no_network.py`, loaded by the root `conftest.py`) is in this PR. Update this section in every PR.
 
 ## Read first
 
@@ -46,6 +46,7 @@ Each command is run once in the setup PR and kept exact; anything not built yet 
 - Types: `mypy app`
 - Unit and acceptance, no network, everything faked: `pytest -q --ignore=acceptance/e2e`
 - Kitchen E2E: `pytest acceptance/e2e -q` with Playwright (not built yet; issue K2 adds Playwright, the exact flags and a path-filtered CI job)
+- Hardening check (H10; runs monthly and on demand in `.github/workflows/hardening.yml`, not on PRs): `GITHUB_TOKEN=... python harness/hardening_check.py --repo marvindeepthought/ladle --dry-run` (prints results, opens no issue)
 - Acceptance guard: `python harness/acceptance_guard.py` (not built yet; harness issue H1)
 - 🆕 Secret scan (CI job `secret-scan`, H8): `git diff --text origin/main...HEAD > /tmp/pr.diff && python harness/secret_scan.py --diff /tmp/pr.diff` (CI also scans each commit with `git log -p --text`, so files git treats as binary are read too)
 - Paid, not part of "every command": evals with the test key, only when the issue's eval type includes a model set: `python evals/run.py --step <name>` (not built yet). The cap comes from `evals/caps.yaml` (his; seeded from tech-design 16.2 plus a per-issue eval cap); `--cap` can only lower it. The report is written by `run.py` with the run ID, commit and prompt hash, never by hand; only scores and case IDs are posted to the PR, never case text.
