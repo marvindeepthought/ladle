@@ -1,0 +1,39 @@
+# Fly.io config for the Ladle app (issue F1; tech-design 1 and 3).
+# `app` must match the Fly app Kirushanth creates (Fly app names are global); creating it,
+# the volume and the deploy token are his steps (specs/gates.md).
+app = "ladle"
+primary_region = "sin"
+
+[build]
+  dockerfile = "Dockerfile"
+
+# One machine, one writer: no overlap between old and new during a deploy (tech-design 1).
+[deploy]
+  strategy = "immediate"
+
+[env]
+  LADLE_DB_PATH = "/data/ladle.db"
+
+# SQLite lives on this volume so it survives deploys and restarts.
+[[mounts]]
+  source = "ladle_data"
+  destination = "/data"
+
+[http_service]
+  internal_port = 8080
+  force_https = true
+  # Nothing inbound wakes the bot poller, so the machine never stops (tech-design 1).
+  auto_stop_machines = false
+  auto_start_machines = false
+  min_machines_running = 1
+
+  [[http_service.checks]]
+    method = "GET"
+    path = "/healthz"
+    interval = "30s"
+    timeout = "5s"
+    grace_period = "10s"
+
+[[vm]]
+  size = "shared-cpu-1x"
+  memory = "256mb"

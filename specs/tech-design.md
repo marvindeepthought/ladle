@@ -43,6 +43,7 @@ ladle/
     tts.py          clip generation
     templates/  static/  (kitchen page only: sw.js, css)
   migrations/       001_init.sql ...
+  🆕 Dockerfile, .dockerignore, fly.toml   the image and Fly config (F1); the image copies only pyproject.toml, app/ and migrations/
   capture/          agent.py, allowlist.py (week 3)
   evals/            run.py, bars.yaml, caps.yaml only 🆕 (the repo is public; sets live in private project files, 8 Dec)
   acceptance/       protected tests (test-author only)
@@ -59,6 +60,8 @@ ladle/
 | Prod | Fly.io, region `sin` (Singapore, nearest to India) [choice] | prod key | real |
 
 No separate preview or staging host for v1 [choice]: a deploy is a dry run against a copy of the prod DB on the developer machine, then `fly deploy`. Rollback is `fly releases` plus restoring the previous backup if a migration ran.
+
+🆕 Before go-live, F1 deploys the empty app to the prod Fly app once to prove the pipeline (image builds, volume mounts, migrations run, Fly's check on `/healthz` passes); there is no household data yet, so this is safe. After go-live every `fly deploy` is Kirushanth's (gates.md, Prod).
 
 ## 4. Data model
 
@@ -87,6 +90,7 @@ Every household-data table has `household_id INTEGER NOT NULL DEFAULT 1`. Access
 | bot_messages | id, update_id (unique), role, text, sent_at, received_at, action JSON, llm_call_id | yes | yes (eval source) |
 | proposals | id (random), role, chat_ref, action, fields JSON, touched_row, row_version, message_id, created_at, expires_at, outcome, decided_at, reproposed BOOL | no | yes |
 | fallback_notices | run_id (unique), reasons JSON, sent_at | yes | yes (one notice per job run) |
+| 🆕 schema_migrations | version (pk), name, sha256, applied_at; written only by the migration runner in `app/db.py` (F1) | yes | yes |
 
 Meal history comes from `plans` plus `meal_swapped` and `meal_status_set` events. The server writes those events in the same transaction as the change, so history can't be lost.
 
@@ -176,6 +180,7 @@ One run at a time per job kind: an in-process lock, enough because there is one 
 - Backups: nightly SQLite online backup, gzip, uploaded to the bucket, 30 days kept. Photos and audio are in the same backup (small).
 - Restore: `scripts/restore.py` into a fresh volume; rehearsed once before 13 Dec (acceptance A4).
 - Rollback: `fly deploy --image <previous>`; migrations are forward-only, so a bad migration means restore from the night before.
+- 🆕 Migration runner (F1, `app/db.py`): at startup, before serving, it applies each pending `migrations/NNN_name.sql` in order, each file plus its `schema_migrations` row in one transaction. It refuses to start when an applied file's text changed (SHA-256) or the database holds a migration the code doesn't know, so an image rollback after a migration needs the restore above.
 
 ## 12. Testing
 

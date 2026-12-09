@@ -126,3 +126,5 @@ H2 risk-label rule, H3 merge enforcer, H4 daily digest, H5 direct-push alert, H6
 ## Spec fix needed
 
 tech-design 3 says there is no preview host; F1 deploys the empty app to prod once to prove the pipeline, which is fine before go-live. 🆕
+
+🆕 Applied in the F1 PR (#10): tech-design 3 now says so.
