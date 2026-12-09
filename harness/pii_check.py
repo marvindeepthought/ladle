@@ -60,11 +60,18 @@ IMAGE_MAGIC = (
 
 EMAIL_RE = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}")
 LONG_NUMBER_RE = re.compile(r"(?<!\d)\d{9,}(?!\d)")
-# Digits written in groups (card, account or landline numbers): 3+ groups of 2+ digits
-# joined by one space or dash, counted as long-number when they total 9+ digits.
-GROUPED_NUMBER_RE = re.compile(r"(?<![\d.-])\d{2,}(?:[ -]\d{2,}){2,}(?!\d)")
+# Digits written in groups (card, account or landline numbers): 3+ groups of 3-5 digits,
+# joined by one space or dash, counted as long-number when they total 9+ digits and one
+# group has 4+ digits.
+GROUPED_NUMBER_RE = re.compile(r"(?<![\d.-])\d{3,5}(?:[ -]\d{3,5}){2,}(?![\d])")
 # Hex hashes (commit SHAs, sha256 pins) often hold 9+ digit runs; they are not personal
 # data, so tokens of 32+ hex chars with at least one letter are blanked before scanning.
+# ISO dates and datetimes (str(datetime), SQLite) and UUIDs are blanked too.
+ISO_DATETIME_RE = re.compile(r"\d{4}-\d{2}-\d{2}(?:[ T]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?)?")
+UUID_RE = re.compile(
+    r"(?<![0-9A-Za-z])[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}"
+    r"(?![0-9A-Za-z])"
+)
 HEX_TOKEN_RE = re.compile(
     r"(?<![0-9A-Za-z])(?=[0-9a-fA-F]*[a-fA-F])[0-9a-fA-F]{32,}(?![0-9A-Za-z])"
 )
@@ -161,16 +168,22 @@ def added_lines(base: str, head: str, path: str) -> list[tuple[int, str]]:
     return lines
 
 
+def _is_grouped_id(match: str) -> bool:
+    """9+ digits in groups, at least one of 4+ digits (so lists like 100 200 300 pass)."""
+    groups = re.split(r"[ -]", match)
+    return sum(map(len, groups)) >= 9 and any(len(g) >= 4 for g in groups)
+
+
 def scan_text(text: str) -> list[str]:
     """Categories found in one added line, in a fixed order."""
     found = []
-    text = HEX_TOKEN_RE.sub(" ", text)
-    grouped = any(
-        sum(c.isdigit() for c in m.group(0)) >= 9 for m in GROUPED_NUMBER_RE.finditer(text)
-    )
-    if LONG_NUMBER_RE.search(text) or grouped:
+    numeric = text
+    for blank in (UUID_RE, HEX_TOKEN_RE, ISO_DATETIME_RE):
+        numeric = blank.sub(" ", numeric)
+    grouped = any(_is_grouped_id(m.group(0)) for m in GROUPED_NUMBER_RE.finditer(numeric))
+    if LONG_NUMBER_RE.search(numeric) or grouped:
         found.append("long-number")
-    if any(rx.search(text) for rx in PHONE_RES):
+    if any(rx.search(numeric) for rx in PHONE_RES):
         found.append("phone")
     if EMAIL_RE.search(text):
         found.append("email")

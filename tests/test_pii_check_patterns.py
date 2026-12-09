@@ -74,8 +74,23 @@ def test_grouped_numbers_are_long_numbers(text: str) -> None:
     assert "long-number" in pii_check.scan_text(text)
 
 
-def test_grouped_short_values_pass() -> None:
-    assert pii_check.scan_text("range 10-20-30 and 2026-12-09") == []
+@pytest.mark.parametrize(
+    "text",
+    [
+        "range 10-20-30 and 2026-12-09",
+        "at 2026-12-09 18:00:00",
+        "at 2026-12-09T18:00:00.123456+05:30",
+        "sizes 100 200 300 400",
+        "[10 20 30 40 50]",
+        "id 123e4567-e89b-12d3-a456-" + "4266" + "1417" + "4000",
+    ],
+)
+def test_dates_lists_and_uuids_pass(text: str) -> None:
+    assert pii_check.scan_text(text) == []
+
+
+def test_hex_blanking_does_not_hide_email() -> None:
+    assert "email" in pii_check.scan_text("a" * 32 + "@" + "example" + ".org")
 
 
 def test_added_line_starting_with_plus_plus_is_scanned(
