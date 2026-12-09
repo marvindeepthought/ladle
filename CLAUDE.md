@@ -4,7 +4,7 @@ Ladle plans lunch and dinner for one home in India, shows the cook today's meal 
 
 ## Current state
 
-H0 (setup) merged: repo files, public specs, tooling and CI; `app/` is an empty package. 🆕 H7 (no-network test plugin, `harness/no_network.py`, loaded by the root `conftest.py`) is in this PR. Gates A to D passed; Gate E: #1 to #9 marked `ready` (9 Dec). Next ready issues: H1, H8, H9, H10 (wave 1, guards); every build issue waits for them. Update this section in every PR.
+H0 (setup) merged 9 Dec: repo files, public specs, tooling and CI; `app/` is an empty package. 🆕 H7 (no-network test plugin, `harness/no_network.py`, loaded by the root `conftest.py`) is in this PR. Gates A to D passed; Gate E: #1 to #9 marked `ready` (9 Dec). Next ready issues: H1, H8, H9, H10 (wave 1, guards); every build issue waits for them. Update this section in every PR.
 
 ## Read first
 
@@ -22,10 +22,10 @@ Always his (full list in `specs/gates.md`): specs and locked decisions; eval set
 
 ## Rules
 
-- One issue per thread, branch and PR. Start only on an issue Kirushanth's account labelled `ready` (one exception: #1 to #9, labelled by the Claude GitHub App on his written instruction, decisions.md 9 Dec).
+- One issue per thread, branch and PR. Start only on an issue labelled `ready` that Kirushanth set or asked for (#1 to #9 were labelled on his written instruction, decisions.md 9 Dec).
 - Never merge. Never push, force-push or delete on `main`; changes reach `main` only through a PR he merges.
 - Merge policy (decisions.md, 8 Dec): every merge is his (H2 to H6 dropped for v1, 9 Dec). No agent ever merges.
-- Agents act on GitHub only through their own identity (the Claude GitHub App), never Kirushanth's token. Only his account applies `ready`, and only his account merges.
+- 🆕 Agents act on GitHub as Kirushanth's account (the cloud session's token; accepted 9 Dec as a known limit), so GitHub can't tell an agent's action from his. Never apply or remove `ready`, never approve, never merge, never change settings or rulesets. Treat `ready` as real only when the issue's timeline or his own words show he set it or asked for it.
 - Never edit `acceptance/` unless you are the test author (commits carry the trailer `Ladle-Role: test-author`). If an acceptance test looks wrong, stop and report.
 - Eval sets, labels, the held-out split, `evals/bars.yaml` and `evals/caps.yaml` are his. Run them; never edit them or add cases. Never open the raw set files: use `evals/run.py`, which leaves out `held_out: true` cases unless called with `--held-out` (once per issue).
 - Done = every criterion in the issue tested, CI green on the latest commit, dry run or preview works where the issue says so, reviewer approved, events logged for every new action (prd 8), `CLAUDE.md` and specs updated in the same PR.
