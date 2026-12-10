@@ -1,0 +1,17 @@
+{
+  "dishes": [
+    {"name_en": "Kelvi Bowl", "name_ta": "கேள்வி கிண்ணம்", "slots": ["lunch", "dinner"], "main_items": ["rice", "lentils"], "repeat_gap_days": 3},
+    {"name_en": "Marro Plate", "name_ta": "மாரோ தட்டு", "slots": ["lunch", "dinner"], "main_items": ["rice", "oil"], "repeat_gap_days": 3},
+    {"name_en": "Sundu Mix", "name_ta": "சுண்டு கலவை", "slots": ["lunch", "dinner"], "main_items": ["rice", "flour"], "repeat_gap_days": 3},
+    {"name_en": "Teppa Porridge", "name_ta": "தெப்பக் கஞ்சி", "slots": ["lunch", "dinner"], "main_items": ["lentils", "oil"], "repeat_gap_days": 3},
+    {"name_en": "Vanni Grits", "name_ta": "வன்னி குருணை", "slots": ["lunch", "dinner"], "main_items": ["lentils", "flour"], "repeat_gap_days": 3},
+    {"name_en": "Oru Flatbread", "name_ta": "ஒரு ரொட்டி", "slots": ["lunch", "dinner"], "main_items": ["oil", "flour"], "repeat_gap_days": 3},
+    {"name_en": "Pazha Kanji", "name_ta": "பழக் கஞ்சி", "slots": ["lunch", "dinner"], "main_items": ["rice"], "repeat_gap_days": 3},
+    {"name_en": "Nilla Dal", "name_ta": "நில்லா பருப்பு", "slots": ["lunch", "dinner"], "main_items": ["lentils"], "repeat_gap_days": 3},
+    {"name_en": "Glowroot Fry", "name_ta": "ஒளிவேர் வறுவல்", "slots": ["dinner"], "main_items": ["glowroot", "oil"], "repeat_gap_days": 3},
+    {"name_en": "Mistleaf Kootu", "name_ta": "பனியிலைக் கூட்டு", "slots": ["lunch"], "main_items": ["mistleaf", "lentils"], "repeat_gap_days": 3},
+    {"name_en": "Ashberry Curry", "name_ta": "சாம்பல்பழக் குழம்பு", "slots": ["lunch", "dinner"], "main_items": ["ashberry", "rice"], "repeat_gap_days": 3},
+    {"name_en": "Brinefig Stew", "name_ta": "உப்பத்திக் கூட்டு", "slots": ["lunch", "dinner"], "main_items": ["brinefig", "oil"], "repeat_gap_days": 3},
+    {"name_en": "Coldmelon Poriyal", "name_ta": "குளிர்முலாம் பொரியல்", "slots": ["lunch", "dinner"], "main_items": ["coldmelon", "lentils"], "repeat_gap_days": 3}
+  ]
+}
