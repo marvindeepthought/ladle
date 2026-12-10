@@ -1,0 +1,46 @@
+{
+  "dishes": [
+    {
+      "name_en": "Moonbean Stew",
+      "name_ta": "நிலவுப்பயறு குழம்பு",
+      "slots": ["lunch"],
+      "main_items": ["moonbean", "glimmer onion"],
+      "repeat_gap_days": 2
+    },
+    {
+      "name_en": "Starfruit Rice",
+      "name_ta": "நட்சத்திரப்பழ சாதம்",
+      "slots": ["lunch", "dinner"],
+      "main_items": ["rice", "starfruit"],
+      "repeat_gap_days": 3,
+      "photo_path": "photos/starfruit_rice.jpg"
+    },
+    {
+      "name_en": "Cloudleaf Fry",
+      "name_ta": "மேகஇலை பொரியல்",
+      "slots": ["lunch"],
+      "main_items": ["cloudleaf"],
+      "repeat_gap_days": 4,
+      "side": true
+    },
+    {
+      "name_en": "Emberroot Dosa",
+      "name_ta": "தணல்வேர் தோசை",
+      "slots": ["dinner"],
+      "main_items": ["dosa batter", "emberroot"],
+      "repeat_gap_days": 5,
+      "side": false,
+      "photo_path": null,
+      "active": true
+    },
+    {
+      "name_en": "Frostmelon Kootu",
+      "name_ta": "பனிமுலாம் கூட்டு",
+      "slots": ["dinner", "lunch"],
+      "main_items": ["frostmelon", "moonbean"],
+      "repeat_gap_days": 6,
+      "side": true,
+      "active": false
+    }
+  ]
+}

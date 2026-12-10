@@ -1,0 +1,84 @@
+{
+  "dishes": [
+    {
+      "name_en": "Moonbean Stew",
+      "name_ta": "நிலவுப்பயறு குழம்பு",
+      "slots": ["lunch"],
+      "main_items": ["moonbean"],
+      "repeat_gap_days": 2
+    },
+    {
+      "name_ta": "பெயரில்லா உணவு",
+      "slots": ["lunch"],
+      "main_items": ["moonbean"],
+      "repeat_gap_days": 3
+    },
+    {
+      "name_en": "Nameless Tongue Curry",
+      "slots": ["dinner"],
+      "main_items": ["emberroot"],
+      "repeat_gap_days": 3
+    },
+    {
+      "name_en": "Slotless Porridge",
+      "name_ta": "இடமில்லா கஞ்சி",
+      "slots": [],
+      "main_items": ["moonbean"],
+      "repeat_gap_days": 3
+    },
+    {
+      "name_en": "Breakfast Puff",
+      "name_ta": "காலை பஃப்",
+      "slots": ["breakfast"],
+      "main_items": ["starfruit"],
+      "repeat_gap_days": 3
+    },
+    {
+      "name_en": "Itemless Thoran",
+      "name_ta": "பொருளில்லா தோரன்",
+      "slots": ["lunch"],
+      "repeat_gap_days": 3
+    },
+    {
+      "name_en": "Blank Item Fry",
+      "name_ta": "வெற்று பொரியல்",
+      "slots": ["dinner"],
+      "main_items": ["cloudleaf", ""],
+      "repeat_gap_days": 3
+    },
+    {
+      "name_en": "Gapless Pulao",
+      "name_ta": "இடைவெளியில்லா புலாவ்",
+      "slots": ["lunch"],
+      "main_items": ["rice"]
+    },
+    {
+      "name_en": "Zero Gap Rasam",
+      "name_ta": "பூஜ்ய ரசம்",
+      "slots": ["lunch"],
+      "main_items": ["sunpepper"],
+      "repeat_gap_days": 0
+    },
+    {
+      "name_en": "Half Gap Kurma",
+      "name_ta": "அரை குருமா",
+      "slots": ["dinner"],
+      "main_items": ["frostmelon"],
+      "repeat_gap_days": 1.5
+    },
+    {
+      "name_en": "Text Gap Biryani",
+      "name_ta": "உரை பிரியாணி",
+      "slots": ["dinner"],
+      "main_items": ["rice"],
+      "repeat_gap_days": "3"
+    },
+    {
+      "name_en": "Empty Tongue Sambar",
+      "name_ta": "",
+      "slots": ["lunch"],
+      "main_items": ["moonbean"],
+      "repeat_gap_days": 2
+    }
+  ]
+}

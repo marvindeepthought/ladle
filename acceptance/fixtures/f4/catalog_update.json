@@ -1,0 +1,43 @@
+{
+  "dishes": [
+    {
+      "name_en": "Moonbean Stew",
+      "name_ta": "நிலவுப்பயறு குழம்பு புதிது",
+      "slots": ["lunch", "dinner"],
+      "main_items": ["moonbean", "sunpepper"],
+      "repeat_gap_days": 7,
+      "side": false,
+      "active": false
+    },
+    {
+      "name_en": "Starfruit Rice",
+      "name_ta": "நட்சத்திரப்பழ சாதம்",
+      "slots": ["lunch", "dinner"],
+      "main_items": ["rice", "starfruit"],
+      "repeat_gap_days": 3,
+      "photo_path": "photos/starfruit_rice.jpg"
+    },
+    {
+      "name_en": "Cloudleaf Fry",
+      "name_ta": "மேகஇலை பொரியல்",
+      "slots": ["lunch"],
+      "main_items": ["cloudleaf"],
+      "repeat_gap_days": 4,
+      "side": true
+    },
+    {
+      "name_en": "Emberroot Dosa",
+      "name_ta": "தணல்வேர் தோசை",
+      "slots": ["dinner"],
+      "main_items": ["dosa batter", "emberroot"],
+      "repeat_gap_days": 5
+    },
+    {
+      "name_en": "Sunpepper Broth",
+      "name_ta": "சூரியமிளகு ரசம்",
+      "slots": ["lunch"],
+      "main_items": ["sunpepper", "glimmer onion"],
+      "repeat_gap_days": 2
+    }
+  ]
+}
