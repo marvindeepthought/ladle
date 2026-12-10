@@ -1,0 +1,20 @@
+{
+  "dishes": [
+    {"name_en": "Plain Rice Bowl", "name_ta": "வெறும் சாதம்", "slots": ["lunch", "dinner"], "main_items": ["rice", "lentils"], "repeat_gap_days": 3},
+    {"name_en": "Lentil Porridge", "name_ta": "பருப்புக் கஞ்சி", "slots": ["lunch", "dinner"], "main_items": ["lentils", "oil"], "repeat_gap_days": 3},
+    {"name_en": "Flatbread Plate", "name_ta": "ரொட்டித் தட்டு", "slots": ["dinner"], "main_items": ["flour", "oil"], "repeat_gap_days": 3},
+    {"name_en": "Cloudleaf Curry", "name_ta": "மேகஇலைக் குழம்பு", "slots": ["lunch"], "main_items": ["cloudleaf", "lentils"], "repeat_gap_days": 3},
+    {"name_en": "Emberroot Rice", "name_ta": "தணல்வேர் சாதம்", "slots": ["lunch", "dinner"], "main_items": ["emberroot", "rice"], "repeat_gap_days": 3},
+    {"name_en": "Glimmer Onion Stew", "name_ta": "மின்வெங்காயக் குழம்பு", "slots": ["lunch", "dinner"], "main_items": ["glimmer onion", "oil"], "repeat_gap_days": 2},
+    {"name_en": "Moonbean Masala", "name_ta": "நிலவுப்பயறு மசாலா", "slots": ["lunch", "dinner"], "main_items": ["moonbean", "rice"], "repeat_gap_days": 3},
+    {"name_en": "Frostpea Pulao", "name_ta": "பனிப்பட்டாணி புலாவ்", "slots": ["lunch", "dinner"], "main_items": ["frostpea", "rice"], "repeat_gap_days": 3},
+    {"name_en": "Sunplum Rice", "name_ta": "சூரியப்பழ சாதம்", "slots": ["lunch", "dinner"], "main_items": ["sunplum", "rice"], "repeat_gap_days": 3},
+    {"name_en": "Coconut Flake Rice", "name_ta": "தேங்காய்ச் சாதம்", "slots": ["lunch", "dinner"], "main_items": ["coconut flakes", "rice"], "repeat_gap_days": 3},
+    {"name_en": "Duskberry Bake", "name_ta": "அந்திப்பழ அடை", "slots": ["lunch", "dinner"], "main_items": ["duskberry", "flour"], "repeat_gap_days": 3, "active": false},
+    {"name_en": "Banned Noodles", "name_ta": "தடை நூடுல்ஸ்", "slots": ["lunch", "dinner"], "main_items": ["flour", "oil"], "repeat_gap_days": 3},
+    {"name_en": "Starfruit Rice", "name_ta": "நட்சத்திரப்பழ சாதம்", "slots": ["lunch", "dinner"], "main_items": ["starfruit", "rice"], "repeat_gap_days": 3},
+    {"name_en": "Herb Lentil Soup", "name_ta": "மூலிகைப் பருப்புச் சாறு", "slots": ["dinner"], "main_items": ["lentils"], "repeat_gap_days": 3},
+    {"name_en": "Rice Flour Pancake", "name_ta": "அரிசி மாவு அப்பம்", "slots": ["lunch"], "main_items": ["flour", "rice"], "repeat_gap_days": 3},
+    {"name_en": "Oil Pickle Side", "name_ta": "ஊறுகாய்", "slots": ["lunch", "dinner"], "main_items": ["oil"], "repeat_gap_days": 3, "side": true}
+  ]
+}
