@@ -348,3 +348,13 @@ def test_migration_006_refuses_an_unknown_side_kind(tmp_path: Path) -> None:
             )
     finally:
         c.close()
+
+
+def test_context_from_case_reads_and_checks_side_tags() -> None:
+    dish = {"id": 1, "name_en": "a", "slots": ["lunch"], "main_items": ["rice"]}
+    case = {"monday": "2026-12-14", "catalog": {"dishes": [{**dish, "needs_side": "curry"}]}}
+    ctx, _, _ = planner.context_from_case(case)
+    assert ctx.dishes[1].needs_side == "curry"
+    bad = {"monday": "2026-12-14", "catalog": {"dishes": [{**dish, "needs_side": "pickle"}]}}
+    with pytest.raises(ValueError, match="side tags"):
+        planner.context_from_case(bad)

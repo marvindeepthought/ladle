@@ -18,7 +18,7 @@ from dataclasses import dataclass, replace
 from datetime import date, timedelta
 from typing import Any, Protocol
 
-from app import __version__, clock, events, rules
+from app import __version__, clock, events, rules, seed
 from app import llm as app_llm
 from app.rules import Context, Meal
 
@@ -889,6 +889,14 @@ def _case_meals(raw: object, field: str) -> tuple[Meal, ...]:
     return tuple(out)
 
 
+def _case_kind(raw: object) -> str | None:
+    if raw is None:
+        return None
+    if raw not in seed.SIDE_KINDS:
+        raise ValueError("catalog side tags must be veg, curry, chutney or null")
+    return str(raw)
+
+
 def context_from_case(data: Mapping[str, Any]) -> tuple[Context, date, tuple[Meal, ...]]:
     """(context, monday, locked meals) for one replayed week of the week-plan eval set."""
     monday = _case_date(data.get("monday"), "monday")
@@ -908,8 +916,8 @@ def context_from_case(data: Mapping[str, Any]) -> tuple[Context, date, tuple[Mea
             repeat_gap_days=int(d.get("repeat_gap_days", rules.DEFAULT_GAP)),
             active=bool(d.get("active", True)),
             name_ta=str(d.get("name_ta", "")),
-            needs_side=d.get("needs_side") if isinstance(d.get("needs_side"), str) else None,
-            side_kind=d.get("side_kind") if isinstance(d.get("side_kind"), str) else None,
+            needs_side=_case_kind(d.get("needs_side")),
+            side_kind=_case_kind(d.get("side_kind")),
         )
     items = {
         str(i["item"]): rules.Item(
