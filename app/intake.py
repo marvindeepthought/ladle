@@ -82,6 +82,8 @@ def validate(extraction: Extraction) -> Check:
     line_sum = round(sum(ln.price for ln in extraction.lines if ln.price is not None), 2)
     total_ok = (
         total is not None
+        and math.isfinite(total)
+        and total > 0
         and math.isfinite(line_sum)
         and abs(line_sum - total) <= max(TOLERANCE_RUPEES, TOLERANCE_SHARE * total)
     )
@@ -147,7 +149,7 @@ def save_extraction(conn: sqlite3.Connection, purchase_id: int, extraction: Extr
             extraction.store,
             _iso_date(extraction.purchased_on),
             extraction.order_ref,
-            extraction.total,
+            _finite(extraction.total),
             purchase_id,
         ),
     )
@@ -161,9 +163,9 @@ def save_extraction(conn: sqlite3.Connection, purchase_id: int, extraction: Extr
     )
 
 
-def _iso_date(value: str | None) -> str | None:
+def _iso_date(value: object) -> str | None:
     """`value` if it is a real YYYY-MM-DD date, else None (a misread date)."""
-    if value is None or len(value) != 10:
+    if not isinstance(value, str) or len(value) != 10:
         return None
     try:
         return date.fromisoformat(value).isoformat()
@@ -187,7 +189,13 @@ def _store_key(store: str | None) -> str:
     return (store or "").strip().casefold()
 
 
+def _finite(value: float | None) -> float | None:
+    """`value` if it is a finite number, else None (a misread total such as 1e400)."""
+    return value if value is not None and math.isfinite(value) else None
+
+
 def _paisa(total: float | None) -> int | None:
+    total = _finite(total)
     return None if total is None else round(total * 100)
 
 
