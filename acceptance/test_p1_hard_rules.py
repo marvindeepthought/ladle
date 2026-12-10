@@ -12,7 +12,7 @@ Criteria (prd 12, "Week and planner"); each test name carries its criterion ID:
          here; W16 belongs to P6. Its expiry effect is tested under W6, since a `use_soon`
          note sent on Sunday makes an item expire on Tuesday.)
 
-Interface contract: tech-design 6.2 (added on this issue's branch, commit 4727c8b).
+Interface contract: tech-design 6.3 (added on this issue's branch, commit 4727c8b).
 
     app/rules.py   pure: no database, no clock, no model; load_context is the only reader.
         cook_days_between(a, b)   cook days d (Mon to Sat) with a < d <= b.
@@ -33,7 +33,7 @@ Interface contract: tech-design 6.2 (added on this issue's branch, commit 4727c8
     app/planner.py
         code_plan(ctx, monday, locked=()) -> CodePlan(meals, unfilled)
 
-Violation codes (tech-design 6.2): rule 1 not_in_catalog / inactive, rule 2 not_in_stock (one
+Violation codes (tech-design 6.3): rule 1 not_in_catalog / inactive, rule 2 not_in_stock (one
 per missing item, `item` set), rule 3 repeat_gap (reported on the later meal), rule 4
 perishable_unused (date, slot, position and dish None; `item` set), rule 5 wrong_slot, rule 6
 excluded_item (`item` set) / excluded_dish. Fields that don't apply are None.
@@ -96,7 +96,7 @@ def _import(name: str) -> ModuleType:
     try:
         return importlib.import_module(name)
     except ImportError as exc:
-        pytest.fail(f"P1: cannot import {name} (tech-design 6.2 interface): {exc!r}")
+        pytest.fail(f"P1: cannot import {name} (tech-design 6.3 interface): {exc!r}")
 
 
 @pytest.fixture
