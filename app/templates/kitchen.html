@@ -287,12 +287,14 @@
 
   // Offline cache (K3, tech-design 8.3): a service worker keeps this page and the week's
   // photos and clips. #today[data-cache]: off, pending, or ready once a sync finished.
-  let worker = null;
+  let registration = null;
   function setCacheState(state) {
     el("today").dataset.cache = state;
   }
 
   function syncMedia() {
+    // The registration's current worker, so a screen left open keeps syncing after a deploy.
+    const worker = registration === null ? null : registration.active;
     if (worker === null || cache === null) return;
     const urls = [];
     for (const day of cache.week.days) {
@@ -318,8 +320,8 @@
     navigator.serviceWorker
       .register("/kitchen/sw.js", { scope: "/kitchen" })
       .then(() => navigator.serviceWorker.ready)
-      .then((registration) => {
-        worker = registration.active;
+      .then((ready) => {
+        registration = ready;
         if (lastFetchOk === true) syncMedia(); // the first fetch finished before the worker
       })
       .catch(() => setCacheState("off"));

@@ -142,3 +142,21 @@ def test_media_removed_on_the_server_leaves_the_cache_on_refresh(kitchen: Any) -
     finally:
         for path, data in removed:
             path.write_bytes(data)
+
+
+def test_app_down_5xx_shows_the_stored_page(kitchen: Any) -> None:
+    world = kitchen.server.world
+    page = _ready(kitchen)
+    page.close()
+
+    def down(route: Any) -> None:
+        route.fulfill(status=503, body="down")
+
+    kitchen.context.route("**/kitchen", down)
+    try:
+        page = kitchen.context.new_page()
+        page.clock.install(time=WORLD.ist_instant(world.cook_day, 15, 30))
+        page.goto(kitchen.server.base + "/kitchen")
+        HARNESS.wait_rendered(page, world.cook_day.isoformat(), "dinner")
+    finally:
+        kitchen.context.unroute("**/kitchen", down)

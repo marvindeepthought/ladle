@@ -65,14 +65,16 @@ async function page(request, event) {
   const network = fetch(request).then((response) => keep(PAGE, response));
   event.waitUntil(network.catch(() => {})); // a late answer still updates the stored page
   const timeout = new Promise((resolve) => setTimeout(() => resolve(null), NAV_TIMEOUT_MS));
+  let first = null;
   try {
-    const first = await Promise.race([network, timeout]);
-    if (first) return first;
+    first = await Promise.race([network, timeout]);
+    // A 5xx (app down behind Fly's proxy) counts as offline, like a network error.
+    if (first && first.status < 500) return first;
   } catch (_) {
     // network error: fall back to the stored page
   }
   const stored = await caches.match(PAGE, { cacheName: CACHE });
-  return stored || network;
+  return stored || first || network;
 }
 
 function fetchMedia(path) {
