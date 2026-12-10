@@ -24,7 +24,7 @@ JOBS: dict[str, Job] = {}
 # Modules that add entries to JOBS when imported; each job issue appends its own (P3 adds
 # the planner's module). `load_all` imports them, so the scheduler and the replay tool see
 # every job without importing the modules themselves.
-JOB_MODULES: tuple[str, ...] = ()
+JOB_MODULES: tuple[str, ...] = ("app.intake",)
 
 _locks: dict[str, threading.Lock] = {}
 _locks_guard = threading.Lock()
