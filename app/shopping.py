@@ -77,7 +77,7 @@ def _stock(
 
     The effective expiry is `expires_on`, moved earlier by a use_soon note on a tracked item
     for rows bought on or before the note's effective_from: min(expires_on, 2 cook days after
-    effective_from). The same definition as P1 (tech-design 6.2, rule 7).
+    effective_from). The same definition as P1 (prd 5.2 rule 7, P1's hard-rules section).
     """
     use_soon = _use_soon(conn, today)
     stock: dict[str, list[tuple[str | None, str | None]]] = defaultdict(list)
