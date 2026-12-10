@@ -1,0 +1,19 @@
+{
+  "dishes": [
+    {
+      "name_en": "Duskpea Sambar",
+      "name_ta": "அந்திப்பட்டாணி சாம்பார் புதிது",
+      "slots": ["lunch", "dinner"],
+      "main_items": ["duskpea", "toor dal"],
+      "repeat_gap_days": 2
+    },
+    {
+      "name_en": "Velvetgourd Poriyal",
+      "name_ta": "வெல்வெட்சுரை பொரியல்",
+      "slots": ["lunch"],
+      "main_items": ["velvetgourd"],
+      "repeat_gap_days": 3,
+      "side": true
+    }
+  ]
+}

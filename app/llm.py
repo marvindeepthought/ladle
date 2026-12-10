@@ -29,12 +29,11 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import MappingProxyType
 from typing import Any
-from zoneinfo import ZoneInfo
 
-from app import db
+from app import clock, db
 
 PROMPTS_DIR = Path(__file__).resolve().parent / "prompts"
-LOCAL_TZ = ZoneInfo("Asia/Kolkata")
+LOCAL_TZ = clock.IST  # Asia/Kolkata: fixed +05:30, no daylight saving
 MONTH_CAP_USD = 14.0  # cost-estimate.md, Locked 7 Dec
 
 SONNET = "claude-sonnet-5-5"  # every purpose (Locked 7 Dec, decision card)
@@ -157,10 +156,6 @@ def make_client() -> Any:
     return anthropic.Anthropic(api_key=key, max_retries=0, timeout=120.0)
 
 
-def _utc_now() -> datetime:
-    return datetime.now(UTC)
-
-
 def _stamp(at: datetime) -> str:
     """One fixed ISO format in UTC, so stored times compare correctly as text."""
     if at.tzinfo is None:
@@ -224,7 +219,7 @@ class LLM:
         self._db_path = Path(db_path)
         self._client = client
         self._month_cap_usd = float(month_cap_usd)
-        self._now = now or _utc_now
+        self._now = now or clock.now  # replay freezes it (tech-design 6.1)
 
     # Runs -------------------------------------------------------------------------------
 
