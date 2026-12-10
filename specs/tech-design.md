@@ -177,8 +177,8 @@ One run at a time per job kind: an in-process lock, enough because there is one 
 | api.sarvam.ai or texttospeech.googleapis.com | Tamil TTS, once per dish | one call per clip; cached forever |
 | backup bucket host (Tigris on Fly [choice]) | nightly backup | one upload a day |
 | blinkit.com, swiggy.com (Instamart) | capture, from Kirushanth's computer only | one read-only run a week per account; stop at first warning |
-| 🆕 registry-1.docker.io (Docker Hub) | build time only, on Fly's builder: pulls the base image `python:3.12.16-slim-trixie` (F1) | pinned by digest in `Dockerfile`; the running app never calls it; pending Kirushanth's approval |
-| 🆕 pypi.org, files.pythonhosted.org (PyPI) | build time only, on Fly's builder: installs `requirements.lock` (F1) | every file checked against its hash (`--require-hashes --no-deps`); the running app never calls it; pending Kirushanth's approval |
+| 🆕 registry-1.docker.io (Docker Hub) | build time only, on Fly's builder: pulls the base image `python:3.12.16-slim-trixie` (F1) | pinned by digest in `Dockerfile`; the running app never calls it; approved by Kirushanth 10 Dec (decisions.md) |
+| 🆕 pypi.org, files.pythonhosted.org (PyPI) | build time only, on Fly's builder: installs `requirements.lock` (F1) | every file checked against its hash (`--require-hashes --no-deps`); the running app never calls it; approved by Kirushanth 10 Dec (decisions.md) |
 
 ## 11. Alerts, backups and recovery
 
@@ -213,8 +213,8 @@ One run at a time per job kind: an in-process lock, enough because there is one 
 | TELEGRAM_BOT_TOKEN (test bot) | local and evals | test | pending (Gate D) |
 | BOT_USERS (two Telegram user IDs and chat IDs, roles, admin flag, who gets the 8 PM question; kept only in Fly secrets, loaded into memory) | bot | prod | pending (Gate D) |
 | GitHub repo `ladle` (public) | code | n/a | exists |
-| 🆕 Docker Hub (registry-1.docker.io), no account: base image pull at build time | Fly's builder (F1) | prod | pending Kirushanth's approval |
-| 🆕 PyPI (pypi.org, files.pythonhosted.org), no account: hashed dependency install at build time | Fly's builder (F1) | prod | pending Kirushanth's approval |
+| 🆕 Docker Hub (registry-1.docker.io), no account: base image pull at build time | Fly's builder (F1) | prod | approved by Kirushanth 10 Dec (decisions.md) |
+| 🆕 PyPI (pypi.org, files.pythonhosted.org), no account: hashed dependency install at build time | Fly's builder (F1) | prod | approved by Kirushanth 10 Dec (decisions.md) |
 
 ## 14. Platform limits verified
 
