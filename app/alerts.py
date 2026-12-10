@@ -1,0 +1,565 @@
+"""Alerts: conditions, raise and clear, and sending (issue A1, prd 9, tech-design 11.2).
+
+An alert is a row in F4's `alerts` table, at most one open per `kind`. `evaluate` checks the
+condition-based kinds and raises or clears them; `jobs.run` raises and clears
+`job_failed:<job>`; `llm.py` raises `spend_limit`; B4's loop guard may raise `bot_loop`.
+`send_pending` sends one message per recipient when an alert is raised and one when it is
+cleared, never again while it stays open (the `notified_*` columns survive a restart).
+
+Messages are fixed text plus at most a job name, an error type or a capture account label:
+never household data, model text or Telegram IDs (prd 8.6).
+"""
+
+from __future__ import annotations
+
+import asyncio
+import calendar
+import logging
+import sqlite3
+import uuid
+from collections.abc import Mapping
+from dataclasses import dataclass
+from datetime import UTC, date, datetime, time, timedelta
+from pathlib import Path
+from types import MappingProxyType
+from typing import TYPE_CHECKING
+
+from app import __version__, clock, db, events, jobs, llm
+
+if TYPE_CHECKING:
+    from app.bot.poller import BotUser
+    from app.bot.telegram import TelegramClient
+
+log = logging.getLogger(__name__)
+
+APP_VERSION = __version__
+
+# Kinds (tech-design 11.2). Three carry a suffix: ":<job>" or ":<account_label>".
+JOB_FAILED = "job_failed"
+NO_PLAN = "no_plan"
+NO_PLAN_TODAY = "no_plan_today"
+KITCHEN_OFFLINE = "kitchen_offline"
+KITCHEN_STALE = "kitchen_stale"
+COST_50 = "cost_50"
+COST_80 = "cost_80"
+COST_PURPOSE = "cost_purpose"
+SPEND_LIMIT = "spend_limit"
+BOT_LOOP = "bot_loop"
+LOGIN_NEEDED = "login_needed"
+CAPTURE_GAP = "capture_gap"
+CAPTURE_MISSING = "capture_missing"
+
+# Job alerts go to every user; every other kind is an ops alert, admin only (prd 9).
+JOB_KINDS = frozenset({JOB_FAILED, NO_PLAN, NO_PLAN_TODAY})
+
+# Thresholds: prd 9 and cost-estimate.md, Tracking cost ([guess] where they say so).
+KITCHEN_OFFLINE_AFTER = timedelta(hours=2)
+KITCHEN_WINDOW = (time(10, 0), time(21, 0))  # 2 hours inside 8 AM to 9 PM
+KITCHEN_STALE_S = 36 * 3600
+NO_PLAN_FROM = time(21, 30)  # Sunday
+NO_PLAN_TODAY_FROM = time(7, 0)
+COST_LINES = ((COST_50, 0.5), (COST_80, 0.8))
+PURPOSE_CHECK_FROM_DAY = 7
+PURPOSE_FACTOR = 2.0
+BOT_LOOP_LIMIT = 50
+BOT_RUN_KIND = "bot_message"
+CAPTURE_DUE = time(9, 0)  # Monday
+
+# Monthly estimate per group, USD (cost-estimate.md table), and the purposes in each group.
+PURPOSE_MONTH_EST_USD: Mapping[str, float] = MappingProxyType(
+    {
+        "extraction": 0.80,
+        "week_plan": 0.30,
+        "daily_check": 0.70,
+        "notes": 0.60,
+        "bot_intent": 3.60,
+        "swap_preference": 0.65,
+    }
+)
+PURPOSE_GROUPS: Mapping[str, tuple[str, ...]] = MappingProxyType(
+    {
+        "extraction": ("extraction",),
+        "week_plan": ("week_plan",),
+        "daily_check": ("daily_check",),
+        "notes": ("note_parse", "normalization"),
+        "bot_intent": ("bot_intent",),
+        "swap_preference": ("swap_preference",),
+    }
+)
+
+_FIXED_MESSAGES: Mapping[str, str] = MappingProxyType(
+    {
+        NO_PLAN: "No plan: a day from tomorrow to Saturday has no lunch or dinner planned.",
+        NO_PLAN_TODAY: "No plan today: lunch or dinner is not planned.",
+        KITCHEN_OFFLINE: "Kitchen offline: no heartbeat for 2 hours.",
+        KITCHEN_STALE: "Kitchen stale: the kitchen's cached plan is over 36 hours old.",
+        COST_50: f"Cost: model spend this month passed 50% of the ${llm.MONTH_CAP_USD:g} cap.",
+        COST_80: f"Cost: model spend this month passed 80% of the ${llm.MONTH_CAP_USD:g} cap.",
+        SPEND_LIMIT: "Spend limit hit: the model API refused a call for a spend limit.",
+        BOT_LOOP: f"Bot loop: more than {BOT_LOOP_LIMIT} bot model calls in an hour.",
+        CAPTURE_MISSING: "Capture didn't run: no capture run in the last week.",
+    }
+)
+
+
+@dataclass(frozen=True)
+class Alert:
+    id: int
+    kind: str
+    message: str
+    raised_at: str
+    cleared_at: str | None
+
+    def __getitem__(self, key: str) -> object:
+        return getattr(self, key)
+
+
+# --------------------------------------------------------------------------- raise and clear
+
+
+def _stamp(at: datetime) -> str:
+    return at.astimezone(UTC).isoformat(timespec="milliseconds")
+
+
+def _parse(value: str) -> datetime | None:
+    try:
+        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except (TypeError, ValueError):
+        return None
+    return parsed if parsed.tzinfo is not None else None
+
+
+def raise_alert(conn: sqlite3.Connection, kind: str, message: str) -> bool:
+    """Open an alert of `kind` unless one is open. Never commits."""
+    if conn.execute(
+        "SELECT 1 FROM alerts WHERE kind = ? AND cleared_at IS NULL", (kind,)
+    ).fetchone():
+        return False
+    conn.execute(
+        "INSERT INTO alerts (kind, message, raised_at) VALUES (?, ?, ?)",
+        (kind, message, _stamp(clock.now())),
+    )
+    return True
+
+
+def clear_alert(conn: sqlite3.Connection, kind: str, *, quiet: bool = False) -> bool:
+    """Clear the open alert of `kind`, if any. Never commits.
+
+    `quiet` marks the clear as already sent, so no "Cleared" message goes out: for an alert
+    whose date ran out rather than being fixed (tech-design 11.2).
+    """
+    now = _stamp(clock.now())
+    cur = conn.execute(
+        "UPDATE alerts SET cleared_at = ?, notified_clear_at = CASE WHEN ? THEN ? END "
+        "WHERE kind = ? AND cleared_at IS NULL",
+        (now, quiet, now, kind),
+    )
+    return cur.rowcount > 0
+
+
+def open_alerts(conn: sqlite3.Connection) -> list[Alert]:
+    """Open alerts, oldest first (B4's /admin reply)."""
+    rows = conn.execute(
+        "SELECT id, kind, message, raised_at, cleared_at FROM alerts "
+        "WHERE cleared_at IS NULL ORDER BY raised_at, id"
+    ).fetchall()
+    return [Alert(*row) for row in rows]
+
+
+def _set(conn: sqlite3.Connection, kind: str, on: bool, message: str) -> None:
+    if on:
+        raise_alert(conn, kind, message)
+    else:
+        clear_alert(conn, kind)
+
+
+def _open_kinds(conn: sqlite3.Connection, prefix: str) -> set[str]:
+    rows = conn.execute(
+        "SELECT kind FROM alerts WHERE cleared_at IS NULL AND kind LIKE ? ESCAPE '\\'",
+        (prefix.replace("_", "\\_") + ":%",),
+    ).fetchall()
+    return {r[0] for r in rows}
+
+
+def job_failed_message(name: str, error_type: str) -> str:
+    return f"Job failed: {name} ({error_type})."
+
+
+def record_job_result(db_path: Path, name: str, error: BaseException | None) -> None:
+    """Raise or clear `job_failed:<name>` in its own connection (called by `jobs.run`)."""
+    kind = f"{JOB_FAILED}:{name}"
+    conn = db.connect(Path(db_path))
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        if error is None:
+            clear_alert(conn, kind)
+        else:
+            raise_alert(conn, kind, job_failed_message(name, type(error).__name__))
+        conn.execute("COMMIT")
+    finally:
+        conn.close()
+
+
+def record_spend_limit(db_path: Path) -> None:
+    """Raise `spend_limit` in its own connection (called by `llm.py`)."""
+    conn = db.connect(Path(db_path))
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        raise_alert(conn, SPEND_LIMIT, _FIXED_MESSAGES[SPEND_LIMIT])
+        conn.execute("COMMIT")
+    finally:
+        conn.close()
+
+
+# --------------------------------------------------------------------------- conditions
+
+
+def _cook_day(day: date) -> bool:
+    return day.weekday() != 6  # Mon to Sat
+
+
+def _skipped(conn: sqlite3.Connection, day: date) -> bool:
+    row = conn.execute(
+        "SELECT 1 FROM days WHERE date = ? AND skipped_reason IS NOT NULL", (day.isoformat(),)
+    ).fetchone()
+    return row is not None
+
+
+def _planned(conn: sqlite3.Connection, day: date) -> bool:
+    row = conn.execute(
+        "SELECT COUNT(DISTINCT slot) FROM meals WHERE date = ? AND position = 0 "
+        "AND slot IN ('lunch', 'dinner')",
+        (day.isoformat(),),
+    ).fetchone()
+    return int(row[0]) == 2
+
+
+def _unplanned(conn: sqlite3.Connection, day: date) -> bool:
+    return not _skipped(conn, day) and not _planned(conn, day)
+
+
+def _window_saturday(now: datetime) -> date | None:
+    """Saturday of the open no_plan window (from Sunday 21:30), or None outside one."""
+    today = now.date()
+    days_since_sunday = (today.weekday() + 1) % 7
+    if days_since_sunday == 0 and now.time() < NO_PLAN_FROM:
+        return None  # last week's window ended on Saturday
+    return today - timedelta(days=days_since_sunday) + timedelta(days=6)
+
+
+def _any_unplanned(conn: sqlite3.Connection, first: date, last: date) -> bool:
+    day = first
+    while day <= last:
+        if _cook_day(day) and _unplanned(conn, day):
+            return True
+        day += timedelta(days=1)
+    return False
+
+
+def _open_raised_on(conn: sqlite3.Connection, kind: str) -> date | None:
+    row = conn.execute(
+        "SELECT raised_at FROM alerts WHERE kind = ? AND cleared_at IS NULL", (kind,)
+    ).fetchone()
+    at = _parse(row[0]) if row else None
+    return at.astimezone(clock.IST).date() if at else None
+
+
+def _no_plan(conn: sqlite3.Connection, now: datetime) -> None:
+    today = now.date()
+    saturday = _window_saturday(now)
+    if saturday is not None and _any_unplanned(conn, today + timedelta(days=1), saturday):
+        raise_alert(conn, NO_PLAN, _FIXED_MESSAGES[NO_PLAN])
+        return
+    raised_on = _open_raised_on(conn, NO_PLAN)
+    if raised_on is None:
+        return
+    # Fixed only if every day of the alert's window from today on is planned or skipped; a
+    # window that closed, or a today still unplanned (no_plan_today's job), clears quietly.
+    first_saturday = _window_saturday(datetime.combine(raised_on, time(23, 59), tzinfo=clock.IST))
+    fixed = (
+        first_saturday is not None
+        and today <= first_saturday
+        and not _any_unplanned(conn, today, first_saturday)
+    )
+    clear_alert(conn, NO_PLAN, quiet=not fixed)
+
+
+def _no_plan_today(conn: sqlite3.Connection, now: datetime) -> None:
+    today = now.date()
+    if _cook_day(today) and now.time() >= NO_PLAN_TODAY_FROM and _unplanned(conn, today):
+        raise_alert(conn, NO_PLAN_TODAY, _FIXED_MESSAGES[NO_PLAN_TODAY])
+        return
+    raised_on = _open_raised_on(conn, NO_PLAN_TODAY)
+    if raised_on is not None:
+        # Its date ran out (not fixed): clear without a message.
+        clear_alert(conn, NO_PLAN_TODAY, quiet=raised_on != today)
+
+
+def _newest_heartbeat(conn: sqlite3.Connection) -> tuple[datetime, int] | None:
+    row = conn.execute(
+        "SELECT server_ts, json_extract(payload, '$.cache_age_s') FROM events "
+        "WHERE type = 'heartbeat' ORDER BY server_ts DESC LIMIT 1"
+    ).fetchone()
+    if row is None:
+        return None
+    at = _parse(row[0])
+    if at is None:
+        return None
+    return at, int(row[1] or 0)
+
+
+def _kitchen(conn: sqlite3.Connection, now_utc: datetime, now_ist: datetime) -> None:
+    newest = _newest_heartbeat(conn)
+    if newest is None:
+        clear_alert(conn, KITCHEN_OFFLINE)
+        clear_alert(conn, KITCHEN_STALE)
+        return
+    at, cache_age_s = newest
+    old = now_utc - at >= KITCHEN_OFFLINE_AFTER
+    if not old:
+        clear_alert(conn, KITCHEN_OFFLINE)
+    elif KITCHEN_WINDOW[0] <= now_ist.time() <= KITCHEN_WINDOW[1]:
+        raise_alert(conn, KITCHEN_OFFLINE, _FIXED_MESSAGES[KITCHEN_OFFLINE])
+    _set(conn, KITCHEN_STALE, cache_age_s > KITCHEN_STALE_S, _FIXED_MESSAGES[KITCHEN_STALE])
+
+
+def _cost(conn: sqlite3.Connection, now_utc: datetime, now_ist: datetime) -> None:
+    start, end = llm._month_bounds(now_utc)
+    rows = conn.execute(
+        "SELECT purpose, COALESCE(SUM(cost_usd), 0) FROM llm_calls "
+        "WHERE created_at >= ? AND created_at < ? GROUP BY purpose",
+        (start, end),
+    ).fetchall()
+    by_purpose = {str(p): float(c) for p, c in rows}
+    total = sum(by_purpose.values())
+    for kind, share in COST_LINES:
+        _set(conn, kind, total > share * llm.MONTH_CAP_USD, _FIXED_MESSAGES[kind])
+
+    day = now_ist.day
+    days_in_month = calendar.monthrange(now_ist.year, now_ist.month)[1]
+    for group, estimate in PURPOSE_MONTH_EST_USD.items():
+        kind = f"{COST_PURPOSE}:{group}"
+        spent = sum(by_purpose.get(p, 0.0) for p in PURPOSE_GROUPS[group])
+        line = PURPOSE_FACTOR * estimate * day / days_in_month
+        over = day >= PURPOSE_CHECK_FROM_DAY and spent > line
+        message = f"Cost: {group} spend this month is over 2x its estimate."
+        _set(conn, kind, over, message)
+
+
+def _spend_limit(conn: sqlite3.Connection) -> None:
+    row = conn.execute(
+        "SELECT raised_at FROM alerts WHERE kind = ? AND cleared_at IS NULL", (SPEND_LIMIT,)
+    ).fetchone()
+    if row is None:
+        return
+    newer_ok = conn.execute(
+        "SELECT 1 FROM llm_calls WHERE ok = 1 AND created_at > ? LIMIT 1", (row[0],)
+    ).fetchone()
+    if newer_ok is not None:
+        clear_alert(conn, SPEND_LIMIT)
+
+
+def bot_calls_last_hour(conn: sqlite3.Connection, now: datetime | None = None) -> int:
+    """Model calls in the last 60 minutes charged to bot runs (B4's loop guard reads it too)."""
+    at = clock.now() if now is None else now
+    row = conn.execute(
+        "SELECT COUNT(*) FROM llm_calls c JOIN runs r ON r.id = c.run_id "
+        "WHERE r.kind = ? AND c.created_at > ?",
+        (BOT_RUN_KIND, _stamp(at - timedelta(hours=1))),
+    ).fetchone()
+    return int(row[0])
+
+
+def _bot_loop(conn: sqlite3.Connection, now_utc: datetime) -> None:
+    count = bot_calls_last_hour(conn, now_utc)
+    if count > BOT_LOOP_LIMIT:
+        raise_alert(conn, BOT_LOOP, _FIXED_MESSAGES[BOT_LOOP])
+    else:
+        clear_alert(conn, BOT_LOOP)
+
+
+def _capture(conn: sqlite3.Connection, now_utc: datetime, now_ist: datetime) -> None:
+    newest: dict[str, tuple[datetime, str | None, int, int]] = {}
+    starts: list[datetime] = []
+    for label, started, outcome, seen, saved in conn.execute(
+        "SELECT account_label, started_at, outcome, orders_seen, orders_saved FROM capture_runs"
+    ):
+        at = _parse(started)
+        if at is None:
+            continue
+        starts.append(at)
+        current = newest.get(label)
+        if current is None or at > current[0]:
+            newest[label] = (at, outcome, int(seen), int(saved))
+
+    labels = set(newest)
+    labels |= {k.split(":", 1)[1] for k in _open_kinds(conn, LOGIN_NEEDED)}
+    labels |= {k.split(":", 1)[1] for k in _open_kinds(conn, CAPTURE_GAP)}
+    for label in sorted(labels):
+        run = newest.get(label)
+        login = run is not None and run[1] == "login_needed"
+        gap = run is not None and run[2] > run[3]
+        _set(
+            conn,
+            f"{LOGIN_NEEDED}:{label}",
+            login,
+            f"Login needed: capture account {label} needs a new login.",
+        )
+        _set(
+            conn,
+            f"{CAPTURE_GAP}:{label}",
+            gap,
+            f"Capture gap: account {label} saw more orders than it saved.",
+        )
+
+    if not starts:
+        clear_alert(conn, CAPTURE_MISSING)
+        return
+    today = now_ist.date()
+    monday = today - timedelta(days=today.weekday())
+    due = datetime.combine(monday, CAPTURE_DUE, tzinfo=clock.IST)
+    if now_ist < due:
+        due -= timedelta(days=7)
+    window_start = (due - timedelta(days=7)).astimezone(UTC)
+    ran = any(window_start <= at for at in starts)
+    if now_ist >= due:
+        _set(conn, CAPTURE_MISSING, not ran, _FIXED_MESSAGES[CAPTURE_MISSING])
+
+
+def evaluate(conn: sqlite3.Connection) -> None:
+    """Raise or clear every condition-based kind (not `job_failed:*`). Never commits."""
+    now_utc = clock.now()
+    now_ist = now_utc.astimezone(clock.IST)
+    _no_plan(conn, now_ist)
+    _no_plan_today(conn, now_ist)
+    _kitchen(conn, now_utc, now_ist)
+    _cost(conn, now_utc, now_ist)
+    _spend_limit(conn)
+    _bot_loop(conn, now_utc)
+    _capture(conn, now_utc, now_ist)
+
+
+def check(db_path: Path) -> None:
+    """Job `alerts`: evaluate every condition in one transaction."""
+    conn = db.connect(Path(db_path))
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        try:
+            evaluate(conn)
+        except BaseException:
+            conn.execute("ROLLBACK")
+            raise
+        conn.execute("COMMIT")
+    finally:
+        conn.close()
+
+
+jobs.JOBS["alerts"] = check
+
+
+# --------------------------------------------------------------------------- sending
+
+
+def _group(kind: str) -> str:
+    return "job" if kind.split(":", 1)[0] in JOB_KINDS else "ops"
+
+
+def recipients(kind: str, users: Mapping[int, BotUser]) -> list[BotUser]:
+    """Job alerts: every user; ops alerts: admins only (prd 9). Ordered by role."""
+    chosen = [u for u in users.values() if _group(kind) == "job" or u.admin]
+    return sorted(chosen, key=lambda u: u.role)
+
+
+def _push_event(conn: sqlite3.Connection, user: BotUser, delivered: bool) -> None:
+    events.record(
+        conn,
+        {
+            "event_id": str(uuid.uuid4()),
+            "type": "bot_push",
+            "device_role": "system",
+            "app_version": APP_VERSION,
+            "device_ts": clock.now().isoformat(timespec="milliseconds"),
+            "payload": {
+                "kind": "alert",
+                "job_run_id": None,
+                "delivered": delivered,
+                "user_role": user.role,
+            },
+        },
+    )
+
+
+async def send_pending(db_path: Path, client: TelegramClient, users: Mapping[int, BotUser]) -> int:
+    """Send each raise and each clear not yet sent; returns how many messages went out."""
+    path = Path(db_path)
+    conn = db.connect(path)
+    try:
+        pending = conn.execute(
+            "SELECT id, kind, message, 'raise' FROM alerts "
+            "WHERE cleared_at IS NULL AND notified_raise_at IS NULL "
+            "UNION ALL "
+            "SELECT id, kind, message, 'clear' FROM alerts "
+            "WHERE cleared_at IS NOT NULL AND notified_raise_at IS NOT NULL "
+            "AND notified_clear_at IS NULL "
+            "ORDER BY id"
+        ).fetchall()
+    finally:
+        conn.close()
+
+    sent = 0
+    for alert_id, kind, message, what in pending:
+        text = f"Alert: {message}" if what == "raise" else f"Cleared: {message}"
+        targets = recipients(kind, users)
+        results: list[tuple[BotUser, bool]] = []
+        for user in targets:
+            try:
+                await client.send_message(user.chat_id, text)
+            except Exception as exc:  # noqa: BLE001 (any client failure: log type only)
+                log.warning("alert send failed: %s", type(exc).__name__)
+                results.append((user, False))
+            else:
+                results.append((user, True))
+                sent += 1
+        if targets and not any(ok for _, ok in results):
+            continue  # nothing reached anyone: try again next time
+        column = "notified_raise_at" if what == "raise" else "notified_clear_at"
+        conn = db.connect(path)
+        try:
+            conn.execute("BEGIN IMMEDIATE")
+            conn.execute(
+                f"UPDATE alerts SET {column} = ? WHERE id = ?",  # noqa: S608 (fixed names)
+                (_stamp(clock.now()), alert_id),
+            )
+            for user, ok in results:
+                _push_event(conn, user, ok)
+            conn.execute("COMMIT")
+        finally:
+            conn.close()
+    return sent
+
+
+CHECK_EVERY_S = 15 * 60  # section 6
+
+
+async def run_loop(
+    db_path: Path,
+    client: TelegramClient,
+    users: Mapping[int, BotUser],
+    stop: asyncio.Event,
+    *,
+    every_s: float = CHECK_EVERY_S,
+) -> None:
+    """Until the scheduler exists: run job `alerts`, then send, every 15 minutes (11.2)."""
+    while not stop.is_set():
+        try:
+            await asyncio.to_thread(jobs.run, "alerts", Path(db_path))
+        except Exception as exc:  # noqa: BLE001 (jobs.run already raised job_failed:alerts)
+            log.warning("alerts job failed: %s", type(exc).__name__)
+        try:
+            await send_pending(db_path, client, users)
+        except Exception as exc:  # noqa: BLE001 (log by type only; next round retries)
+            log.warning("alerts send failed: %s", type(exc).__name__)
+        try:
+            await asyncio.wait_for(stop.wait(), timeout=every_s)
+        except TimeoutError:
+            pass
