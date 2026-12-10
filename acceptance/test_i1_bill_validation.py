@@ -11,7 +11,8 @@ Criteria (prd 12, Intake), with prd 4.3 (the rule) and 5.4 steps 2 and 4:
 
 Each test name carries its criterion (i1, i2, i6).
 
-Interface contract (tech-design 6.2, added in commit aa19278, changed in 5a528e6), as the
+Interface contract (tech-design 6.2, added in commit aa19278, changed in 5a528e6 and
+a883b0f), as the
 tests use it:
 
     app/intake.py  Extraction(store, purchased_on 'YYYY-MM-DD', order_ref, total, lines) and
@@ -23,16 +24,21 @@ tests use it:
                    IntakeError); writes the row's store/purchased_on/order_ref/total, one
                    purchase_lines row per line in order, state `extracted`. A purchased_on
                    that is not a valid YYYY-MM-DD date is stored as NULL (the bill then
-                   counts as bought today in IST).
+                   counts as bought today in IST). A total that is not a finite number
+                   (+inf, -inf, NaN, e.g. a misread 1e400) is stored as NULL (the bill then
+                   fails the check).
                    validate(extraction) -> Check(line_sum, total_ok, flagged, ok), pure.
-                   total_ok when total present and |line_sum - total| <= max(2.0, 0.01 *
-                   total) (TOLERANCE_RUPEES = 2.0, TOLERANCE_SHARE = 0.01). Line flags,
-                   0-based index and code: no_price, bad_price (<= 0 or above the bill
-                   total), bad_qty (qty given and <= 0); a price or qty that is NaN or
-                   infinite counts as bad. ok = total_ok and not flagged.
+                   total_ok when the total is a finite number above 0 and |line_sum -
+                   total| <= max(2.0, 0.01 * total) (TOLERANCE_RUPEES = 2.0,
+                   TOLERANCE_SHARE = 0.01). Line flags, 0-based index and code: no_price,
+                   bad_price (<= 0 or above the bill total), bad_qty (qty given and <= 0); a
+                   price or qty that is NaN or infinite counts as bad. ok = total_ok and not
+                   flagged.
                    find_duplicate(conn, purchase_id) -> earlier id or None: a lower id,
                    deleted = 0, state not `stored`, with the same non-empty order_ref, or the
                    same store (trimmed, case-folded), purchased_on and total (to the paisa).
+                   A missing or non-finite total never matches on store, date and total (the
+                   order_ref match still applies).
                    check_and_apply(conn, purchase_id) -> Outcome(state, check, duplicate_of):
                    needs `extracted` (else IntakeError); one `intake_extracted` event
                    (purchase_id, source, lines, total_ok, dupe; device_role system);
@@ -506,6 +512,65 @@ def test_i1_non_finite_price_or_qty_is_flagged(intake_mod: ModuleType) -> None:
     assert check2.ok is False, "I1: a NaN qty must make the bill not ok"
 
 
+NON_FINITE = {"inf": float("inf"), "-inf": float("-inf"), "nan": float("nan")}
+
+
+@pytest.mark.parametrize(
+    ("label", "total", "lines"),
+    [
+        # Lines sum to 95.5: |95.5 - inf| <= max(2.0, 0.01 * inf) holds, so the plain
+        # tolerance test alone would let an infinite total through.
+        ("inf", float("inf"), None),
+        ("-inf", float("-inf"), None),
+        ("nan", float("nan"), None),
+        # Lines sum to 1.5: within ₹2 of a 0 or -0.5 total, so only "above 0" fails them.
+        ("zero", 0.0, [{"raw_name": "DUSKPEA", "qty": 1, "unit": "kg", "price": 1.5}]),
+        ("negative", -0.5, [{"raw_name": "DUSKPEA", "qty": 1, "unit": "kg", "price": 1.0}]),
+    ],
+)
+def test_i1_total_must_be_finite_and_above_zero(
+    intake_mod: ModuleType, label: str, total: float, lines: list[dict[str, Any]] | None
+) -> None:
+    """tech-design 6.2 (a883b0f): total_ok only when the total is a finite number above 0."""
+    bill = _bill("within_rupees")
+    if lines is not None:
+        bill = {**bill, "lines": lines}
+    check = intake_mod.validate(_extraction(intake_mod, bill, total=total))
+    assert check.total_ok is False, (
+        f"I1: total {label}: must fail the total check even when the lines 'match'"
+    )
+    assert check.ok is False, f"I1: total {label}: the bill must not be ok"
+
+
+@pytest.mark.parametrize("label", sorted(NON_FINITE))
+def test_i1_non_finite_total_is_stored_null_and_bill_held_invalid(env: Env, label: str) -> None:
+    """tech-design 6.2 (a883b0f): a non-finite total is stored as NULL; the check completes."""
+    pid = env.intake.new_purchase(env.conn, source=SOURCE)
+    env.intake.save_extraction(
+        env.conn, pid, _extraction(env.intake, _bill("within_rupees"), total=NON_FINITE[label])
+    )
+    env.conn.commit()
+    row = _purchase(env.conn, pid)
+    assert row["state"] == "extracted"
+    assert row["total"] is None, f"I1: total {label}: must be stored as NULL, got {row['total']!r}"
+
+    # Must not raise (an infinite total used to crash the duplicate check, leaving it stuck).
+    outcome = env.intake.check_and_apply(env.conn, pid)
+    env.conn.commit()
+    row = _purchase(env.conn, pid)
+    assert row["state"] == "invalid", f"I1: total {label}: the bill must be held invalid: {row}"
+    assert outcome.state == "invalid"
+    assert outcome.duplicate_of is None
+    assert outcome.check.total_ok is False and outcome.check.ok is False
+    assert row["deleted"] == 0
+    assert _pantry_for(env.conn, pid) == [], "I1: an invalid bill must not reach the pantry"
+    events = _events_for(env.conn, "intake_extracted", pid)
+    assert len(events) == 1, f"I1: expected one intake_extracted event, got {len(events)}"
+    assert events[0]["payload"]["total_ok"] is False
+    assert events[0]["payload"]["dupe"] is False
+    assert events[0]["device_role"] == "system"
+
+
 # --- I2: duplicates --------------------------------------------------------------------
 
 
@@ -594,6 +659,58 @@ def test_i2_empty_order_ref_does_not_match(env: Env) -> None:
     _ingest(env, _bill("within_rupees"), order_ref="")
     _, out = _ingest(env, _bill("within_share"), order_ref="")
     assert out.duplicate_of is None, "I2: an empty order_ref matches nothing"
+
+
+@pytest.mark.parametrize("label", ["none", *sorted(NON_FINITE)])
+def test_i2_missing_or_non_finite_total_never_matches_on_store_date_total(
+    env: Env, label: str
+) -> None:
+    """tech-design 6.2 (a883b0f): no store/date/total match without a finite total."""
+    total = None if label == "none" else NON_FINITE[label]
+    first, out1 = _ingest(env, _bill("within_rupees"), total=total)
+    assert out1.state == "invalid"
+    # Same store (case and spaces aside), same date, same (missing) total, no order_ref.
+    second, out2 = _ingest(env, _bill("within_rupees"), store=" LANTERN lane greens", total=total)
+    assert out2.duplicate_of is None, (
+        f"I2: total {label}: two bills must not match on store, date and total"
+    )
+    row = _purchase(env.conn, second)
+    assert row["deleted"] == 0 and row["state"] == "invalid", f"I2: {row}"
+    assert env.intake.find_duplicate(env.conn, second) is None
+    ev = _events_for(env.conn, "intake_extracted", second)
+    assert len(ev) == 1 and ev[0]["payload"]["dupe"] is False
+    assert _purchase(env.conn, first)["deleted"] == 0
+
+
+@pytest.mark.parametrize("label", ["none", *sorted(NON_FINITE)])
+def test_i2_missing_or_non_finite_total_still_matches_on_order_ref(env: Env, label: str) -> None:
+    total = None if label == "none" else NON_FINITE[label]
+    first, _ = _ingest(env, _bill("within_share"), total=total)
+    second, out2 = _ingest(env, _bill("within_share"), total=total)
+    assert out2.duplicate_of == first, (
+        f"I2: the same order_ref is a duplicate whatever the total ({label}), got {out2}"
+    )
+    row = _purchase(env.conn, second)
+    assert row["deleted"] == 1 and row["state"] == "extracted"
+    assert _pantry_for(env.conn, second) == []
+
+
+def test_i2_find_duplicate_ignores_an_infinite_stored_total(env: Env) -> None:
+    """A row already holding an infinite total (e.g. written before this change) never
+    matches on store, date and total, and find_duplicate does not raise on it."""
+    first, _ = _ingest(env, _bill("off_by_50"))
+    second, _ = _ingest(env, _bill("off_by_50"), store="Brindle Corner Stores")
+    # SQLite reads 9e999 as +infinity: put that total on both rows, same store and date.
+    env.conn.execute(
+        "UPDATE purchases SET total = 9e999, store = 'Lantern Lane Greens' WHERE id IN (?, ?)",
+        (first, second),
+    )
+    env.conn.commit()
+    stored = env.conn.execute("SELECT total FROM purchases WHERE id = ?", (second,)).fetchone()[0]
+    assert stored == float("inf"), "test setup: SQLite should hold +infinity"
+    assert env.intake.find_duplicate(env.conn, second) is None, (
+        "I2: an infinite total must never match on store, date and total"
+    )
 
 
 # --- I6: the 24 h apply ----------------------------------------------------------------
@@ -742,6 +859,38 @@ def test_i6_misread_date_does_not_stall_the_24h_apply(env: Env) -> None:
         assert by_item["duskpea"]["bought_on"] == "2026-12-13", "I6: bought on the apply day"
         assert by_item["duskpea"]["expires_on"] == "2026-12-17"
         assert all(p["bought_on"] == "2026-12-11" for p in _pantry_for(conn, dated))
+        runs = _auto_runs(conn)
+        assert [r["outcome"] for r in runs] == ["fallback:invalid_bill"], f"I6: runs {runs}"
+
+
+def test_i6_non_finite_total_bill_is_auto_applied_after_24h(env: Env) -> None:
+    """A bill held for a non-finite total (stored NULL) is applied at 24 h like any other."""
+    with env.clock.frozen(UPLOADED_AT):
+        inf_bill, out1 = _ingest(env, _bill("off_by_50"), total=float("inf"))
+        nan_bill, out2 = _ingest(
+            env,
+            _bill("off_by_50"),
+            store="Brindle Corner Stores",
+            purchased_on="2026-12-11",
+            total=float("nan"),
+        )
+        plain, out3 = _ingest(
+            env, _bill("off_by_50"), store="Hollyfern Market", purchased_on="2026-12-10"
+        )
+    assert (out1.state, out2.state, out3.state) == ("invalid", "invalid", "invalid")
+    env.conn.close()
+
+    _run_auto_apply(env, UPLOADED_AT + timedelta(hours=24, minutes=15))
+    with contextlib.closing(sqlite3.connect(env.db_path)) as conn:
+        for pid in (inf_bill, nan_bill, plain):
+            row = _purchase(conn, pid)
+            assert row["state"] == "applied", f"I6: bill {pid} not applied after 24 h: {row}"
+            assert row["confirmed_at"] is None
+            assert [p["item"] for p in _pantry_for(conn, pid)] == ["duskpea", "emberleaf"]
+            assert len(_events_for(conn, "intake_confirmed", pid)) == 1
+        for pid in (inf_bill, nan_bill):
+            assert _purchase(conn, pid)["total"] is None, "I6: applied as extracted (NULL total)"
+        assert all(p["bought_on"] == "2026-12-12" for p in _pantry_for(conn, inf_bill))
         runs = _auto_runs(conn)
         assert [r["outcome"] for r in runs] == ["fallback:invalid_bill"], f"I6: runs {runs}"
 
