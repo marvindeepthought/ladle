@@ -95,6 +95,18 @@ Every household-data table has `household_id INTEGER NOT NULL DEFAULT 1`. Access
 
 Meal history comes from `plans` plus `meal_swapped` and `meal_status_set` events. The server writes those events in the same transaction as the change, so history can't be lost.
 
+🆕 Which issue creates which table (agreed between the parallel wave 2 threads, 10 Dec): `events` is F2's, `llm_calls` and `runs` are F3's, and F4 creates every other table above. Each is its own migration file; whichever PR merges later renumbers its file to the next free number (the runner refuses gaps).
+
+### 🆕 4.1 Seed import (F4)
+
+`scripts/import_catalog.py` loads the dish catalog and the usual-haul list from JSON files kept in private project files (the real ones never enter the repo; fixtures are synthetic).
+
+- **Catalog file:** a UTF-8 JSON object `{"dishes": [ ... ]}`. Each dish needs `name_en` (non-empty text, unique in the file), `name_ta` (non-empty text), `slots` (non-empty list of `lunch` and/or `dinner`), `main_items` (non-empty list of non-empty item names) and `repeat_gap_days` (whole number, 1 or more). Optional: `side` (true/false, default false), `photo_path` (text or null), `active` (true/false, default true).
+- **Usual-haul file:** a UTF-8 JSON object `{"usual_haul": [ ... ]}`. Each entry needs `item` (non-empty text), `qty` (number above 0) and `unit` (non-empty text).
+- **`--check <file> [<file> ...]`:** validates only; needs no database and writes nothing. The file kind comes from its top-level key. Prints one line per problem naming the file, the entry number (from 1), the dish name if it has one, and the field that is missing or invalid; the last line is `<n> errors`. Exit 0 only when there are 0 errors.
+- **Import:** `LADLE_DB_PATH=... python scripts/import_catalog.py <file> [<file> ...]` applies pending migrations, validates every file first (any problem: exit 1, nothing written), then writes all files in one transaction. Dishes are matched by `name_en`: a new name is inserted, a known one updated; dishes missing from the file are left as they are (dishes are never deleted; set `active` to false instead). The usual haul is replaced as a whole. Running the same import twice leaves the same rows.
+- The import is an admin step run by Kirushanth, not a household or kitchen action, so it logs no product event (prd 8.1 has no type for it).
+
 ## 5. Event store and analytics
 
 - `events` table as above. One JSON schema per event type in `app/events.py` (20 types, PRD 8.1).
