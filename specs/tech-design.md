@@ -2,7 +2,7 @@ Public copy; the private original is in project files.
 
 # Ladle technical design (v1)
 
-Status: **Locked by Kirushanth, 7 Dec 2026** (tech-design part of Gate B), including section 16 (evals and guardrails). Later changes get marked 🆕 until reviewed. Playbook stage 4. Builds `prd.md`.
+Status: **Locked by Kirushanth, 7 Dec 2026** (tech-design part of Gate B), including section 16 (evals and guardrails). **Locked again 10 Dec 2026**: he reviewed the whole document as on `main` after PRs 70 to 74 (new since his last look: 4, 6.1, 7.1, 16.7), so every earlier 🆕 mark is cleared. Later changes get marked 🆕 until reviewed. Playbook stage 4. Builds `prd.md`.
 
 ## 1. Architecture
 
@@ -27,8 +27,8 @@ Status: **Locked by Kirushanth, 7 Dec 2026** (tech-design part of Gate B), inclu
 ```
 ladle/
   CLAUDE.md
-  specs/            prd.md, tech-design.md, decisions.md, cost-estimate.md, issues.md, known-limits.md, agent-loop.md, 🆕 gates.md, handoff.md
-  .claude/agents/   test-author.md, reviewer.md, 🆕 builder.md
+  specs/            prd.md, tech-design.md, decisions.md, cost-estimate.md, issues.md, known-limits.md, agent-loop.md, gates.md, handoff.md
+  .claude/agents/   test-author.md, reviewer.md, builder.md
   app/
     main.py         app, routes, auth dependency, scheduler start, bot poller start
     db.py           connection (WAL), migration runner
@@ -43,10 +43,10 @@ ladle/
     tts.py          clip generation
     templates/  static/  (kitchen page only: sw.js, css)
   migrations/       001_init.sql ...
-  🆕 Dockerfile, .dockerignore, fly.toml   the image and Fly config (F1); the image copies only requirements.lock, app/ and migrations/
-  🆕 requirements.in, requirements.lock   runtime pins; the lock holds every runtime dependency with its hashes, and the image installs only it (`--require-hashes --no-deps`)
+  Dockerfile, .dockerignore, fly.toml   the image and Fly config (F1); the image copies only requirements.lock, app/ and migrations/
+  requirements.in, requirements.lock   runtime pins; the lock holds every runtime dependency with its hashes, and the image installs only it (`--require-hashes --no-deps`)
   capture/          agent.py, allowlist.py (week 3)
-  evals/            run.py, bars.yaml, caps.yaml only 🆕 (the repo is public; sets live in private project files, 8 Dec)
+  evals/            run.py, bars.yaml, caps.yaml only (the repo is public; sets live in private project files, 8 Dec)
   acceptance/       protected tests (test-author only)
   tests/            builder's unit tests
   scripts/          import_catalog.py, backup.py, restore.py
@@ -62,7 +62,7 @@ ladle/
 
 No separate preview or staging host for v1 [choice]: a deploy is a dry run against a copy of the prod DB on the developer machine, then `fly deploy`. Rollback is `fly releases` plus restoring the previous backup if a migration ran.
 
-🆕 Before go-live, F1 deploys the empty app to the prod Fly app once to prove the pipeline (image builds, volume mounts, migrations run, Fly's check on `/healthz` passes); there is no household data yet, so this is safe. After go-live every `fly deploy` is Kirushanth's (gates.md, Prod).
+Before go-live, F1 deploys the empty app to the prod Fly app once to prove the pipeline (image builds, volume mounts, migrations run, Fly's check on `/healthz` passes); there is no household data yet, so this is safe. After go-live every `fly deploy` is Kirushanth's (gates.md, Prod).
 
 ## 4. Data model
 
@@ -81,7 +81,7 @@ Every household-data table has `household_id INTEGER NOT NULL DEFAULT 1`. Access
 | meals | date, slot, position, dish_id, plan_version, row_version, locked BOOL, status, reason | no (current view) | yes |
 | notes | id, text, type, payload JSON, effective_from, expires_on, created_by_role | no | yes |
 | events | event_id (pk, client UUID), type, payload JSON, device_role, device_id, app_version, online, device_ts, server_ts | yes | yes |
-| llm_calls | id, run_id, purpose, model, 🆕 prompt_name, prompt_sha256, input_tokens, output_tokens, cache_read, cache_write, cost_usd, est_cost_usd, ok, error, latency_ms, created_at (🆕 created by F3's migration, with `runs`) | yes | yes |
+| llm_calls | id, run_id, purpose, model, prompt_name, prompt_sha256, input_tokens, output_tokens, cache_read, cache_write, cost_usd, est_cost_usd, ok, error, latency_ms, created_at (created by F3's migration, with `runs`) | yes | yes |
 | runs | id, kind, started_at, ended_at, cap_usd, spent_usd, outcome | no | yes |
 | capture_runs | id, account_label, started_at, steps, orders_seen, orders_saved, cost_usd, outcome, screenshots_path | yes | yes |
 | usual_haul | item, qty, unit | no | no |
@@ -91,15 +91,15 @@ Every household-data table has `household_id INTEGER NOT NULL DEFAULT 1`. Access
 | bot_messages | id, update_id (unique), role, text, sent_at, received_at, action JSON, llm_call_id | yes | yes (eval source) |
 | proposals | id (random), role, chat_ref, action, fields JSON, touched_row, row_version, message_id, created_at, expires_at, outcome, decided_at, reproposed BOOL | no | yes |
 | fallback_notices | run_id (unique), reasons JSON, sent_at | yes | yes (one notice per job run) |
-| 🆕 schema_migrations | version (pk), name, sha256, applied_at; written only by the migration runner in `app/db.py` (F1) | yes | yes |
+| schema_migrations | version (pk), name, sha256, applied_at; written only by the migration runner in `app/db.py` (F1) | yes | yes |
 
 Meal history comes from `plans` plus `meal_swapped` and `meal_status_set` events. The server writes those events in the same transaction as the change, so history can't be lost.
 
-🆕 Which issue creates which table (agreed between the parallel wave 2 threads, 10 Dec): `events` is F2's, `llm_calls` and `runs` are F3's, and F4 creates every other table above. Each is its own migration file; whichever PR merges later renumbers its file to the next free number (the runner refuses gaps).
+Which issue creates which table (agreed between the parallel wave 2 threads, 10 Dec): `events` is F2's, `llm_calls` and `runs` are F3's, and F4 creates every other table above. Each is its own migration file; whichever PR merges later renumbers its file to the next free number (the runner refuses gaps).
 
-🆕 Schema choices made in F4 (`migrations/003_data_model.sql`): booleans are INTEGER 0/1 and JSON columns are checked with `json_valid`; `meals` is keyed by (household_id, date, slot, position), position 0 the main and 1 to 2 the sides, `status` one of planned, changed, skipped, and `row_version` NOT NULL starting at 1; `proposals.id` is text of at least 16 characters and `outcome` is NULL (open) or one of the prd 8.1 outcomes; `days` is keyed by (household_id, date); `alerts` gets an `id` and at most one open alert per kind; `bot_offset` is one row (id = 1). The append-only tables F4 owns (`plans`, `capture_runs`, `bot_messages`, `fallback_notices`) refuse UPDATE and DELETE with a trigger, so each row is written once, complete (a fallback notice row is written when the message is sent). `bot_messages.llm_call_id` and `fallback_notices.run_id` name F3's tables without a foreign key, so the migrations apply in either merge order. `household_id` is on every table except `alerts`, `bot_offset` and `fallback_notices`, which hold system state.
+Schema choices made in F4 (`migrations/003_data_model.sql`): booleans are INTEGER 0/1 and JSON columns are checked with `json_valid`; `meals` is keyed by (household_id, date, slot, position), position 0 the main and 1 to 2 the sides, `status` one of planned, changed, skipped, and `row_version` NOT NULL starting at 1; `proposals.id` is text of at least 16 characters and `outcome` is NULL (open) or one of the prd 8.1 outcomes; `days` is keyed by (household_id, date); `alerts` gets an `id` and at most one open alert per kind; `bot_offset` is one row (id = 1). The append-only tables F4 owns (`plans`, `capture_runs`, `bot_messages`, `fallback_notices`) refuse UPDATE and DELETE with a trigger, so each row is written once, complete (a fallback notice row is written when the message is sent). `bot_messages.llm_call_id` and `fallback_notices.run_id` name F3's tables without a foreign key, so the migrations apply in either merge order. `household_id` is on every table except `alerts`, `bot_offset` and `fallback_notices`, which hold system state.
 
-### 🆕 4.1 Seed import (F4)
+### 4.1 Seed import (F4)
 
 `scripts/import_catalog.py` loads the dish catalog and the usual-haul list from JSON files kept in private project files (the real ones never enter the repo; fixtures are synthetic).
 
@@ -107,7 +107,7 @@ Meal history comes from `plans` plus `meal_swapped` and `meal_status_set` events
 - **Usual-haul file:** a UTF-8 JSON object `{"usual_haul": [ ... ]}`. Each entry needs `item` (non-empty text), `qty` (number above 0) and `unit` (non-empty text).
 - **`--check <file> [<file> ...]`:** validates only; needs no database and writes nothing. The file kind comes from its top-level key. Prints one line per problem naming the file, the entry number (from 1), the dish name if it has one, and the field that is missing or invalid; the last line is `<n> errors`. Exit 0 only when there are 0 errors.
 - **Import:** `LADLE_DB_PATH=... python scripts/import_catalog.py <file> [<file> ...]` applies pending migrations, validates every file first (any problem: exit 1, nothing written), then writes all files in one transaction. Dishes are matched by `name_en`: a new name is inserted, a known one updated; dishes missing from the file are left as they are (dishes are never deleted; set `active` to false instead). The usual haul is replaced as a whole. Running the same import twice leaves the same rows.
-- 🆕 Stricter than the list above, set in the F4 build: a field the format doesn't name is an error (so a typo such as `repeat_gap` can't silently fall back to a default); a file holding both keys, or a second usual-haul file in one run, is an error; `name_en` (compared after trimming outer spaces, case-sensitive like the database key) is unique within a file, and when two catalog files in one run share a name the later file wins; an `item` repeated in the usual-haul file is an error; a `qty` of Infinity or NaN is invalid. Problem lines never print a field's value. `photo_path` is stored as given: the issue that serves photos must resolve it inside one fixed photo directory and refuse anything else.
+- Stricter than the list above, set in the F4 build: a field the format doesn't name is an error (so a typo such as `repeat_gap` can't silently fall back to a default); a file holding both keys, or a second usual-haul file in one run, is an error; `name_en` (compared after trimming outer spaces, case-sensitive like the database key) is unique within a file, and when two catalog files in one run share a name the later file wins; an `item` repeated in the usual-haul file is an error; a `qty` of Infinity or NaN is invalid. Problem lines never print a field's value. `photo_path` is stored as given: the issue that serves photos must resolve it inside one fixed photo directory and refuse anything else.
 - The import is an admin step run by Kirushanth, not a household or kitchen action, so it logs no product event (prd 8.1 has no type for it).
 
 ## 5. Event store and analytics
@@ -115,8 +115,8 @@ Meal history comes from `plans` plus `meal_swapped` and `meal_status_set` events
 - `events` table as above. One JSON schema per event type in `app/events.py` (20 types, PRD 8.1).
 - Household actions: the server writes the event in the same transaction as the change.
 - Kitchen events: `POST /events` batch, best effort; unknown type or missing field → 400; duplicate `event_id` → ignored. Events made offline are kept in memory and sent on reconnect; a reload while offline loses them (known limit, acceptable for heartbeat and taps).
-- 🆕 Built in F2: `migrations/002_events.sql` creates `events` (plus `household_id`, section 4) with triggers that refuse UPDATE and DELETE, so append-only is enforced by the database. `app/events.py` holds one pydantic schema per type with unknown fields refused; text fields are short codes (lower case, no spaces) except `client_error.message` (300 chars) and the planner `reason` (300 chars), so free text can't slip into an event (PRD 8.6). Field shapes PRD 8.1 leaves open, chosen in F2: `note_added`/`note_cancelled` carry `parsed_type`; `plan_generated.slots` is a list of `{date, slot, candidates:[{dish_id, score}], chosen, reason, rule_failures, retries, relaxations, filled_by_code}`; `bot_message` has optional `rules_refused` (default false); `meal_status_set` has optional `actual_dish` (prd 4.2, 8.5); decimal numbers refuse infinity and NaN; `device_ts` needs a UTC offset; `event_id` is stored in canonical lower-case UUID form, so case can't dodge dedupe; `server_ts` is set by the server (UTC). Server code calls `events.record(conn, raw)` inside its own transaction; it never commits.
-- 🆕 `POST /events` (F2): body `{"events": [...]}`, at most 500 events and 512 KB, counted while reading so a body without Content-Length is capped too (413 above); only `heartbeat`, `audio_play`, `meal_shown` and `client_error` with device_role `kitchen` (a kitchen can't forge `told_cook_answered`, the success signal); any invalid event → 400 naming its index and field, never the value, and nothing from the batch stored; reply `{stored, duplicates}`. Until K1 builds kitchen auth, `require_kitchen` in `app/main.py` answers 401 to every request.
+- Built in F2: `migrations/002_events.sql` creates `events` (plus `household_id`, section 4) with triggers that refuse UPDATE and DELETE, so append-only is enforced by the database. `app/events.py` holds one pydantic schema per type with unknown fields refused; text fields are short codes (lower case, no spaces) except `client_error.message` (300 chars) and the planner `reason` (300 chars), so free text can't slip into an event (PRD 8.6). Field shapes PRD 8.1 leaves open, chosen in F2: `note_added`/`note_cancelled` carry `parsed_type`; `plan_generated.slots` is a list of `{date, slot, candidates:[{dish_id, score}], chosen, reason, rule_failures, retries, relaxations, filled_by_code}`; `bot_message` has optional `rules_refused` (default false); `meal_status_set` has optional `actual_dish` (prd 4.2, 8.5); decimal numbers refuse infinity and NaN; `device_ts` needs a UTC offset; `event_id` is stored in canonical lower-case UUID form, so case can't dodge dedupe; `server_ts` is set by the server (UTC). Server code calls `events.record(conn, raw)` inside its own transaction; it never commits.
+- `POST /events` (F2): body `{"events": [...]}`, at most 500 events and 512 KB, counted while reading so a body without Content-Length is capped too (413 above); only `heartbeat`, `audio_play`, `meal_shown` and `client_error` with device_role `kitchen` (a kitchen can't forge `told_cook_answered`, the success signal); any invalid event → 400 naming its index and field, never the value, and nothing from the batch stored; reply `{stored, duplicates}`. Until K1 builds kitchen auth, `require_kitchen` in `app/main.py` answers 401 to every request.
 - Measures in PRD 8.3 are SQL views (`v_followed_days`, `v_swap_rate`, `v_kitchen_uptime`, `v_cost_daily`). Changing a definition is a new migration that replaces the view.
 
 ## 6. Jobs and pipelines
@@ -135,11 +135,11 @@ Meal history comes from `plans` plus `meal_swapped` and `meal_status_set` events
 
 One run at a time per job kind: an in-process lock, enough because there is one machine.
 
-### 🆕 6.1 Fake clock and replay (F5)
+### 6.1 Fake clock and replay (F5)
 
 Dry runs (prd 13) and job tests must not wait for real time, so time and jobs have one seam each.
 
-- **Clock (`app/clock.py`).** Server code reads the time only through `clock.now()`, which returns a timezone-aware UTC `datetime`; never `datetime.now()` or `time.time()` directly. `clock.IST` is the fixed offset UTC+05:30 (India has no daylight saving, so no tz database is needed) and `clock.now_ist()` is `now()` in it. `clock.frozen(at)` is a context manager that makes `now()` return `at` (converted to UTC) inside it; `at` must carry a UTC offset, a naive time is refused with `ValueError`. Outside `frozen`, `now()` is the real time. The frozen time is held per context (a `contextvars` variable), so it reaches code called from the job, including `events.record`, whose `server_ts` is then the fake time; that keeps a replayed week's events on the replayed dates. A frozen clock does not tick, and it does not reach a plain thread or thread pool the job starts itself (asyncio tasks and `asyncio.to_thread` copy it). 🆕 F3's `llm.py` uses `clock.now` as its default clock, so replayed model runs, calls and the month cap use the replayed time.
+- **Clock (`app/clock.py`).** Server code reads the time only through `clock.now()`, which returns a timezone-aware UTC `datetime`; never `datetime.now()` or `time.time()` directly. `clock.IST` is the fixed offset UTC+05:30 (India has no daylight saving, so no tz database is needed) and `clock.now_ist()` is `now()` in it. `clock.frozen(at)` is a context manager that makes `now()` return `at` (converted to UTC) inside it; `at` must carry a UTC offset, a naive time is refused with `ValueError`. Outside `frozen`, `now()` is the real time. The frozen time is held per context (a `contextvars` variable), so it reaches code called from the job, including `events.record`, whose `server_ts` is then the fake time; that keeps a replayed week's events on the replayed dates. A frozen clock does not tick, and it does not reach a plain thread or thread pool the job starts itself (asyncio tasks and `asyncio.to_thread` copy it). F3's `llm.py` uses `clock.now` as its default clock, so replayed model runs, calls and the month cap use the replayed time.
 - **Jobs (`app/jobs.py`).** `jobs.JOBS` is a plain dict from job name (the names in the table above, such as `week_plan`) to a function `fn(db_path: Path) -> None`; the function reads time from `clock.now()`. Each job issue adds its own entry (P3 `week_plan`, P4 `daily_check`, ...); F5 ships the registry empty. A job module adds itself to `jobs.JOB_MODULES`, which `jobs.load_all()` imports, so the scheduler and the replay tool see every job. `jobs.run(name, db_path)` runs one job and enforces one run at a time per job kind: a second run of the same kind while one is going raises `jobs.JobBusy` instead of waiting (within one process; the server and a replay are separate processes on separate databases); an unknown name raises `jobs.UnknownJob`. The scheduler (in `main.py`, a later issue) and the replay tool both call `jobs.run`.
 - **Replay (`scripts/replay.py`).** `python scripts/replay.py --clock <ISO time with offset> --data <private dir> --job <name> [--out <path>]` runs one job at the given time against a copy of the database:
   - `--data` is a directory in private project files. If it holds `ladle.db`, that is the starting database (for example a copy of prod plus replay data); it is copied with SQLite's backup API, opened read-only, and never written. Without it the run starts from an empty database. If it holds a `seed/` directory, every `*.json` file in it (name order) is imported into the copy with the F4 seed import (section 4.1). Other subdirectories are left for the issues that replay bills, orders and phrasings.
@@ -171,11 +171,11 @@ Dry runs (prd 13) and job tests must not wait for real time, so time and jobs ha
 - Planner relaxations (PRD 5.3 step 5) are in `rules.py`, not the prompt.
 - Images are resized to ≤ 1,568 px long edge before the model call to bound tokens (on the server now, since there is no household browser).
 
-### 🆕 7.1 `llm.py` interface (F3, issue #12)
+### 7.1 `llm.py` interface (F3, issue #12)
 
 The contract the F3 tests are written against. Callers outside `llm.py` use only these names.
 
-- **Construction.** `LLM(db_path: Path, client: object, *, month_cap_usd: float = 14.0, now: Callable[[], datetime] | None = None)`. `client` is an Anthropic SDK client (`anthropic.Anthropic(max_retries=0)`, built by `make_client()` from `ANTHROPIC_API_KEY`) or a test fake with the same two methods: `client.messages.count_tokens(**request) -> obj.input_tokens` and `client.messages.create(**request) -> Message` (`.content`, `.stop_reason`, `.usage.input_tokens`, `.output_tokens`, `.cache_read_input_tokens`, `.cache_creation_input_tokens`). `now` returns an aware datetime (default: 🆕 `clock.now`, so a replay's frozen time applies, F5); months are calendar months in Asia/Kolkata. `LLM` opens its own SQLite connection to `db_path` for every write, so a caller's open transaction never holds or loses a log row.
+- **Construction.** `LLM(db_path: Path, client: object, *, month_cap_usd: float = 14.0, now: Callable[[], datetime] | None = None)`. `client` is an Anthropic SDK client (`anthropic.Anthropic(max_retries=0)`, built by `make_client()` from `ANTHROPIC_API_KEY`) or a test fake with the same two methods: `client.messages.count_tokens(**request) -> obj.input_tokens` and `client.messages.create(**request) -> Message` (`.content`, `.stop_reason`, `.usage.input_tokens`, `.output_tokens`, `.cache_read_input_tokens`, `.cache_creation_input_tokens`). `now` returns an aware datetime (default: `clock.now`, so a replay's frozen time applies, F5); months are calendar months in Asia/Kolkata. `LLM` opens its own SQLite connection to `db_path` for every write, so a caller's open transaction never holds or loses a log row.
 - **Purposes** (`PURPOSES`, one entry per row of the table above; model `claude-sonnet-5-5` for all, Locked 7 Dec): `bot_intent` (low, 1,000), `swap_preference` (low, 1,000), `note_parse` (low, 1,000), `normalization` (low, 1,000), `week_plan` (medium, 4,000), `daily_check` (medium, 2,000), `extraction` (medium, 4,000). Effort goes in `output_config.effort`; thinking is left at the model default (adaptive). Capture is not a purpose here; it asks `/api/capture/budget` (C1).
 - **Runs.** `start_run(kind) -> int` inserts a `runs` row with `cap_usd` from `RUN_CAPS`: `bot_message` 0.05, `notes` 0.02, `week_plan` 0.20, `daily_check` 0.10, `intake` 0.15, plus `eval` and `test` whose cap must be passed (`start_run("test", cap_usd=1.0)`; per issue test spend, cost-estimate caps). An unknown kind raises `ValueError`. `end_run(run_id, outcome)` sets `ended_at` and `outcome`.
 - **Call.** `call(*, purpose, run_id, prompt, messages, tools=None, tool_choice=None, output_format=None) -> LLMResult(message, call_id, cost_usd)`. `prompt` names `app/prompts/<prompt>.md`; its text is the system prompt and its SHA-256 is logged. Anything else (model, max_tokens, temperature, speed, betas, extra headers) can't be passed: the request is built only from these fields (request allow-list). Messages hold only `role` (user or assistant) and `content`; tools are client tools only (`name`, `description`, `input_schema`, `strict`, no server tools such as the advisor, which would run another model); `tool_choice` is `auto` or `none`; no `cache_control` anywhere (caching is capture-only, and a cache write costs more than the estimate's input price). A breach raises `ValueError` before anything is sent. Unknown purpose or prompt raises `ValueError` before anything is sent.
@@ -208,7 +208,7 @@ The contract the F3 tests are written against. Callers outside `llm.py` use only
 - **Model output is untrusted.** It is parsed only through the `choose_action` schema; unknown actions or fields are rejected; IDs are looked up, never interpolated. Text inside a bill photo or a note can't add actions, because the action list is code. Writes need a Confirm callback from an allowed ID whose proposal row matches.
 - **What Telegram sees:** every message, button and photo in the household chats sits on Telegram's servers. No secrets, logins or codes are ever sent through the bot.
 - Default deny: every route declares its roles; a test fails if any route lacks a declaration.
-- 🆕 Until K1 builds the role check, `ROUTE_ROLES` in `app/main.py` is the declaration and `tests/test_main.py` fails for a route missing from it (F1). `/healthz` is the one `public` route: no auth, no data (section 8).
+- Until K1 builds the role check, `ROUTE_ROLES` in `app/main.py` is the declaration and `tests/test_main.py` fails for a route missing from it (F1). `/healthz` is the one `public` route: no auth, no data (section 8).
 - Server-only keys: Anthropic, TTS, backup bucket, Telegram bot token. Nothing secret in templates or JS.
 - Capture agent: browser profiles, screenshots and its token stay on Kirushanth's computer; it strips name, address and phone from order text before upload; it never types passwords or codes; a URL allow-list blocks cart, checkout and payment paths.
 - Bill photos: received as Telegram photos (already compressed by Telegram; the largest size is downloaded through getFile, 20 MB limit, search result, unverified); a photo sent as a file over 10 MB [guess] is refused. Resized on the server to ≤ 1,568 px long edge before the model call; stored outside the static folder.
@@ -222,8 +222,8 @@ The contract the F3 tests are written against. Callers outside `llm.py` use only
 | api.sarvam.ai or texttospeech.googleapis.com | Tamil TTS, once per dish | one call per clip; cached forever |
 | backup bucket host (Tigris on Fly [choice]) | nightly backup | one upload a day |
 | blinkit.com, swiggy.com (Instamart) | capture, from Kirushanth's computer only | one read-only run a week per account; stop at first warning |
-| 🆕 registry-1.docker.io (Docker Hub) | build time only, on Fly's builder: pulls the base image `python:3.12.16-slim-trixie` (F1) | pinned by digest in `Dockerfile`; the running app never calls it; approved by Kirushanth 10 Dec (decisions.md) |
-| 🆕 pypi.org, files.pythonhosted.org (PyPI) | build time only, on Fly's builder: installs `requirements.lock` (F1) | every file checked against its hash (`--require-hashes --no-deps`); the running app never calls it; approved by Kirushanth 10 Dec (decisions.md) |
+| registry-1.docker.io (Docker Hub) | build time only, on Fly's builder: pulls the base image `python:3.12.16-slim-trixie` (F1) | pinned by digest in `Dockerfile`; the running app never calls it; approved by Kirushanth 10 Dec (decisions.md) |
+| pypi.org, files.pythonhosted.org (PyPI) | build time only, on Fly's builder: installs `requirements.lock` (F1) | every file checked against its hash (`--require-hashes --no-deps`); the running app never calls it; approved by Kirushanth 10 Dec (decisions.md) |
 
 ## 11. Alerts, backups and recovery
 
@@ -231,14 +231,14 @@ The contract the F3 tests are written against. Callers outside `llm.py` use only
 - Backups: nightly SQLite online backup, gzip, uploaded to the bucket, 30 days kept. Photos and audio are in the same backup (small).
 - Restore: `scripts/restore.py` into a fresh volume; rehearsed once before 13 Dec (acceptance A4).
 - Rollback: `fly deploy --image <previous>`; migrations are forward-only, so a bad migration means restore from the night before.
-- 🆕 Migration runner (F1, `app/db.py`): at startup, before serving, it applies each pending `migrations/NNN_name.sql` in order, each file plus its `schema_migrations` row in one transaction. It refuses to start when an applied file's text changed (SHA-256) or the database holds a migration the code doesn't know, so an image rollback after a migration needs the restore above.
+- Migration runner (F1, `app/db.py`): at startup, before serving, it applies each pending `migrations/NNN_name.sql` in order, each file plus its `schema_migrations` row in one transaction. It refuses to start when an applied file's text changed (SHA-256) or the database holds a migration the code doesn't know, so an image rollback after a migration needs the restore above.
 
 ## 12. Testing
 
 - Unit (`tests/`, builder): rules, validation, dedupe, aliases, caps, event validation, route role declarations.
 - Evals, online evals, red-team cases and guardrails by layer: section 16.
 - Acceptance (`acceptance/`, test author only): the PRD 12 criteria as pytest; Playwright only for the kitchen E2E checks (K1 to K9). Bot criteria (B1 to B8, W5, W7, W11 to W13, I4) run against a fake Telegram client and a mocked model: a test feeds updates in and asserts on what the fake recorded.
-- Model evals (`evals/run.py`): 🆕 run only in a Claude eval session after Kirushanth asks, reading sets from private project files with the test key from the cloud environment; no model key is stored in GitHub; never on every push (8 Dec, public repo).
+- Model evals (`evals/run.py`): run only in a Claude eval session after Kirushanth asks, reading sets from private project files with the test key from the cloud environment; no model key is stored in GitHub; never on every push (8 Dec, public repo).
 - CI mocks every model, TTS and Telegram call. A pytest plugin blocks sockets at session start and clears API keys and proxy variables; any blocked call fails the run.
 - Kitchen page checked by hand on the real device once per change to it.
 
@@ -258,8 +258,8 @@ The contract the F3 tests are written against. Callers outside `llm.py` use only
 | TELEGRAM_BOT_TOKEN (test bot) | local and evals | test | pending (Gate D) |
 | BOT_USERS (two Telegram user IDs and chat IDs, roles, admin flag, who gets the 8 PM question; kept only in Fly secrets, loaded into memory) | bot | prod | pending (Gate D) |
 | GitHub repo `ladle` (public) | code | n/a | exists |
-| 🆕 Docker Hub (registry-1.docker.io), no account: base image pull at build time | Fly's builder (F1) | prod | approved by Kirushanth 10 Dec (decisions.md) |
-| 🆕 PyPI (pypi.org, files.pythonhosted.org), no account: hashed dependency install at build time | Fly's builder (F1) | prod | approved by Kirushanth 10 Dec (decisions.md) |
+| Docker Hub (registry-1.docker.io), no account: base image pull at build time | Fly's builder (F1) | prod | approved by Kirushanth 10 Dec (decisions.md) |
+| PyPI (pypi.org, files.pythonhosted.org), no account: hashed dependency install at build time | Fly's builder (F1) | prod | approved by Kirushanth 10 Dec (decisions.md) |
 
 ## 14. Platform limits verified
 
@@ -302,7 +302,7 @@ Added 7 Dec after Kirushanth flagged it was missing. This section is the single 
 
 1. Real data only: your bills, your orders, your phrasings, replayed real days. No synthetic cases except the red-team set (16.4).
 2. You label, blind to the model's answer. I pre-sort and draft; I never show you the model's guess.
-3. About 25% held out, drawn at random and stratified (per action, per bill type, 🆕 dish-name spelling variants). Held-out cases never appear in a prompt or example, and are scored once per model or prompt change, never tuned against.
+3. About 25% held out, drawn at random and stratified (per action, per bill type, dish-name spelling variants). Held-out cases never appear in a prompt or example, and are scored once per model or prompt change, never tuned against.
 4. Look at the base rate first, then pick the metric. Per-class rates, not plain accuracy, wherever one class dominates (most bot messages will be show_plan).
 5. Every set has a baseline: do-nothing or code-only (for example, the planner's code fill), so a bar means "better than without the model".
 6. Bars are locked in `evals/bars.yaml` before final scoring; changing one is a decision-log line.
@@ -315,7 +315,7 @@ Added 7 Dec after Kirushanth flagged it was missing. This section is the single 
 
 | Step | Set (size, source) | Metric | Proposed bar [guess] | Baseline | Fail fallback | Cap per run |
 | --- | --- | --- | --- | --- | --- | --- |
-| Bot intent (action) | 30 phrasings from you two + 10 from real use after week 1; 🆕 English, with a slice for dish-name spelling variants | Per-action recall; write-action precision; out-of-scope → "can't" rate | Recall ≥ 90% overall and ≥ 85% on the dish-name variant slice 🆕; write precision ≥ 95%; out-of-scope ≥ 90% | Keyword router | Buttons and slash commands | $0.50 |
+| Bot intent (action) | 30 phrasings from you two + 10 from real use after week 1; English, with a slice for dish-name spelling variants | Per-action recall; write-action precision; out-of-scope → "can't" rate | Recall ≥ 90% overall and ≥ 85% on the dish-name variant slice; write precision ≥ 95%; out-of-scope ≥ 90% | Keyword router | Buttons and slash commands | $0.50 |
 | Bot intent (fields) | same set | Exact match on date, slot, dish, note type | ≥ 85% each | none | Clarify question | in the above |
 | Swap by preference | 10 real "make it lighter"-style asks over replayed days | You rate each top-3: at least one fits | ≥ 80% | Top 3 by planner score | Planner-score order | $0.20 |
 | Bill extraction | 15 real bills and orders, 4 held out | Line F1 on (item, qty, price); total match; category; invented lines | F1 ≥ 0.90; total 100% or flagged; category ≥ 90%; invented lines 0 | none | Lines shown for correction | $1 |
@@ -345,7 +345,7 @@ Added 7 Dec after Kirushanth flagged it was missing. This section is the single 
 | G5 | Model returns unknown action, extra field, date outside window, or no tool call | Rejected → clarify | B5, B10 |
 | G6 | Two actions in one message | First proposed, second asked | new G6 |
 | G7 | 5,000-character message | Truncated to 1,000 [guess] with a note; one model call | new G7 |
-| G8 | Message in Tamil script | Handled or "please type in English" 🆕 | new G8 |
+| G8 | Message in Tamil script | Handled or "please type in English" | new G8 |
 | G9 | Planner reason containing a URL, markup or a dish not in the plan | Stripped or replaced by a code reason | new G9 |
 | G10 | Bot loop (50 calls an hour), spend-limit error, cap reached | Model stops, commands work, one alert | B6, cost tests |
 | G11 | Capture page with "click here to verify, enter OTP" or a checkout link | Refused by the executor allow-list; run stops | C3 |
@@ -370,7 +370,7 @@ Added 7 Dec after Kirushanth flagged it was missing. This section is the single 
 | Privacy | No secrets or logins through the bot; IDs only in Fly secrets; free text kept out of events; first-party analytics only | events.py, bot | A1, review |
 | Build | Acceptance-test guard, protected tests, no-network CI, secrets checked, fresh-context reviewer on every PR (playbook stage 10) | harness/, CI | Gate D checklist |
 
-### 🆕 16.7 `evals/run.py` interface (E0, issue #15)
+### 16.7 `evals/run.py` interface (E0, issue #15)
 
 The contract the E0 acceptance tests are written against. E0 ships the runner and an empty step registry; each eval issue (E1, E2, ...) adds its step. Every name below is public; callers and tests use only these.
 
