@@ -1,0 +1,10 @@
+{
+  "dishes": [
+    {
+      "name_en": "Hollowroot Rasam",
+      "slots": ["dinner"],
+      "main_items": ["hollowroot"],
+      "repeat_gap_days": 3
+    }
+  ]
+}

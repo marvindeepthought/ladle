@@ -1,0 +1,7 @@
+{
+  "usual_haul": [
+    {"item": "duskpea", "qty": 1, "unit": "kg"},
+    {"item": "quillgrain", "qty": 2, "unit": "kg"},
+    {"item": "velvetgourd", "qty": 3, "unit": "pcs"}
+  ]
+}
