@@ -1,4 +1,4 @@
-"""Unit tests for app/kitchen.py (K2, tech-design 8.2): window, media paths."""
+"""Unit tests for app/kitchen.py (K2, tech-design 8.3): window, media paths."""
 
 from __future__ import annotations
 

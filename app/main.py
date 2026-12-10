@@ -3,7 +3,7 @@
 Startup reads LADLE_DB_PATH, restores a backup into a fresh volume when LADLE_RESTORE is set
 (A3), and applies pending migrations before the app serves anything,
 so a fresh volume works. With TELEGRAM_BOT_TOKEN and BOT_USERS set it also starts the bot
-poller (B1). Later issues add the scheduler and the routes.
+poller (B1) and the alerts loop (A1). Later issues add the scheduler and the routes.
 
 FastAPI's /docs, /redoc and /openapi.json are switched off: every route is declared on
 purpose (tech-design 9, default deny), and the app is on a public host.
@@ -35,7 +35,8 @@ from fastapi.responses import (
     Response,
 )
 
-from app import __version__, backup, db, events, kitchen, kitchen_auth
+from app import __version__, alerts, backup, db, events, kitchen, kitchen_auth, llm
+from app.bot import intent as bot_intent
 from app.bot import poller as bot_poller
 from app.bot import telegram as bot_telegram
 
@@ -58,17 +59,26 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         return
     users = bot_poller.load_users(users_raw)
     client = bot_telegram.PTBClient(token)
+    # Intent (B2, tech-design 8.3) needs the model key; without it every message gets the
+    # "can't read messages" reply and slash commands (B4) still work.
+    model = llm.LLM(path, llm.make_client()) if os.environ.get("ANTHROPIC_API_KEY") else None
+    intent = bot_intent.Intent(path, model, client)
     stop = asyncio.Event()
-    task = asyncio.create_task(bot_poller.Poller(path, client, users).run(stop))
+    poller = bot_poller.Poller(path, client, users, on_text=intent.on_text)
+    task = asyncio.create_task(poller.run(stop))
+    # Alerts every 15 minutes beside the poller until the scheduler exists (A1, 11.2).
+    alerts_task = asyncio.create_task(alerts.run_loop(path, client, users, stop))
     try:
         yield
     finally:
         stop.set()
         task.cancel()  # a long poll can hold for up to 50 s; don't wait it out
-        try:
-            await task
-        except asyncio.CancelledError:
-            pass
+        alerts_task.cancel()  # don't wait out a Telegram send; the next start resends
+        for running in (task, alerts_task):
+            try:
+                await running
+            except asyncio.CancelledError:
+                pass
         await client.aclose()
 
 
@@ -107,7 +117,7 @@ SETUP_PAGE = (
 )
 
 
-# The kitchen page (K2, tech-design 8.2): one HTML file with inline CSS and script, so the
+# The kitchen page (K2, tech-design 8.3): one HTML file with inline CSS and script, so the
 # kitchen needs no static mount (mounts skip the role check). Each answer gets a fresh nonce.
 KITCHEN_TEMPLATE = (Path(__file__).parent / "templates" / "kitchen.html").read_text(
     encoding="utf-8"
@@ -226,7 +236,7 @@ def pair_kitchen(secret: str) -> Response:
 
 @app.get("/kitchen", response_class=HTMLResponse, dependencies=[Depends(require_kitchen)])
 def kitchen_page() -> Response:
-    """The kitchen screen (prd 4.1, tech-design 8.2). The script picks the slot on the device."""
+    """The kitchen screen (prd 4.1, tech-design 8.3). The script picks the slot on the device."""
     nonce = secrets.token_urlsafe(18)
     html = KITCHEN_TEMPLATE.replace("__NONCE__", nonce).replace("__APP_VERSION__", __version__)
     return HTMLResponse(
@@ -248,7 +258,7 @@ def _kitchen_conn(request: Request) -> sqlite3.Connection:
 
 @app.get("/kitchen/week.json", dependencies=[Depends(require_kitchen)])
 def kitchen_week(request: Request) -> Response:
-    """This week for the kitchen: yesterday to 7 days ahead (tech-design 8, 8.2)."""
+    """This week for the kitchen: yesterday to 7 days ahead (tech-design 8, 8.3)."""
     conn = _kitchen_conn(request)
     try:
         body = kitchen.week(conn)
@@ -278,13 +288,13 @@ def _media(request: Request, dish_id: int, kind: kitchen.Kind) -> Response:
 
 @app.get("/kitchen/photo/{dish_id}", dependencies=[Depends(require_kitchen)])
 def kitchen_photo(request: Request, dish_id: int) -> Response:
-    """A dish's photo, only for a dish shown this week; 404 when missing (tech-design 8.2)."""
+    """A dish's photo, only for a dish shown this week; 404 when missing (tech-design 8.3)."""
     return _media(request, dish_id, "photo")
 
 
 @app.get("/kitchen/audio/{dish_id}", dependencies=[Depends(require_kitchen)])
 def kitchen_audio(request: Request, dish_id: int) -> Response:
-    """A dish's chosen clip, only for a dish shown this week; 404 when missing (8.2)."""
+    """A dish's chosen clip, only for a dish shown this week; 404 when missing (8.3)."""
     return _media(request, dish_id, "audio")
 
 

@@ -1,4 +1,4 @@
-"""K2: every kitchen screen action stores its event (prd 4.1, 8.1; tech-design 8.2).
+"""K2: every kitchen screen action stores its event (prd 4.1, 8.1; tech-design 8.3).
 
 meal_shown when a slot shows, heartbeat at load and every 15 minutes, audio_play on a tap.
 Read back from the events table the server wrote, so the page's events pass F2's schemas.

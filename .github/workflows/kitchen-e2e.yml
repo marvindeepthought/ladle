@@ -1,6 +1,6 @@
 name: kitchen-e2e
 
-# Kitchen browser checks (K2, tech-design 8.2): Python Playwright drives the Google Chrome
+# Kitchen browser checks (K2, tech-design 8.3): Python Playwright drives the Google Chrome
 # already on GitHub's Ubuntu runner, so no browser is downloaded and no new host is used.
 # Runs only when the kitchen could have changed.
 on:

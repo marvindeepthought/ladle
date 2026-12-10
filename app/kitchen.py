@@ -1,4 +1,4 @@
-"""Kitchen screen data (issue K2, tech-design 8.2): the week window, photos and audio.
+"""Kitchen screen data (issue K2, tech-design 8.3): the week window, photos and audio.
 
 The kitchen reads this week's plan and media and nothing else (prd 6). `week()` answers
 `GET /kitchen/week.json`; `media_file()` finds the file behind `/kitchen/photo/<id>` and
@@ -32,7 +32,7 @@ SLOTS = ("lunch", "dinner")
 
 Kind = Literal["photo", "audio"]
 
-# Extension -> media type. Anything else counts as missing (tech-design 8.2).
+# Extension -> media type. Anything else counts as missing (tech-design 8.3).
 MEDIA_TYPES: dict[Kind, dict[str, str]] = {
     "photo": {
         ".jpg": "image/jpeg",
@@ -102,7 +102,7 @@ def _chosen_clip(conn: sqlite3.Connection, dish_id: int) -> str | None:
 
 
 def week(conn: sqlite3.Connection, today: date | None = None) -> dict[str, Any]:
-    """`{version, days}` for week.json (tech-design 8, 8.2)."""
+    """`{version, days}` for week.json (tech-design 8, 8.3)."""
     if today is None:
         today = clock.now_ist().date()
     days: dict[str, dict[str, Any]] = {
