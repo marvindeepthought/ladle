@@ -1,0 +1,39 @@
+{
+  "_about": "Synthetic P1 fixture (invented items). Week planned: Mon 2026-12-14 to Sat 2026-12-19; next shop Sun 2026-12-20. Dishes are named by name_en and resolved to ids after the catalog import.",
+  "items": [
+    {"item": "rice", "category": "staple", "shelf_days": 180, "perishable": false, "always_stocked": true},
+    {"item": "lentils", "category": "staple", "shelf_days": 180, "perishable": false, "always_stocked": true},
+    {"item": "oil", "category": "staple", "shelf_days": 180, "perishable": false, "always_stocked": true},
+    {"item": "flour", "category": "staple", "shelf_days": 90, "perishable": false, "always_stocked": true},
+    {"item": "coconut flakes", "category": "staple", "shelf_days": 60, "perishable": false, "always_stocked": true},
+    {"item": "cloudleaf", "category": "vegetable", "shelf_days": 3, "perishable": true, "always_stocked": false},
+    {"item": "emberroot", "category": "vegetable", "shelf_days": 5, "perishable": true, "always_stocked": false},
+    {"item": "moonbean", "category": "vegetable", "shelf_days": 7, "perishable": true, "always_stocked": false},
+    {"item": "glimmer onion", "category": "vegetable", "shelf_days": 30, "perishable": false, "always_stocked": false},
+    {"item": "starfruit", "category": "fruit", "shelf_days": 9, "perishable": true, "always_stocked": false},
+    {"item": "frostpea", "category": "vegetable", "shelf_days": 4, "perishable": true, "always_stocked": false},
+    {"item": "sunplum", "category": "fruit", "shelf_days": 4, "perishable": true, "always_stocked": false},
+    {"item": "duskberry", "category": "fruit", "shelf_days": 4, "perishable": true, "always_stocked": false}
+  ],
+  "pantry": [
+    {"item": "cloudleaf", "qty": 1, "unit": "bunch", "bought_on": "2026-12-12", "expires_on": "2026-12-15", "status": "in_stock"},
+    {"item": "emberroot", "qty": 2, "unit": "kg", "bought_on": "2026-12-12", "expires_on": "2026-12-17", "status": "in_stock"},
+    {"item": "moonbean", "qty": 1, "unit": "kg", "bought_on": "2026-12-12", "expires_on": "2026-12-19", "status": "in_stock"},
+    {"item": "glimmer onion", "qty": 3, "unit": "kg", "bought_on": "2026-12-12", "expires_on": null, "status": "in_stock"},
+    {"item": "starfruit", "qty": 6, "unit": "pc", "bought_on": "2026-12-12", "expires_on": "2026-12-21", "status": "in_stock"},
+    {"item": "sunplum", "qty": 4, "unit": "pc", "bought_on": "2026-12-08", "expires_on": "2026-12-12", "status": "in_stock"},
+    {"item": "duskberry", "qty": 1, "unit": "box", "bought_on": "2026-12-12", "expires_on": "2026-12-16", "status": "in_stock"}
+  ],
+  "notes": [
+    {"text": "no moonbean this week", "type": "exclude_item", "payload": {"item": "moonbean"}, "effective_from": "2026-12-13", "expires_on": "2026-12-19"},
+    {"text": "skip banned noodles", "type": "exclude_dish", "payload": {"dish": "Banned Noodles"}, "effective_from": "2026-12-13", "expires_on": "2026-12-20"},
+    {"text": "coconut flakes ran out", "type": "item_out", "payload": {"item": "coconut flakes"}, "effective_from": "2026-12-12", "expires_on": "2026-12-20"},
+    {"text": "no glimmer onion (cancelled)", "type": "exclude_item", "payload": {"item": "glimmer onion", "cancelled_on": "2026-12-13"}, "effective_from": "2026-12-12", "expires_on": "2026-12-19"},
+    {"text": "guests on friday", "type": "other", "payload": {}, "effective_from": "2026-12-18", "expires_on": "2026-12-18"}
+  ],
+  "history": [
+    {"date": "2026-12-11", "slot": "dinner", "dish": "Flatbread Plate", "status": "changed"},
+    {"date": "2026-12-12", "slot": "lunch", "dish": "Plain Rice Bowl", "status": "planned"},
+    {"date": "2026-12-12", "slot": "dinner", "dish": "Lentil Porridge", "status": "skipped"}
+  ]
+}

@@ -204,6 +204,9 @@ def test_error_message_never_echoes_the_value() -> None:
     [
         ("device_ts", "2026-12-14T09:30:00"),  # no UTC offset
         ("device_ts", "yesterday"),
+        ("device_ts", "2026-12-14T09:30:00+0530"),  # SQLite reads this as NULL (V1)
+        ("device_ts", "20261214T093000+05:30"),  # basic format
+        ("device_ts", "2026-12-14T09+05:30"),  # hour only
         ("device_role", "admin"),
         ("app_version", ""),
         ("app_version", "1.0 beta"),
@@ -344,3 +347,14 @@ def test_chunked_body_over_cap_is_413(client: TestClient) -> None:
         "/events", content=chunks(), headers={"content-type": "application/json"}
     )
     assert response.status_code == 413
+
+
+def test_bot_push_user_role_is_optional_k_or_w() -> None:
+    """V1 (prd 8.1, 8.3): bot_push may name its recipient as k or w, nothing else."""
+    for role in ("k", "w"):
+        payload = {**SAMPLES["bot_push"], "user_role": role}
+        assert events.validate(_event("bot_push", payload=payload)).payload.user_role == role
+    assert events.validate(_event("bot_push")).payload.user_role is None
+    bad = {**SAMPLES["bot_push"], "user_role": "x"}
+    with pytest.raises(events.EventError, match="user_role"):
+        events.validate(_event("bot_push", payload=bad))
