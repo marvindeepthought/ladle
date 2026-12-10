@@ -1,4 +1,4 @@
-"""Kitchen E2E harness for K2 (GitHub issue #28; tech-design 8.2, "E2E harness"): helpers.
+"""Kitchen E2E harness for K2 (GitHub issue #28; tech-design 8.3, "E2E harness"): helpers.
 
 Fixtures are in conftest.py. Run:
 `LADLE_E2E_BROWSER=<chrome or chromium executable> pytest acceptance/e2e -q`
@@ -122,7 +122,7 @@ class Kitchen:
         self._offline = True
 
 
-# --- page reading helpers (the element contract in tech-design 8.2) -----------------------
+# --- page reading helpers (the element contract in tech-design 8.3) -----------------------
 
 
 def wait_rendered(page: Any, date: str, slot: str) -> None:

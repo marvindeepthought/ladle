@@ -2,7 +2,7 @@
 -> today's lunch dishes, Tamil names and play buttons show; at 14:59 -> still lunch; at 15:00
 -> dinner.
 
-Contract (tech-design 8.2): the slot is picked on the device from its clock in IST (UTC +
+Contract (tech-design 8.3): the slot is picked on the device from its clock in IST (UTC +
 05:30, whatever time zone the device is set to): before 15:00 lunch, from 15:00 dinner.
 `#today[data-date][data-slot]`, `#slot-label` "காலை" / "மாலை", `#date-label`; `#message`
 empty and hidden when dishes show; one `.dish[data-dish-id]` per dish in plan order with

@@ -1,7 +1,7 @@
 """K8 (specs/prd.md 12, E2E; issue K2, #28): no plan for today -> the no-plan message; cache
 older than 36 h -> amber dot.
 
-Contract (tech-design 8.2): "A cook day whose slot has no dishes, or no cached week, shows
+Contract (tech-design 8.3): "A cook day whose slot has no dishes, or no cached week, shows
 "இன்று திட்டம் இல்லை"" in `#message`, with `#dishes` empty. The page keeps the last good
 week.json in `localStorage` and renders from it; `#status-dot[data-state]` is `online` (last
 fetch worked), `offline` (last fetch failed) or `stale` (cache older than 36 hours by the

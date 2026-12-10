@@ -1,6 +1,6 @@
 """K3 (specs/prd.md 12, E2E; issue K2, #28): on Sunday -> the no-cooking message shows.
 
-Contract (tech-design 8.2): "Sunday shows "இன்று சமையல் இல்லை" whatever the plan holds";
+Contract (tech-design 8.3): "Sunday shows "இன்று சமையல் இல்லை" whatever the plan holds";
 `#message` holds it and `#dishes` is empty. The synthetic week plans both Sunday slots, so a
 page that only shows the message when the slot is empty fails. Checked at 10:00 (lunch) and
 16:00 (dinner) IST, with the device in IST and in a far time zone (where 10:00 IST Sunday is

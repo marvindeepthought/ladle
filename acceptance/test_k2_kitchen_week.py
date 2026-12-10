@@ -2,7 +2,7 @@
 
 Criteria (specs/prd.md 12; issue K2 lists K1, K3, K4, K8): the E2E checks are in
 `acceptance/e2e/` (a real browser). This file checks the server half of the same contract,
-tech-design 8.2, so the main CI run (`pytest -q --ignore=acceptance/e2e`) also fails until
+tech-design 8.3, so the main CI run (`pytest -q --ignore=acceptance/e2e`) also fails until
 K2 is built:
 
     K1  `GET /kitchen/week.json` gives today's dishes: 9 IST dates, yesterday to 7 days
@@ -13,7 +13,7 @@ K2 is built:
         absolute path, a path or link leaving its folder, another extension. Media for a
         dish outside the window is 404, and the routes need the kitchen cookie.
 
-Specs read: prd 4.1, 6, 12; tech-design 4 (dishes, audio_clips, plans, meals), 8, 8.2 (the
+Specs read: prd 4.1, 6, 12; tech-design 4 (dishes, audio_clips, plans, meals), 8, 8.3 (the
 interface contract), 9 (kitchen auth, from K1).
 
 Setup: temp `LADLE_DB_PATH`, `LADLE_MEDIA_DIR` and a runtime `KITCHEN_SECRET`; TestClient as
@@ -185,7 +185,7 @@ def test_K1_media_routes_serve_this_weeks_files(kitchen: Any, kind: str) -> None
         assert response.content == stored[key], f"K1: /kitchen/{kind}/<{key}> is not its file"
 
 
-# Which media must count as missing (tech-design 8.2): dish key -> (photo ok, audio ok).
+# Which media must count as missing (tech-design 8.3): dish key -> (photo ok, audio ok).
 MEDIA_CASES = {
     "emberleaf": (False, True),  # photo file not on disk
     "hollowroot": (False, False),  # ../ out of photos/ and audio/

@@ -1,4 +1,4 @@
-"""Synthetic kitchen week for the K2 acceptance tests (tech-design 8.2).
+"""Synthetic kitchen week for the K2 acceptance tests (tech-design 8.3).
 
 Shared by `acceptance/test_k2_kitchen_week.py` (in-process) and `acceptance/e2e/` (a real
 browser against the app as a subprocess). Loaded by file path, not imported as a package.
@@ -6,10 +6,10 @@ browser against the app as a subprocess). Loaded by file path, not imported as a
 Every dish, name, photo and clip here is made up. Photos are 2x2 PNGs and clips are short
 silent WAVs written at runtime, so no media file is committed. Dates are picked inside the
 real kitchen window (yesterday to 7 days ahead, IST), because the server clock can't be faked
-from outside its process (tech-design 8.2, E2E harness); days 1 to 6 ahead are used for the
+from outside its process (tech-design 8.3, E2E harness); days 1 to 6 ahead are used for the
 dates the tests look at, so a run that crosses IST midnight still lands inside the window.
 
-Layout (tech-design 8.2: `dishes.photo_path` relative to `<media>/photos`, `audio_clips.path`
+Layout (tech-design 8.3: `dishes.photo_path` relative to `<media>/photos`, `audio_clips.path`
 relative to `<media>/audio`):
 
     cook_day   lunch: Quillberry Kootu (main), Driftseed Poriyal (side)       plan v4

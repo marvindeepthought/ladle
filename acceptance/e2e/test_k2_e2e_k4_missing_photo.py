@@ -1,7 +1,7 @@
 """K4 (specs/prd.md 12, E2E; issue K2, #28): a dish with a missing photo -> its Tamil name
 shows in large text, no broken image.
 
-Contract (tech-design 8.2): a missing photo (`photo` null in week.json, or the image fails to
+Contract (tech-design 8.3): a missing photo (`photo` null in week.json, or the image fails to
 load) means no `img` in the page, `data-photo="missing"` on the `.dish` and class `large` on
 `.dish-name`; a missing audio clip means no play button and class `large` on `.dish-name`
 (prd 4.1 error state). A file counts as missing when it is not there, its path is absolute,

@@ -1,4 +1,4 @@
-"""Kitchen E2E harness for K2 (GitHub issue #28; tech-design 8.2, "E2E harness").
+"""Kitchen E2E harness for K2 (GitHub issue #28; tech-design 8.3, "E2E harness").
 
 Run: `LADLE_E2E_BROWSER=<chrome or chromium executable> pytest acceptance/e2e -q`
 (unset: Playwright's default browser).
@@ -105,7 +105,7 @@ def browser() -> Iterator[Any]:
     try:
         from playwright.sync_api import sync_playwright
     except ImportError as exc:
-        pytest.fail(f"K2 E2E: Python Playwright is not installed (tech-design 8.2): {exc}")
+        pytest.fail(f"K2 E2E: Python Playwright is not installed (tech-design 8.3): {exc}")
     executable = os.environ.get(BROWSER_ENV) or None
     with sync_playwright() as pw:
         instance = pw.chromium.launch(
