@@ -22,7 +22,7 @@ from app import clock
 from app import llm as app_llm
 
 FUZZY_MIN = 90  # [guess] prd 5.4
-BATCH_MAX = 25  # [guess] keeps one answer well under the purpose's 1,000 output tokens
+BATCH_MAX = 25  # [guess] 1,000 output tokens hold the answer and adaptive thinking (7.2)
 PURPOSE = "normalization"
 PROMPT = "normalize_items"
 
@@ -275,7 +275,7 @@ def normalize_names(
 
 def confirm_alias(conn: sqlite3.Connection, raw_name: str, item: str) -> None:
     """Save a confirmed alias. The only writer of item_aliases; never commits."""
-    name = raw_name.strip() if isinstance(raw_name, str) else ""
+    name = raw_name.strip()
     if not name:
         raise ValueError("raw_name is empty")
     if conn.execute("SELECT 1 FROM items WHERE item = ?", (item,)).fetchone() is None:
