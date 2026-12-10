@@ -145,3 +145,41 @@ def test_refusal_reasons_are_code_text() -> None:
     for code, reason in notes.REFUSALS.items():
         err = notes.NoteRefused(code)
         assert err.code == code and err.reason == reason and reason[-1] in ".?"
+
+
+def test_keyword_bought_without_a_quantity_is_other() -> None:
+    assert _kw("bought carrots for rs 80").type == "other"
+
+
+def test_parse_note_drops_a_non_catalog_item() -> None:
+    got = notes.parse_note(
+        _call(_out(type="exclude_item", item="dragonfruit")), "t", WED, items=ITEMS, dishes=DISHES
+    )
+    assert got.type == "other" and got.item is None
+
+
+def test_a_bought_note_cannot_be_cancelled(conn: sqlite3.Connection) -> None:
+    added = notes.add_note(
+        conn,
+        notes.ParsedNote("item_bought", item="carrot", qty=1, price=20),
+        text="t",
+        role="k",
+        today=WED,
+    )
+    with pytest.raises(notes.NoteRefused) as exc:
+        notes.cancel_note(conn, added.note_id, role="k", today=WED)
+    assert exc.value.code == "bought"
+
+
+def test_bought_ends_out_notes_ignoring_case(conn: sqlite3.Connection) -> None:
+    out = notes.add_note(
+        conn, notes.ParsedNote("item_out", item="Dragonfruit"), text="t", role="k", today=WED
+    )
+    added = notes.add_note(
+        conn,
+        notes.ParsedNote("item_bought", item="dragonfruit", qty=1, price=90),
+        text="t",
+        role="w",
+        today=WED,
+    )
+    assert added.cancelled == (out.note_id,)

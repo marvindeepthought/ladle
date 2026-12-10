@@ -61,6 +61,7 @@ REFUSALS: dict[str, str] = {
     ),
     "not_found": "I can't find that note.",
     "not_open": "That note is no longer open.",
+    "bought": "A bought note can't be cancelled; correct its bill line instead.",
 }
 
 
@@ -311,7 +312,13 @@ def add_note(
     if note.type == "item_bought":
         # Bought again: open item_out notes on this item end today (prd 5.2 rule 2).
         for other in _open(conn, day):
-            if other.type == "item_out" and other.payload.get("item") == note.item:
+            named = other.payload.get("item")
+            if (
+                other.type == "item_out"
+                and isinstance(named, str)
+                and note.item is not None
+                and named.casefold() == note.item.casefold()
+            ):
                 _set_cancelled(conn, other.id, other.payload, day)
                 _event(conn, "note_cancelled", other.id, other.type)
                 cancelled.append(other.id)
@@ -333,6 +340,9 @@ def cancel_note(
     note = _row_note(row)
     if not _rules_note(note).is_open(day):
         raise NoteRefused("not_open")
+    if note.type == "item_bought":
+        # Its purchase is in the ledger, spend and pantry; a wrong one is fixed as a bill line.
+        raise NoteRefused("bought")
     _set_cancelled(conn, note.id, note.payload, day)
     _event(conn, "note_cancelled", note.id, note.type)
 
@@ -468,9 +478,11 @@ def parse_note(
     note_type = str(out.get("type", "")).strip().lower()
     if note_type not in NOTE_TYPES:
         return ParsedNote("other", source="model")
-    item = _text(out.get("item"))
-    if item is not None:
-        item = _canonical(item, items)
+    # Only a catalog item is kept: the model's own words never reach a reply (16.5).
+    typed = _text(out.get("item"))
+    item = None if typed is None else _canonical(typed, items)
+    if item is not None and item not in items:
+        item = None
     dish_name = (_text(out.get("dish")) or "").casefold()
     dish_id = next((i for i, n in dishes.items() if n.strip().casefold() == dish_name), None)
     when = _iso(out.get("date"))
@@ -599,9 +611,12 @@ def keyword_parse(
     if item is None:
         return other
     if rule == "item_bought":
-        qty = re.search(r"(\d+(?:\.\d+)?)\s*(kg|g|l|ml|pcs?|dozen)?\b(?!\s*(?:rs|rupees))", words)
         price = re.search(r"(?:₹|rs\.?)\s*(\d+(?:\.\d+)?)|(\d+(?:\.\d+)?)\s*(?:rs|rupees)\b", words)
-        if qty is None or price is None:
+        if price is None:
+            return other
+        rest = words[: price.start()] + " " + words[price.end() :]
+        qty = re.search(r"(?<![\w.])(\d+(?:\.\d+)?)\s*(kg|g|l|ml|pcs?|dozen)?\b", rest)
+        if qty is None:
             return other
         return ParsedNote(
             "item_bought",
