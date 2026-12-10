@@ -2,7 +2,7 @@
 dish_id.
 
 The clip is made the way K4 makes clips: `scripts/make_clips.py` `make` with a mocked TTS
-passed as `main(argv, provider=...)` (tech-design 7.3), into the running app's database and
+passed as `main(argv, provider=...)` (tech-design 7.4), into the running app's database and
 media folder. Then a paired kitchen shows the dish with its play button, `GET
 /kitchen/audio/<dish_id>` serves the made bytes (8.3: the chosen clip, path relative to
 `<media>/audio`), and a tap on `button.play` stores one `audio_play` event with that
@@ -49,7 +49,7 @@ def _wav(frames: int) -> bytes:
 
 
 class FakeTTS:
-    """A mocked TTS provider (tech-design 7.3): records calls, never touches the network."""
+    """A mocked TTS provider (tech-design 7.4): records calls, never touches the network."""
 
     name = "acctest"
     extension = ".wav"
@@ -65,7 +65,7 @@ class FakeTTS:
 
 def _load_script() -> ModuleType:
     if not SCRIPT.is_file():
-        pytest.fail("K6: scripts/make_clips.py does not exist (K4, tech-design 7.3)")
+        pytest.fail("K6: scripts/make_clips.py does not exist (K4, tech-design 7.4)")
     spec = importlib.util.spec_from_file_location("k6_make_clips_under_test", SCRIPT)
     assert spec is not None and spec.loader is not None
     module = importlib.util.module_from_spec(spec)
@@ -74,7 +74,7 @@ def _load_script() -> ModuleType:
     except ImportError as exc:
         pytest.fail(f"K6: scripts/make_clips.py does not import: {exc!r}")
     if not callable(getattr(module, "main", None)):
-        pytest.fail("K6: scripts/make_clips.py has no main(argv, provider) (tech-design 7.3)")
+        pytest.fail("K6: scripts/make_clips.py has no main(argv, provider) (tech-design 7.4)")
     return module
 
 

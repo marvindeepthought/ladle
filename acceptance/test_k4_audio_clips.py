@@ -8,12 +8,13 @@ check written here:
 
 The criterion's own test is `test_K4_make_clips_three_fixture_dishes_three_rows_three_files`.
 The other tests check the rest of the same contract the criterion runs through (tech-design
-7.3), each named `test_K4_<part>`: cached forever (no second call), a missing file re-made on
-its row, the first voice is the default, bad usage refused before any call, failures and the
-`--max-new` cost guard counted, `dish_ids`, the offline `silent` provider, `list`, `record`
-and `choose`, and the default media folder.
+7.4), each named `test_K4_<part>`: cached forever (no second call), a missing file re-made on
+its row, the first voice is the default, a new clip is chosen when the dish's chosen clip file
+is missing, bad usage refused before any call, the reserved provider name `recording`,
+failures and the `--max-new` cost guard counted, `dish_ids`, the offline `silent` provider,
+`list`, `record` and `choose`, and the default media folder.
 
-Interface contract (tech-design 7.3, with 8.3 for the media folder and file rules):
+Interface contract (tech-design 7.4, with 8.3 for the media folder and file rules):
 
     app.tts.TTSProvider   protocol: name (stored as audio_clips.provider), extension (with the
                           dot), synthesize(text, voice) -> bytes; raises app.tts.TTSError.
@@ -25,8 +26,10 @@ Interface contract (tech-design 7.3, with 8.3 for the media folder and file rule
                           file resolves is kept with no call; else synthesize(name_ta, voice)
                           once, file `<media>/audio/<dish_id>/<provider>-<voice><ext>`, row
                           path relative to `<media>/audio`; a missing file's row is updated,
-                          not duplicated. New clip chosen only when the dish has none chosen.
-                          Voice must match [A-Za-z0-9_-]{1,40} (ValueError before any call).
+                          not duplicated. New clip chosen only when the dish has no chosen
+                          clip whose file resolves (a stale chosen flag is then cleared).
+                          Provider name `recording` is reserved (ValueError). Voice must match
+                          [A-Za-z0-9_-]{1,40} (ValueError before any call).
                           TTSError or an empty answer: failed, run goes on. After max_new
                           calls the rest are skipped.
     app.tts.record_clip(conn, media_dir, dish_id, source) -> clip id (provider `recording`,
@@ -85,7 +88,7 @@ def _wav(frames: int) -> bytes:
 
 @dataclass
 class FakeTTS:
-    """A mocked TTS provider (tech-design 7.3 TTSProvider): records calls, never networks."""
+    """A mocked TTS provider (tech-design 7.4 TTSProvider): records calls, never networks."""
 
     tts: ModuleType
     name: str = "acctest"
@@ -161,7 +164,7 @@ def _purge_app(monkeypatch: pytest.MonkeyPatch) -> None:
 
 def _load_script() -> ModuleType:
     if not SCRIPT.is_file():
-        pytest.fail("K4: scripts/make_clips.py does not exist (tech-design 7.3)")
+        pytest.fail("K4: scripts/make_clips.py does not exist (tech-design 7.4)")
     spec = importlib.util.spec_from_file_location("k4_make_clips_under_test", SCRIPT)
     assert spec is not None and spec.loader is not None
     module = importlib.util.module_from_spec(spec)
@@ -170,7 +173,7 @@ def _load_script() -> ModuleType:
     except ImportError as exc:
         pytest.fail(f"K4: scripts/make_clips.py does not import: {exc!r}")
     if not callable(getattr(module, "main", None)):
-        pytest.fail("K4: scripts/make_clips.py has no main(argv, provider) (tech-design 7.3)")
+        pytest.fail("K4: scripts/make_clips.py has no main(argv, provider) (tech-design 7.4)")
     return module
 
 
@@ -226,10 +229,10 @@ def env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Env]:
     try:
         tts = importlib.import_module("app.tts")
     except ImportError as exc:
-        pytest.fail(f"K4: app.tts does not exist (tech-design 7.3): {exc!r}")
+        pytest.fail(f"K4: app.tts does not exist (tech-design 7.4): {exc!r}")
     for name in ("TTSError", "PROVIDERS", "make_clips", "record_clip", "choose_clip"):
         if not hasattr(tts, name):
-            pytest.fail(f"K4: app.tts has no {name} (tech-design 7.3)")
+            pytest.fail(f"K4: app.tts has no {name} (tech-design 7.4)")
     yield Env(tts, _load_script(), db_path, media, dishes)
 
 
@@ -272,7 +275,7 @@ def test_K4_make_clips_three_fixture_dishes_three_rows_three_files(
         )
         assert path == f"{dish_id}/acctest-v1.wav", (
             f"K4: row path {path!r} must be `<dish_id>/<provider>-<voice><ext>` relative to "
-            "<media>/audio (tech-design 7.3, 8.3)"
+            "<media>/audio (tech-design 7.4, 8.3)"
         )
         assert chosen == 1, f"K4: dish {dish_id}'s first clip must be chosen"
         written = audio / path
@@ -321,6 +324,66 @@ def test_K4_missing_file_is_remade_on_its_own_row(
     assert len(after) == 3, "K4: re-making a missing file must update its row, not add one"
     assert after[1][0] == gone[0], "K4: the re-made clip must keep its row id"
     assert (env.media / "audio" / after[1][4]).is_file(), "K4: the re-made file is not there"
+
+
+def test_K4_new_clip_is_chosen_when_the_chosen_clip_file_is_missing(
+    env: Env, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert env.run(["make", "--voice", "v1"], capsys, provider=env.fake())[0] == 0
+    dish = env.active[0]
+    stale = next(r for r in env.clips() if r[1] == dish["id"])
+    assert stale[5] == 1
+    (env.media / "audio" / stale[4]).unlink()
+
+    code, out = env.run(["make", "--voice", "v2"], capsys, provider=env.fake())
+    assert code == 0
+    assert _summary(out)[:4] == (3, 0, 0, 0), "K4: a new voice makes 3 new clips"
+    rows = env.clips()
+    for d in env.active:
+        mine = [(r[3], r[0]) for r in rows if r[1] == d["id"] and r[5] == 1]
+        if d["id"] == dish["id"]:
+            assert [v for v, _ in mine] == ["v2"], (
+                "K4: when the dish's chosen clip file is missing, the new clip must be the "
+                "dish's only chosen one (the stale chosen flag cleared)"
+            )
+        else:
+            assert [v for v, _ in mine] == ["v1"], (
+                f"K4: dish {d['id']}'s chosen clip still resolves; the new voice must not "
+                "take its place"
+            )
+
+
+def test_K4_new_clip_is_chosen_when_a_chosen_recording_file_is_missing(
+    env: Env, capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    dish = env.active[0]
+    source = tmp_path / "take.wav"
+    source.write_bytes(_wav(800))
+    code, out = env.run(["record", "--dish", str(dish["id"]), "--file", str(source)], capsys)
+    assert code == 0, f"K4: record exited {code}"
+    rec_id = int(out.strip().splitlines()[-1])
+    rec = next(r for r in env.clips() if r[0] == rec_id)
+    (env.media / "audio" / rec[4]).unlink()
+
+    result = env.make_direct(env.fake(), ["v1"], dish_ids=[dish["id"]])
+    assert (result.made, result.failed) == (1, 0)
+    rows = [r for r in env.clips() if r[1] == dish["id"]]
+    chosen = [(r[2], r[3]) for r in rows if r[5] == 1]
+    assert chosen == [("acctest", "v1")], (
+        "K4: a chosen recording whose file is missing must give way to the new clip "
+        f"(chosen now {chosen})"
+    )
+
+
+def test_K4_provider_name_recording_is_reserved(env: Env) -> None:
+    fake = env.fake(name="recording")
+    with pytest.raises(ValueError):
+        env.make_direct(fake, ["v1"])
+    assert fake.calls == [], "K4: the reserved provider name must be refused before any call"
+    assert env.clips() == [], "K4: the reserved provider name must write no row"
+    audio = env.media / "audio"
+    written = [p for p in audio.rglob("*") if p.is_file()] if audio.is_dir() else []
+    assert written == [], "K4: the reserved provider name must write no file"
 
 
 def test_K4_second_voice_adds_clips_and_first_voice_stays_chosen(
