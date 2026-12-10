@@ -43,6 +43,15 @@ def test_every_route_declares_roles() -> None:
     assert public == {"/healthz"}, f"only /healthz may be public, found {sorted(public)}"
 
 
+def test_no_mounts() -> None:
+    """K1: app-wide dependencies (enforce_route_roles) don't run on mounted sub-apps, so a
+    mount would skip default deny. Whoever adds one (K2 static files) must cover it first."""
+    from starlette.routing import Mount
+
+    mounts = [str(getattr(r, "path", "")) for r in app.routes if isinstance(r, Mount)]
+    assert not mounts, f"mounts bypass the role check: {mounts}"
+
+
 def _dependency_calls(route: object) -> set[object]:
     dependant = getattr(route, "dependant", None)
     found: set[object] = set()
@@ -76,7 +85,7 @@ def test_access_log_redacts_pairing_secret() -> None:
 
     from app.main import RedactPairingPath
 
-    secret = "0123456789abcdef" * 4
+    secret = "ab" * 32
     record = logging.LogRecord(
         "uvicorn.access",
         logging.INFO,
