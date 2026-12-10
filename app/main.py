@@ -77,9 +77,11 @@ async def post_events(request: Request) -> dict[str, int]:
     declared = request.headers.get("content-length")
     if declared is not None and declared.isdigit() and int(declared) > MAX_EVENTS_BODY_BYTES:
         raise HTTPException(status_code=413, detail="batch too large")
-    body = await request.body()
-    if len(body) > MAX_EVENTS_BODY_BYTES:
-        raise HTTPException(status_code=413, detail="batch too large")
+    body = bytearray()
+    async for chunk in request.stream():  # a body without Content-Length is still capped
+        body += chunk
+        if len(body) > MAX_EVENTS_BODY_BYTES:
+            raise HTTPException(status_code=413, detail="batch too large")
     try:
         data: Any = json.loads(body)
     except ValueError:

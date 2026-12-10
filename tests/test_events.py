@@ -178,6 +178,10 @@ def test_unknown_payload_field_rejected(event_type: str) -> None:
         ("capture_run", "account_label", "Blinkit A"),  # labels only, never a login
         ("client_error", "message", "x" * 301),
         ("told_cook_answered", "via", "sms"),
+        ("bot_message", "cost_usd", float("inf")),
+        ("bot_message", "cost_usd", float("nan")),
+        ("capture_run", "cost_usd", float("inf")),
+        ("line_corrected", "new", float("nan")),
     ],
 )
 def test_bad_payload_value_rejected(event_type: str, field: str, value: Any) -> None:
@@ -313,3 +317,30 @@ def test_400_names_the_index_not_the_value(client: TestClient) -> None:
     detail = response.json()["detail"]
     assert detail.startswith("events[1]: ")
     assert "yyy" not in detail
+
+
+@pytest.mark.parametrize("score", [float("inf"), float("-inf"), float("nan")])
+def test_non_finite_score_rejected(score: float) -> None:
+    raw = _event("plan_generated")
+    raw["payload"]["slots"][0]["candidates"][0]["score"] = score
+    with pytest.raises(events.EventError, match="score"):
+        events.validate(raw)
+
+
+def test_meal_status_set_may_carry_actual_dish(conn: sqlite3.Connection) -> None:
+    raw = _event("meal_status_set")
+    raw["payload"]["actual_dish"] = 6
+    assert events.record(conn, raw) is True
+
+
+def test_chunked_body_over_cap_is_413(client: TestClient) -> None:
+    def chunks() -> Iterator[bytes]:
+        yield b'{"events": ['
+        for _ in range(600):
+            yield b'"' + b"x" * 1000 + b'",'
+        yield b'""]}'
+
+    response = client.post(
+        "/events", content=chunks(), headers={"content-type": "application/json"}
+    )
+    assert response.status_code == 413

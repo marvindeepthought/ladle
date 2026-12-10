@@ -66,7 +66,7 @@ def _check_ts(value: str) -> str:
     return value
 
 
-# A short machine code: lower case letters, digits, _ : - (no spaces, so no free text).
+# A short machine code: lower case letters, digits, _ : . - (no spaces, so no free text).
 Code = Annotated[
     StrictStr, StringConstraints(min_length=1, max_length=64, pattern=r"^[a-z0-9_:.\-]+$")
 ]
@@ -76,7 +76,8 @@ IsoDate = Annotated[
 IsoTimestamp = Annotated[StrictStr, StringConstraints(max_length=40), AfterValidator(_check_ts)]
 Count = Annotated[StrictInt, Field(ge=0)]
 Id = Annotated[StrictInt, Field(ge=0)]
-Usd = Annotated[StrictInt | StrictFloat, Field(ge=0)]
+Usd = Annotated[StrictInt | StrictFloat, Field(ge=0, allow_inf_nan=False)]
+Score = Annotated[StrictInt | StrictFloat, Field(allow_inf_nan=False)]
 Slot = Literal["lunch", "dinner"]
 UserRole = Literal["k", "w"]  # prd 8.6: events carry k or w, never a name or Telegram ID
 DeviceRole = Literal["kitchen", "household", "system"]
@@ -109,7 +110,7 @@ class MealShown(_Payload):
 
 class PlanCandidate(_Payload):
     dish_id: Id
-    score: StrictInt | StrictFloat
+    score: Score
 
 
 class PlanSlot(_Payload):
@@ -146,6 +147,8 @@ class MealStatusSet(_Payload):
     changed_by: UserRole
     previous_status: Code | None
     via: Code
+    # prd 4.2 and 8.5: what the household reports was cooked instead (status = changed).
+    actual_dish: Id | None = None
 
 
 class ToldCookAnswered(_Payload):
@@ -187,8 +190,18 @@ class LineCorrected(_Payload):
     purchase_id: Id
     line_id: Id
     field: Code
-    old: Annotated[StrictStr, StringConstraints(max_length=80)] | StrictInt | StrictFloat | None
-    new: Annotated[StrictStr, StringConstraints(max_length=80)] | StrictInt | StrictFloat | None
+    old: (
+        Annotated[StrictStr, StringConstraints(max_length=80)]
+        | StrictInt
+        | Annotated[StrictFloat, Field(allow_inf_nan=False)]
+        | None
+    )
+    new: (
+        Annotated[StrictStr, StringConstraints(max_length=80)]
+        | StrictInt
+        | Annotated[StrictFloat, Field(allow_inf_nan=False)]
+        | None
+    )
 
 
 class CaptureRun(_Payload):
