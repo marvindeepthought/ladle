@@ -2,7 +2,7 @@
 
 Reuses the acceptance harness helpers read-only (`acceptance/e2e/kitchen_e2e.py`, the
 synthetic week in `acceptance/fixtures/k2/world.py`); never edits them. Run with the kitchen
-E2E command: `pytest acceptance/e2e tests/e2e -q` (env `LADLE_E2E_BROWSER`).
+E2E command: `pytest acceptance/e2e -q && pytest tests/e2e -q` (env `LADLE_E2E_BROWSER`).
 """
 
 from __future__ import annotations

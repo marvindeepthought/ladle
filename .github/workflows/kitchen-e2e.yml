@@ -50,4 +50,7 @@ jobs:
           LADLE_E2E_BROWSER="$(command -v google-chrome)"
           test -n "$LADLE_E2E_BROWSER" || { echo "no google-chrome on the runner"; exit 1; }
           export LADLE_E2E_BROWSER
-          pytest acceptance/e2e tests/e2e -q
+          set -e
+          # Two runs: each test folder starts its own Playwright, and one process can't hold two.
+          pytest acceptance/e2e -q
+          pytest tests/e2e -q
