@@ -2,7 +2,7 @@ Public copy; the private original is in project files.
 
 # Ladle technical design (v1)
 
-Status: **Locked by Kirushanth, 7 Dec 2026** (tech-design part of Gate B), including section 16 (evals and guardrails). **Locked again 10 Dec 2026** after his review of the wave 2 changes (4, 6.1, 7.1, 16.7). Later changes get marked 🆕 until reviewed. Playbook stage 4. Builds `prd.md`.
+Status: **Locked by Kirushanth, 7 Dec 2026** (tech-design part of Gate B), including section 16 (evals and guardrails). **Locked again 10 Dec 2026**: he reviewed the whole document as on `main` after PRs 70 to 74 (new since his last look: 4, 6.1, 7.1, 16.7), so every earlier 🆕 mark is cleared. Later changes get marked 🆕 until reviewed. Playbook stage 4. Builds `prd.md`.
 
 ## 1. Architecture
 
