@@ -96,7 +96,7 @@ class Step:
     score_case: Callable[[Case, Any], Mapping[str, bool]]
 
 
-# --- week_plan (P2, tech-design 6.4 and 16.7) -----------------------------------------------
+# --- week_plan (P2, tech-design 6.5 and 16.7) -----------------------------------------------
 # A case is one replayed week. The step plans it through the CaseCall exactly as prod does
 # (planner.plan_slots), keeps each model answer to check the reasons it gave, and scores code
 # checks only: the blind pick against the code-only plan (16.2) is not in a report.
@@ -120,23 +120,25 @@ def _week_plan_case(call: CaseCall, case: Case) -> dict[str, Any]:
         ctx, app_rules.week_slots(monday), locked=locked, call=recording
     )
     picks = app_planner.parse_answer(answers[-1]) if answers else None
-    reasons_kept = True
+    reasons_true = True
     for slot in result.slots:
         if slot.filled_by_code or not slot.chosen:
             continue
         pick = (picks or {}).get((slot.date, slot.slot))
         raw = pick.reason if pick is not None else None
-        if app_planner.clean_reason(raw, ctx, slot.chosen, slot.date) is None:
-            reasons_kept = False
+        if not isinstance(raw, str) or app_planner.reason_is_false(
+            raw, ctx, slot.chosen, slot.date
+        ):
+            reasons_true = False
     return {
         "hard_rules": result.violations == [] and not result.unfilled,
         "model_kept": not any(s.filled_by_code for s in result.slots),
-        "reasons_kept": reasons_kept,
+        "reasons_true": reasons_true,
     }
 
 
 def _week_plan_score(case: Case, answer: Any) -> Mapping[str, bool]:
-    return {name: bool(answer[name]) for name in ("hard_rules", "model_kept", "reasons_kept")}
+    return {name: bool(answer[name]) for name in ("hard_rules", "model_kept", "reasons_true")}
 
 
 # Each eval issue (E1, E2, ...) registers its step here; E0 shipped it empty.
@@ -146,7 +148,7 @@ STEPS: Mapping[str, Step] = {
         purpose="week_plan",
         prompt="week_plan",
         set_file="week_plan/weeks.jsonl",
-        metrics=("hard_rules", "model_kept", "reasons_kept"),
+        metrics=("hard_rules", "model_kept", "reasons_true"),
         run_case=_week_plan_case,
         score_case=_week_plan_score,
     ),

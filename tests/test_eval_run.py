@@ -42,7 +42,7 @@ def test_real_bars_file_top_level_keys(run: ModuleType) -> None:
 
 
 def test_registry_holds_only_registered_steps(run: ModuleType) -> None:
-    # E0 shipped it empty; P2 added week_plan (tech-design 6.4, 16.7).
+    # E0 shipped it empty; P2 added week_plan (tech-design 6.5, 16.7).
     assert set(run.STEPS) == {"week_plan"}
     step = run.STEPS["week_plan"]
     assert (step.purpose, step.prompt, step.set_file) == (
@@ -238,7 +238,9 @@ class _WeekClient:
         self.messages = NS(count_tokens=lambda **r: NS(input_tokens=1000), create=create)
 
 
-@pytest.mark.parametrize(("reason", "kept"), [("Light today.", 1), ("See www.example.com", 0)])
+@pytest.mark.parametrize(
+    ("reason", "kept"), [("Light today.", 1), ("Better than Dish 7 today.", 0)]
+)
 def test_week_plan_step_scores_code_checks(
     run: ModuleType, tmp_path: Path, reason: str, kept: int
 ) -> None:
@@ -262,5 +264,5 @@ def test_week_plan_step_scores_code_checks(
     scores = report["scores"]
     assert scores["hard_rules"]["all"]["passed"] == 1
     assert scores["model_kept"]["all"]["passed"] == 1
-    assert scores["reasons_kept"]["all"]["passed"] == kept
-    assert "example.com" not in report_path.read_text(encoding="utf-8")
+    assert scores["reasons_true"]["all"]["passed"] == kept
+    assert "Dish 7" not in report_path.read_text(encoding="utf-8")

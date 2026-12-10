@@ -5,7 +5,7 @@ The block lists slots to plan (date, weekday, lunch or dinner). Each slot has ma
 For every slot, choose:
 - dish_id: one id from that slot's main_candidates;
 - side_ids: zero to two ids from that slot's side_candidates, no repeats;
-- reason: one short plain sentence (at most 150 characters) the household will read, saying why this dish fits today. Name only the chosen dishes and items in the pantry. No links, no formatting, no other dishes.
+- reason: one short plain sentence (at most 200 characters) the household will read, saying why this dish fits today. Name only the chosen dishes and items in the pantry. No links, no formatting, no other dishes.
 
 Across the plan:
 - do not put the same dish on two slots closer together than the rules allow (the candidates are checked one slot at a time, so you must spread repeats yourself);

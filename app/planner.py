@@ -1,5 +1,5 @@
 """The week planner. P1 ships the code-only plan (tech-design 6.3); P2 adds the model pick,
-retries, code fill, relaxations, reason checks and storing (prd 5.3, tech-design 6.4).
+retries, code fill, relaxations, reason checks and storing (prd 5.3, tech-design 6.5).
 
 Every rule check is `rules.check`, every candidate list `rules.candidates` and every score
 `rules.score`: nothing here copies a rule. Relaxations work by handing `rules.candidates` a
@@ -56,7 +56,7 @@ def code_plan(ctx: Context, monday: date, locked: Sequence[Meal] = ()) -> CodePl
     return CodePlan(meals=meals, unfilled=unfilled)
 
 
-# --- P2: model pick, retries, code fill, relaxations (prd 5.3, tech-design 6.4) -------------
+# --- P2: model pick, retries, code fill, relaxations (prd 5.3, tech-design 6.5) -------------
 
 MAX_RETRIES = 2  # prd 5.3 step 3 [choice]
 MAX_SIDES = 2  # prd 3: a main plus up to 2 sides
@@ -68,6 +68,16 @@ WEEK_PLAN_PROMPT = "week_plan"
 SWAP_WEEKS = 4  # prd 5.3 step 2: the last 4 weeks of swaps
 
 _SLOT_ORDER = {s: i for i, s in enumerate(rules.SLOTS)}
+
+
+def _date(raw: object) -> date | None:
+    """An ISO date (or the date part of a timestamp), else None."""
+    if not isinstance(raw, str):
+        return None
+    try:
+        return date.fromisoformat(raw[:10])
+    except ValueError:
+        return None
 
 
 @dataclass(frozen=True)
@@ -187,7 +197,7 @@ def parse_answer(message: Any) -> dict[SlotKey, _Pick] | None:
     for entry in data["slots"]:
         if not isinstance(entry, dict):
             continue
-        day = rules._parse_date(entry.get("date")) if isinstance(entry.get("date"), str) else None
+        day = _date(entry.get("date")) if isinstance(entry.get("date"), str) else None
         slot = entry.get("slot")
         main = entry.get("dish_id")
         sides = entry.get("side_ids")
@@ -227,7 +237,7 @@ def _failing(
     mains: dict[SlotKey, list[int]],
     sides: dict[SlotKey, list[int]],
 ) -> dict[SlotKey, list[str]]:
-    """Codes per failing slot for one answer (tech-design 6.4, "Check and retries")."""
+    """Codes per failing slot for one answer (tech-design 6.5, "Check and retries")."""
     if picks is None:
         return {k: ["bad_output"] for k in keys}
     out: dict[SlotKey, list[str]] = {}
@@ -429,7 +439,11 @@ def _code_fill(
             for item, expiry in owed.items()
             if day <= expiry
             and not _used_by(ctx, item, first, expiry, others)
-            and max(k for k in remaining if k[0] <= expiry) == (day, slot)
+            and max(
+                (k for k in remaining if k[0] <= expiry),
+                key=lambda k: (k[0], _SLOT_ORDER.get(k[1], 9)),
+            )
+            == (day, slot)
         }
         plain = rules.candidates(ctx, day, slot, others)
         relaxed: list[str] = []
@@ -540,18 +554,26 @@ def clean_reason(
         return None
     if _URL.search(cleaned) or any(ch in _MARKUP for ch in cleaned):
         return None
-    folded = cleaned.casefold()
+    if reason_is_false(cleaned, ctx, slot_plan_dishes, day):
+        return None
+    return cleaned
+
+
+def reason_is_false(text: str, ctx: Context, slot_plan_dishes: Sequence[int], day: date) -> bool:
+    """True when the reason names a dish other than the slot's, or an item that is neither in
+    stock on `day` nor in the slot's dishes (the week-plan eval's "false reasons", 16.2)."""
+    folded = text.casefold()
     chosen = set(slot_plan_dishes)
     for dish in ctx.dishes.values():
         if dish.id not in chosen and (_names(folded, dish.name_en) or _names(folded, dish.name_ta)):
-            return None
+            return True
     chosen_items = {i for d in chosen if (found := ctx.dishes.get(d)) for i in found.main_items}
     for item in ctx.items:
         if item in chosen_items or not _names(folded, item):
             continue
         if not rules.in_stock(ctx, item, day):
-            return None
-    return cleaned
+            return True
+    return False
 
 
 def code_reason(ctx: Context, slot_plan: SlotPlan) -> str:
@@ -701,6 +723,8 @@ def plan_week(
     swaps: Sequence[Swap] = (),
 ) -> PlanResult:
     """`plan_slots` over Monday to Saturday, the model reached through `llm.call`."""
+    if llm is not None and run_id is None:
+        raise ValueError("plan_week needs run_id with llm (start_run('week_plan'))")
     call: ModelCall | None = None
     if llm is not None and run_id is not None:
         client, run = llm, run_id
@@ -822,7 +846,7 @@ def store_plan(
 
 
 def _case_date(raw: object, field: str) -> date:
-    parsed = rules._parse_date(raw) if isinstance(raw, str) else None
+    parsed = _date(raw) if isinstance(raw, str) else None
     if parsed is None:
         raise ValueError(f"case field {field} must be an ISO date")
     return parsed
@@ -878,8 +902,8 @@ def context_from_case(data: Mapping[str, Any]) -> tuple[Context, date, tuple[Mea
         rules.PantryItem(
             item=str(p["item"]),
             status=str(p.get("status", rules.IN_STOCK)),
-            bought_on=rules._parse_date(p.get("bought_on")),
-            expires_on=rules._parse_date(p.get("expires_on")),
+            bought_on=_date(p.get("bought_on")),
+            expires_on=_date(p.get("expires_on")),
         )
         for p in data.get("pantry", [])
         if isinstance(p, dict) and "item" in p
@@ -889,8 +913,8 @@ def context_from_case(data: Mapping[str, Any]) -> tuple[Context, date, tuple[Mea
             id=int(n.get("id", 0)),
             type=str(n.get("type", "")),
             payload=p if isinstance(p := n.get("payload"), dict) else {},
-            effective_from=rules._parse_date(n.get("effective_from")),
-            expires_on=rules._parse_date(n.get("expires_on")),
+            effective_from=_date(n.get("effective_from")),
+            expires_on=_date(n.get("expires_on")),
         )
         for n in data.get("notes", [])
         if isinstance(n, dict)

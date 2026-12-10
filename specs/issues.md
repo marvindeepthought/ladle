@@ -68,7 +68,7 @@ Every criterion in the issue is a test in `acceptance/`, written by the test aut
 
 | ID | Title | Acceptance | Depends | Eval |
 | --- | --- | --- | --- | --- |
-| P2 | Planner pick, retries, code fill, relaxations | W2, W8, G9 | P1, F3 | code + week-plan set |
+| P2 | Planner pick, retries, code fill, relaxations | W2, W8, G9, 🆕 W17 (meal composition, prd 5.2 rule 8) | P1, F3 | code + week-plan set |
 | B2 | Intent: choose_action | B5, B10, G6; G7 (one model call for the cut message) | B1, F3 | code only (set in E1) |
 | B3 | Proposal framework and Confirm | B2 for skip_day and set_meal_status (each later action issue extends B2 to itself), B4, B7, B11, B12 | B2, F4 | code only |
 | K2 | Kitchen page | K1, K3, K4, K8 | K1, F4 | code only |

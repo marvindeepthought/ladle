@@ -1,4 +1,4 @@
-"""Builder unit tests for the P2 planner (tech-design 6.4), beyond acceptance/."""
+"""Builder unit tests for the P2 planner (tech-design 6.5), beyond acceptance/."""
 
 from __future__ import annotations
 
@@ -280,3 +280,20 @@ def test_plan_week_goes_through_llm_call(tmp_path: Path) -> None:
     finally:
         c.close()
     assert row == ("week_plan", "week_plan", 1)
+
+
+def test_lunch_before_dinner_when_only_dinner_uses_the_due_item() -> None:
+    # Review round 1: slot names compared as text put lunch after dinner.
+    dinner_only = _dish(7, items=("gourd",), slots=("dinner",))
+    ctx = _ctx([*DISHES, dinner_only], pantry=[PantryItem("gourd", "in_stock", MON, MON)])
+    result = planner.plan_slots(ctx, TWO)
+    assert all(p.relaxations == () for p in result.slots), [p.relaxations for p in result.slots]
+    assert result.slots[1].chosen == (7,) and result.fallback == ("filled_by_code",)
+
+
+def test_plan_week_needs_a_run_id_with_llm(tmp_path: Path) -> None:
+    path = tmp_path / "ladle.db"
+    db.migrate(path)
+    client = llm.LLM(path, SimpleNamespace(messages=_Messages("{}")), now=lambda: NOW)
+    with pytest.raises(ValueError, match="run_id"):
+        planner.plan_week(_ctx(DISHES), MON, llm=client)
