@@ -11,7 +11,8 @@ Criteria (prd 12, Intake), with prd 4.3 (the rule) and 5.4 steps 2 and 4:
 
 Each test name carries its criterion (i1, i2, i6).
 
-Interface contract (tech-design 6.2, added in commit aa19278), as the tests use it:
+Interface contract (tech-design 6.2, added in commit aa19278, changed in 5a528e6), as the
+tests use it:
 
     app/intake.py  Extraction(store, purchased_on 'YYYY-MM-DD', order_ref, total, lines) and
                    Line(raw_name, qty=None, unit=None, price=None, item=None, category=None),
@@ -20,12 +21,15 @@ Interface contract (tech-design 6.2, added in commit aa19278), as the tests use 
                    state `stored`, no event.
                    save_extraction(conn, purchase_id, extraction): needs `stored` (else
                    IntakeError); writes the row's store/purchased_on/order_ref/total, one
-                   purchase_lines row per line in order, state `extracted`.
+                   purchase_lines row per line in order, state `extracted`. A purchased_on
+                   that is not a valid YYYY-MM-DD date is stored as NULL (the bill then
+                   counts as bought today in IST).
                    validate(extraction) -> Check(line_sum, total_ok, flagged, ok), pure.
                    total_ok when total present and |line_sum - total| <= max(2.0, 0.01 *
                    total) (TOLERANCE_RUPEES = 2.0, TOLERANCE_SHARE = 0.01). Line flags,
                    0-based index and code: no_price, bad_price (<= 0 or above the bill
-                   total), bad_qty (qty given and <= 0). ok = total_ok and not flagged.
+                   total), bad_qty (qty given and <= 0); a price or qty that is NaN or
+                   infinite counts as bad. ok = total_ok and not flagged.
                    find_duplicate(conn, purchase_id) -> earlier id or None: a lower id,
                    deleted = 0, state not `stored`, with the same non-empty order_ref, or the
                    same store (trimmed, case-folded), purchased_on and total (to the paisa).
@@ -45,7 +49,10 @@ Interface contract (tech-design 6.2, added in commit aa19278), as the tests use 
                    confirmed_at stays NULL. When it applies at least one: one `runs` row
                    (kind bill_auto_apply, cap_usd 0, outcome 'fallback:invalid_bill'); no
                    fallback_notices row (P5 writes it when it sends). Nothing to apply: no rows.
-                   Twice: each bill applied once.
+                   Twice: each bill applied once. Each due bill is applied under its own
+                   savepoint: one that fails is rolled back alone, the others are applied and
+                   committed, and the job then raises. runs.outcome is `fallback:` plus
+                   comma-separated codes; for this job exactly `fallback:invalid_bill`.
                    None of these functions commits; the caller owns the transaction.
 
 Readings the contract leaves open, chosen here and named in the PR:
@@ -54,6 +61,10 @@ Readings the contract leaves open, chosen here and named in the PR:
       `photo` (a bill photo, prd 4.3).
     - Outcome.state is the row's state after the call (`applied`, `invalid`); for a
       duplicate only `duplicate_of` and the row are checked.
+    - To make one bill fail inside the 24 h apply without touching app code, the test adds
+      a SQLite trigger to its temp DB that aborts the pantry_items insert for one synthetic
+      item (`faultroot`). That fails the bill at the database whatever the code does with
+      its data; the trigger is then dropped to show the bill was left due.
 
 The database is a temp file migrated by booting F1's app (as F4 and F5's tests do). The
 fixture in acceptance/fixtures/i1/bills.json is synthetic: invented stores and items,
@@ -440,6 +451,61 @@ def test_i1_bought_on_defaults_to_today_in_ist(env: Env) -> None:
     assert by_item["duskpea"]["expires_on"] == "2026-12-17"
 
 
+@pytest.mark.parametrize("misread", ["not-a-date", "2026-13-40", "2026-02-30", "12/12/2026"])
+def test_i1_misread_date_is_stored_null_and_bill_counts_as_bought_today(
+    env: Env, misread: str
+) -> None:
+    """tech-design 6.2: a purchased_on that is not a valid YYYY-MM-DD is stored as NULL."""
+    # 01:00 IST on 13 Dec is still 12 Dec in UTC; "today" is the IST date.
+    at = datetime(2026, 12, 13, 1, 0, tzinfo=IST)
+    with env.clock.frozen(at):
+        pid, outcome = _ingest(env, _bill("within_rupees"), purchased_on=misread)
+    row = _purchase(env.conn, pid)
+    assert row["purchased_on"] is None, (
+        f"I1: a misread date {misread!r} must be stored as NULL, got {row['purchased_on']!r}"
+    )
+    assert outcome.state == "applied", f"I1: a valid bill with a misread date must apply: {row}"
+    assert row["state"] == "applied"
+    by_item = {p["item"]: p for p in _pantry_for(env.conn, pid)}
+    assert set(by_item) == {"duskpea", "emberleaf"}, f"I1: pantry {by_item}"
+    assert by_item["duskpea"]["bought_on"] == "2026-12-13", "I1: bought today in IST"
+    assert by_item["duskpea"]["expires_on"] == "2026-12-17", "I1: today + shelf_days (4)"
+    assert by_item["emberleaf"]["bought_on"] == "2026-12-13"
+
+
+def test_i1_non_finite_price_or_qty_is_flagged(intake_mod: ModuleType) -> None:
+    """tech-design 6.2: a price or qty that is NaN or infinite counts as bad."""
+    nan, inf = float("nan"), float("inf")
+    lines = [
+        {"raw_name": "DUSKPEA", "qty": 1, "unit": "kg", "price": nan},  # 0 bad_price
+        {"raw_name": "EMBERLEAF", "qty": 1, "unit": "bunch", "price": inf},  # 1 bad_price
+        {"raw_name": "QUILLGRAIN", "qty": 1, "unit": "kg", "price": -inf},  # 2 bad_price
+        {"raw_name": "DUSKPEA", "qty": nan, "unit": "kg", "price": 10.0},  # 3 bad_qty
+        {"raw_name": "EMBERLEAF", "qty": inf, "unit": "bunch", "price": 10.0},  # 4 bad_qty
+        {"raw_name": "QUILLGRAIN", "qty": -inf, "unit": "kg", "price": 10.0},  # 5 bad_qty
+        {"raw_name": "DUSKPEA", "qty": 1, "unit": "kg", "price": 20.0},  # 6 fine
+    ]
+    bill = {**_bill("within_rupees"), "total": 100.0, "lines": lines}
+    check = intake_mod.validate(_extraction(intake_mod, bill))
+    assert _flag_set(check) == {
+        (0, "bad_price"),
+        (1, "bad_price"),
+        (2, "bad_price"),
+        (3, "bad_qty"),
+        (4, "bad_qty"),
+        (5, "bad_qty"),
+    }, f"I1: NaN or infinite price/qty must be flagged; flagged {sorted(_flag_set(check))}"
+    assert check.ok is False
+
+    # One NaN qty on an otherwise clean bill whose sum matches: still not ok.
+    clean = _bill("within_rupees")
+    one_nan = [dict(x) for x in clean["lines"]]
+    one_nan[1]["qty"] = nan
+    check2 = intake_mod.validate(_extraction(intake_mod, {**clean, "lines": one_nan}))
+    assert _flag_set(check2) == {(1, "bad_qty")}, f"I1: flagged {sorted(_flag_set(check2))}"
+    assert check2.ok is False, "I1: a NaN qty must make the bill not ok"
+
+
 # --- I2: duplicates --------------------------------------------------------------------
 
 
@@ -653,3 +719,107 @@ def test_i6_job_is_registered_and_calls_apply_unconfirmed(env: Env) -> None:
         env.intake.apply_unconfirmed(env.db_path)
     with contextlib.closing(sqlite3.connect(env.db_path)) as conn:
         assert _purchase(conn, pid)["state"] == "applied"
+
+
+def test_i6_misread_date_does_not_stall_the_24h_apply(env: Env) -> None:
+    """A held bill with a misread date is applied at 24 h, as bought on the apply day (IST)."""
+    with env.clock.frozen(UPLOADED_AT):
+        misread, out1 = _ingest(env, _bill("off_by_50"), purchased_on="2026-13-40")
+        dated, out2 = _ingest(
+            env, _bill("off_by_50"), store="Brindle Corner Stores", purchased_on="2026-12-11"
+        )
+    assert out1.state == "invalid" and out2.state == "invalid"
+    assert _purchase(env.conn, misread)["purchased_on"] is None, "I1: misread date not NULL"
+    env.conn.close()
+
+    # 24 h 15 min after an 18:00 IST upload: 13 Dec, 18:15 IST.
+    _run_auto_apply(env, UPLOADED_AT + timedelta(hours=24, minutes=15))
+    with contextlib.closing(sqlite3.connect(env.db_path)) as conn:
+        for pid in (misread, dated):
+            assert _purchase(conn, pid)["state"] == "applied", f"I6: bill {pid} not applied"
+            assert len(_events_for(conn, "intake_confirmed", pid)) == 1
+        by_item = {p["item"]: p for p in _pantry_for(conn, misread)}
+        assert by_item["duskpea"]["bought_on"] == "2026-12-13", "I6: bought on the apply day"
+        assert by_item["duskpea"]["expires_on"] == "2026-12-17"
+        assert all(p["bought_on"] == "2026-12-11" for p in _pantry_for(conn, dated))
+        runs = _auto_runs(conn)
+        assert [r["outcome"] for r in runs] == ["fallback:invalid_bill"], f"I6: runs {runs}"
+
+
+FAULT_ITEM = "faultroot"
+FAULT_TRIGGER = "acceptance_i6_fault"
+
+
+def test_i6_one_failing_bill_does_not_block_the_others(env: Env) -> None:
+    """Each due bill under its own savepoint: the others commit, the job raises."""
+    env.conn.execute(
+        "INSERT INTO items (item, category, shelf_days, perishable, always_stocked)"
+        " VALUES (?, 'veg', 3, 1, 0)",
+        (FAULT_ITEM,),
+    )
+    env.conn.commit()
+    faulty_bill = {
+        "store": "Hollyfern Market",
+        "purchased_on": "2026-12-11",
+        "order_ref": None,
+        "total": 170.0,  # lines sum to 70: ₹100 off, held invalid
+        "lines": [
+            {"raw_name": "DUSKPEA LOOSE", "qty": 1, "unit": "kg", "price": 40.0,
+             "item": "duskpea", "category": "veg"},
+            {"raw_name": "FAULTROOT 250G", "qty": 0.25, "unit": "kg", "price": 30.0,
+             "item": FAULT_ITEM, "category": "veg"},
+        ],
+    }  # fmt: skip
+    with env.clock.frozen(UPLOADED_AT):
+        first, o1 = _ingest(env, _bill("off_by_50"))
+        faulty, o2 = _ingest(env, faulty_bill)
+        last, o3 = _ingest(
+            env, _bill("off_by_50"), store="Brindle Corner Stores", purchased_on="2026-12-10"
+        )
+    assert (o1.state, o2.state, o3.state) == ("invalid", "invalid", "invalid")
+    # Fault injection at the database: any pantry row for the fault item is refused.
+    env.conn.execute(
+        f"CREATE TRIGGER {FAULT_TRIGGER} BEFORE INSERT ON pantry_items"
+        f" WHEN NEW.item = '{FAULT_ITEM}'"
+        " BEGIN SELECT RAISE(ABORT, 'acceptance test: injected fault'); END"
+    )
+    env.conn.commit()
+    env.conn.close()
+
+    with env.clock.frozen(UPLOADED_AT + timedelta(hours=24, minutes=15)):
+        with pytest.raises(Exception):  # noqa: B017 - the contract names no exception type
+            env.intake.apply_unconfirmed(env.db_path)
+
+    with contextlib.closing(sqlite3.connect(env.db_path)) as conn:
+        for pid, name in ((first, "the bill before"), (last, "the bill after")):
+            row = _purchase(conn, pid)
+            assert row["state"] == "applied", (
+                f"I6: {name} the failing one must still be applied and committed: {row}"
+            )
+            assert [p["item"] for p in _pantry_for(conn, pid)] == ["duskpea", "emberleaf"]
+            assert len(_events_for(conn, "intake_confirmed", pid)) == 1
+        row = _purchase(conn, faulty)
+        assert row["state"] == "invalid", f"I6: the failing bill must roll back alone: {row}"
+        assert _pantry_for(conn, faulty) == [], (
+            "I6: the failing bill's other lines must be rolled back with it (its savepoint)"
+        )
+        assert _events_for(conn, "intake_confirmed", faulty) == []
+        runs = _auto_runs(conn)
+        assert [r["outcome"] for r in runs] == ["fallback:invalid_bill"], (
+            f"I6: the run applied bills, so one runs row is committed: {runs}"
+        )
+        assert runs[0]["cap_usd"] == 0
+        conn.execute(f"DROP TRIGGER {FAULT_TRIGGER}")
+        conn.commit()
+
+    # The failing bill was left due: the next run applies it, and only it.
+    with env.clock.frozen(UPLOADED_AT + timedelta(hours=24, minutes=30)):
+        env.intake.apply_unconfirmed(env.db_path)
+    with contextlib.closing(sqlite3.connect(env.db_path)) as conn:
+        assert _purchase(conn, faulty)["state"] == "applied"
+        assert [p["item"] for p in _pantry_for(conn, faulty)] == ["duskpea", FAULT_ITEM]
+        assert len(_events_for(conn, "intake_confirmed", faulty)) == 1
+        for pid in (first, last):
+            assert len(_pantry_for(conn, pid)) == 2, "I6: a bill was applied twice"
+            assert len(_events_for(conn, "intake_confirmed", pid)) == 1
+        assert [r["outcome"] for r in _auto_runs(conn)] == ["fallback:invalid_bill"] * 2
