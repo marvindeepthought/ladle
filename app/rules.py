@@ -282,15 +282,20 @@ def is_tracked_perishable(ctx: Context, item: str) -> bool:
     return found is not None and found.perishable and not found.always_stocked
 
 
-def effective_expiry(ctx: Context, row: PantryItem) -> date | None:
-    """Rule 7: a use_soon note on a tracked item pulls its expiry to 2 cook days out."""
+def effective_expiry(ctx: Context, row: PantryItem, on: date) -> date | None:
+    """Rule 7: a use_soon note on a tracked item pulls its expiry to 2 cook days out.
+
+    The note counts on day `on` only while it is in effect: it has an `effective_from`, it is
+    not cancelled on or before `on`, and its `expires_on` is NULL or on or after `on` (prd 5.2
+    rule 7: it ends when the note expires). Only rows bought on or before the note's day move.
+    """
     expiry = row.expires_on
     if is_staple(ctx, row.item):
         return expiry
     for note in ctx.notes:
         if note.type != "use_soon" or note.item() != row.item or note.effective_from is None:
             continue
-        if note.cancelled_on() is not None:
+        if note.effective_from > on or not note.is_open(on):
             continue
         if row.bought_on is not None and row.bought_on > note.effective_from:
             continue
@@ -299,11 +304,11 @@ def effective_expiry(ctx: Context, row: PantryItem) -> date | None:
     return expiry
 
 
-def _bought_since(ctx: Context, item: str, since: date | None) -> bool:
+def _bought_since(ctx: Context, item: str, since: date) -> bool:
     for row in ctx.pantry:
         if row.item != item or row.status != IN_STOCK:
             continue
-        if since is None or (row.bought_on is not None and row.bought_on >= since):
+        if row.bought_on is not None and row.bought_on >= since:
             return True
     return False
 
@@ -311,7 +316,8 @@ def _bought_since(ctx: Context, item: str, since: date | None) -> bool:
 def is_marked_out(ctx: Context, item: str, d: date) -> bool:
     for note in ctx.notes:
         if note.type == "item_out" and note.item() == item and note.is_open(d):
-            if not _bought_since(ctx, item, note.effective_from):
+            # With no effective_from, no row can be shown to be bought after it: still out.
+            if note.effective_from is None or not _bought_since(ctx, item, note.effective_from):
                 return True
     return False
 
@@ -323,7 +329,7 @@ def stock_expiry(ctx: Context, item: str, d: date) -> date | None:
     for row in ctx.pantry:
         if row.item != item or row.status != IN_STOCK:
             continue
-        exp = effective_expiry(ctx, row)
+        exp = effective_expiry(ctx, row, d)
         if exp is None:
             return None
         if exp >= d:
@@ -341,7 +347,7 @@ def in_stock(ctx: Context, item: str, d: date) -> bool:
         return True
     for row in ctx.pantry:
         if row.item == item and row.status == IN_STOCK:
-            exp = effective_expiry(ctx, row)
+            exp = effective_expiry(ctx, row, d)
             if exp is None or exp >= d:
                 return True
     return False

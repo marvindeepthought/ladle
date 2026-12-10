@@ -40,6 +40,6 @@ def code_plan(ctx: Context, monday: date, locked: Sequence[Meal] = ()) -> CodePl
         if not options:
             unfilled.append((day, slot))
             continue
-        best = max(options, key=lambda d: (rules.score(ctx, d, day, meals), -d))
+        best = max(options, key=lambda d: (rules.score(ctx, d, day, context_meals), -d))
         meals.append(Meal(date=day, slot=slot, position=0, dish_id=best))
     return CodePlan(meals=meals, unfilled=unfilled)

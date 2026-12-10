@@ -100,11 +100,11 @@ def test_use_soon_ignores_rows_bought_after_note_and_staples() -> None:
     old = PantryItem("gourd", "in_stock", SUN, MON + timedelta(days=5))
     new = PantryItem("gourd", "in_stock", MON + timedelta(days=1), MON + timedelta(days=5))
     ctx = _ctx([], [VEG, RICE], pantry=[old, new], notes=[note])
-    assert rules.effective_expiry(ctx, old) == MON + timedelta(days=2)
-    assert rules.effective_expiry(ctx, new) == MON + timedelta(days=5)
+    assert rules.effective_expiry(ctx, old, MON) == MON + timedelta(days=2)
+    assert rules.effective_expiry(ctx, new, MON) == MON + timedelta(days=5)
     staple_note = Note(2, "use_soon", {"item": "rice"}, MON, None)
     rice = PantryItem("rice", "in_stock", SUN, None)
-    assert rules.effective_expiry(_ctx([], [RICE], [rice], [staple_note]), rice) is None
+    assert rules.effective_expiry(_ctx([], [RICE], [rice], [staple_note]), rice, MON) is None
 
 
 def test_score_prefers_never_cooked_then_lower_id_in_code_plan() -> None:
@@ -128,3 +128,26 @@ def test_code_plan_respects_gap_to_later_locked_meal() -> None:
     plan = planner.code_plan(ctx, MON, locked)
     assert locked[0] in plan.meals
     assert rules.check(plan.meals, ctx) == []
+
+
+def test_use_soon_ends_when_note_expires_or_is_cancelled_and_needs_a_date() -> None:
+    old = PantryItem("gourd", "in_stock", SUN, MON + timedelta(days=5))
+    wed = MON + timedelta(days=2)
+
+    def exp(note: Note, on: date) -> date | None:
+        return rules.effective_expiry(_ctx([], [VEG], [old], [note]), old, on)
+
+    expiring = Note(1, "use_soon", {"item": "gourd"}, MON, MON + timedelta(days=1))
+    assert exp(expiring, MON) == wed
+    assert exp(expiring, wed) == old.expires_on
+    cancelled = Note(2, "use_soon", {"item": "gourd", "cancelled_on": "2026-12-15"}, MON, None)
+    assert exp(cancelled, MON) == wed
+    assert exp(cancelled, MON + timedelta(days=1)) == old.expires_on
+    undated = Note(3, "use_soon", {"item": "gourd"}, None, None)
+    assert exp(undated, MON) == old.expires_on
+
+
+def test_item_out_without_effective_from_stays_out_despite_rows() -> None:
+    out = Note(1, "item_out", {"item": "rice"}, None, None)
+    rice = PantryItem("rice", "in_stock", MON, None)
+    assert not rules.in_stock(_ctx([_dish(1)], [RICE], [rice], [out]), "rice", MON)
