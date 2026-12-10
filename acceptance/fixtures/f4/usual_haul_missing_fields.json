@@ -1,0 +1,13 @@
+{
+  "usual_haul": [
+    {"item": "moonbean", "qty": 1, "unit": "kg"},
+    {"qty": 1, "unit": "kg"},
+    {"item": "", "qty": 1, "unit": "kg"},
+    {"item": "starfruit", "qty": 0, "unit": "pcs"},
+    {"item": "cloudleaf", "qty": -2, "unit": "bunch"},
+    {"item": "emberroot", "qty": "2", "unit": "kg"},
+    {"item": "frostmelon", "unit": "pcs"},
+    {"item": "sunpepper", "qty": 0.25, "unit": ""},
+    {"item": "glimmer onion", "qty": 2}
+  ]
+}
