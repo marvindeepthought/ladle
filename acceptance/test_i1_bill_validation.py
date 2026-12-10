@@ -25,8 +25,10 @@ tests use it:
                    purchase_lines row per line in order, state `extracted`. A purchased_on
                    that is not a valid YYYY-MM-DD date is stored as NULL (the bill then
                    counts as bought today in IST). A total that is not a finite number
-                   (+inf, -inf, NaN, e.g. a misread 1e400) is stored as NULL (the bill then
-                   fails the check).
+                   (+inf, -inf, NaN, e.g. a misread 1e400), or one so large that the total
+                   in paise overflows (above about 1.8e306, e.g. 2e306, 1e307, 1.7e308), is
+                   stored as NULL (the bill then fails the check; check_and_apply does not
+                   raise). A total of 1e306 is stored as given.
                    validate(extraction) -> Check(line_sum, total_ok, flagged, ok), pure.
                    total_ok when the total is a finite number above 0 and |line_sum -
                    total| <= max(2.0, 0.01 * total) (TOLERANCE_RUPEES = 2.0,
@@ -37,8 +39,9 @@ tests use it:
                    find_duplicate(conn, purchase_id) -> earlier id or None: a lower id,
                    deleted = 0, state not `stored`, with the same non-empty order_ref, or the
                    same store (trimmed, case-folded), purchased_on and total (to the paisa).
-                   A missing or non-finite total never matches on store, date and total (the
-                   order_ref match still applies).
+                   A missing or non-finite total, or one whose paise overflow (also when an
+                   earlier row already holds one), never matches on store, date and total
+                   and never raises (the order_ref match still applies).
                    check_and_apply(conn, purchase_id) -> Outcome(state, check, duplicate_of):
                    needs `extracted` (else IntakeError); one `intake_extracted` event
                    (purchase_id, source, lines, total_ok, dupe; device_role system);
@@ -513,6 +516,9 @@ def test_i1_non_finite_price_or_qty_is_flagged(intake_mod: ModuleType) -> None:
 
 
 NON_FINITE = {"inf": float("inf"), "-inf": float("-inf"), "nan": float("nan")}
+# tech-design 6.2 (4e299a7): finite, but the total in paise overflows (above about 1.8e306).
+PAISE_OVERFLOW = {"2e306": 2e306, "1e307": 1e307, "1.7e308": 1.7e308}
+UNSTORABLE = {**NON_FINITE, **PAISE_OVERFLOW}
 
 
 @pytest.mark.parametrize(
@@ -542,12 +548,13 @@ def test_i1_total_must_be_finite_and_above_zero(
     assert check.ok is False, f"I1: total {label}: the bill must not be ok"
 
 
-@pytest.mark.parametrize("label", sorted(NON_FINITE))
+@pytest.mark.parametrize("label", sorted(UNSTORABLE))
 def test_i1_non_finite_total_is_stored_null_and_bill_held_invalid(env: Env, label: str) -> None:
-    """tech-design 6.2 (a883b0f): a non-finite total is stored as NULL; the check completes."""
+    """tech-design 6.2 (a883b0f, 4e299a7): a non-finite total, or one whose paise overflow,
+    is stored as NULL; the check completes."""
     pid = env.intake.new_purchase(env.conn, source=SOURCE)
     env.intake.save_extraction(
-        env.conn, pid, _extraction(env.intake, _bill("within_rupees"), total=NON_FINITE[label])
+        env.conn, pid, _extraction(env.intake, _bill("within_rupees"), total=UNSTORABLE[label])
     )
     env.conn.commit()
     row = _purchase(env.conn, pid)
@@ -569,6 +576,13 @@ def test_i1_non_finite_total_is_stored_null_and_bill_held_invalid(env: Env, labe
     assert events[0]["payload"]["total_ok"] is False
     assert events[0]["payload"]["dupe"] is False
     assert events[0]["device_role"] == "system"
+
+
+def test_i1_total_of_1e306_is_stored_as_given(env: Env) -> None:
+    """tech-design 6.2 (4e299a7): 1e306 rupees fits in paise, so it is not nulled."""
+    pid, outcome = _ingest(env, _bill("within_rupees"), total=1e306)
+    assert _purchase(env.conn, pid)["total"] == 1e306, "I1: a total of 1e306 is stored as given"
+    assert outcome.state == "invalid", "I1: lines summing to 95.5 don't match a 1e306 total"
 
 
 # --- I2: duplicates --------------------------------------------------------------------
@@ -661,12 +675,13 @@ def test_i2_empty_order_ref_does_not_match(env: Env) -> None:
     assert out.duplicate_of is None, "I2: an empty order_ref matches nothing"
 
 
-@pytest.mark.parametrize("label", ["none", *sorted(NON_FINITE)])
+@pytest.mark.parametrize("label", ["none", *sorted(UNSTORABLE)])
 def test_i2_missing_or_non_finite_total_never_matches_on_store_date_total(
     env: Env, label: str
 ) -> None:
-    """tech-design 6.2 (a883b0f): no store/date/total match without a finite total."""
-    total = None if label == "none" else NON_FINITE[label]
+    """tech-design 6.2 (a883b0f, 4e299a7): no store/date/total match without a finite total
+    that fits in paise."""
+    total = None if label == "none" else UNSTORABLE[label]
     first, out1 = _ingest(env, _bill("within_rupees"), total=total)
     assert out1.state == "invalid"
     # Same store (case and spaces aside), same date, same (missing) total, no order_ref.
@@ -682,9 +697,9 @@ def test_i2_missing_or_non_finite_total_never_matches_on_store_date_total(
     assert _purchase(env.conn, first)["deleted"] == 0
 
 
-@pytest.mark.parametrize("label", ["none", *sorted(NON_FINITE)])
+@pytest.mark.parametrize("label", ["none", *sorted(UNSTORABLE)])
 def test_i2_missing_or_non_finite_total_still_matches_on_order_ref(env: Env, label: str) -> None:
-    total = None if label == "none" else NON_FINITE[label]
+    total = None if label == "none" else UNSTORABLE[label]
     first, _ = _ingest(env, _bill("within_share"), total=total)
     second, out2 = _ingest(env, _bill("within_share"), total=total)
     assert out2.duplicate_of == first, (
@@ -695,21 +710,27 @@ def test_i2_missing_or_non_finite_total_still_matches_on_order_ref(env: Env, lab
     assert _pantry_for(env.conn, second) == []
 
 
-def test_i2_find_duplicate_ignores_an_infinite_stored_total(env: Env) -> None:
-    """A row already holding an infinite total (e.g. written before this change) never
-    matches on store, date and total, and find_duplicate does not raise on it."""
+@pytest.mark.parametrize(
+    ("label", "total"), [("inf", float("inf")), ("1e307", 1e307), ("1.7e308", 1.7e308)]
+)
+def test_i2_find_duplicate_ignores_an_infinite_stored_total(
+    env: Env, label: str, total: float
+) -> None:
+    """A row already holding an infinite total, or one whose paise overflow (e.g. written
+    before this change), never matches on store, date and total, and find_duplicate does
+    not raise on it (tech-design 6.2, a883b0f and 4e299a7)."""
     first, _ = _ingest(env, _bill("off_by_50"))
     second, _ = _ingest(env, _bill("off_by_50"), store="Brindle Corner Stores")
-    # SQLite reads 9e999 as +infinity: put that total on both rows, same store and date.
+    # Put that total on both rows directly, same store and date.
     env.conn.execute(
-        "UPDATE purchases SET total = 9e999, store = 'Lantern Lane Greens' WHERE id IN (?, ?)",
-        (first, second),
+        "UPDATE purchases SET total = ?, store = 'Lantern Lane Greens' WHERE id IN (?, ?)",
+        (total, first, second),
     )
     env.conn.commit()
     stored = env.conn.execute("SELECT total FROM purchases WHERE id = ?", (second,)).fetchone()[0]
-    assert stored == float("inf"), "test setup: SQLite should hold +infinity"
+    assert stored == total, f"test setup: SQLite should hold {label}"
     assert env.intake.find_duplicate(env.conn, second) is None, (
-        "I2: an infinite total must never match on store, date and total"
+        f"I2: a stored total of {label} must never match on store, date and total"
     )
 
 
