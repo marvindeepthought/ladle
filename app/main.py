@@ -1,6 +1,7 @@
 """Ladle web app (issue F1, tech-design 1, 2 and 8).
 
-Startup reads LADLE_DB_PATH and applies pending migrations before the app serves anything,
+Startup reads LADLE_DB_PATH, restores a backup into a fresh volume when LADLE_RESTORE is set
+(A3), and applies pending migrations before the app serves anything,
 so a fresh volume works. Later issues add the scheduler, the bot poller and the routes.
 
 FastAPI's /docs, /redoc and /openapi.json are switched off: every route is declared on
@@ -22,12 +23,16 @@ from typing import Any
 from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.responses import HTMLResponse, PlainTextResponse, RedirectResponse, Response
 
-from app import db, events, kitchen_auth
+from app import backup, db, events, kitchen_auth
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     path = db.db_path_from_env()
+    # A fresh volume with LADLE_RESTORE set gets last night's backup before anything else;
+    # an existing database is never touched (A3, tech-design 11.1). A failed restore raises,
+    # so startup stops and no empty database is created.
+    backup.restore_on_startup(path)
     db.migrate(path)
     app.state.db_path = path
     yield

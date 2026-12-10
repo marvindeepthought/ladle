@@ -227,7 +227,7 @@ The contract the F3 tests are written against. Callers outside `llm.py` use only
 | api.anthropic.com | models | caps in llm.py; 1 retry |
 | api.telegram.org | bot: getUpdates, sendMessage, editMessageText, answerCallbackQuery, getFile | new host for your approval (Gate D); only `bot/telegram.py` calls it; rate limits unverified, our volume is a few messages a day |
 | api.sarvam.ai or texttospeech.googleapis.com | Tamil TTS, once per dish | one call per clip; cached forever |
-| backup bucket host (Tigris on Fly [choice]) | nightly backup | one upload a day |
+| backup bucket host (Tigris on Fly, `AWS_ENDPOINT_URL_S3`) | nightly backup | one upload, one list and a few deletes a day; 🆕 approved by Kirushanth 10 Dec (decisions.md) |
 | blinkit.com, swiggy.com (Instamart) | capture, from Kirushanth's computer only | one read-only run a week per account; stop at first warning |
 | registry-1.docker.io (Docker Hub) | build time only, on Fly's builder: pulls the base image `python:3.12.16-slim-trixie` (F1) | pinned by digest in `Dockerfile`; the running app never calls it; approved by Kirushanth 10 Dec (decisions.md) |
 | pypi.org, files.pythonhosted.org (PyPI) | build time only, on Fly's builder: installs `requirements.lock` (F1) | every file checked against its hash (`--require-hashes --no-deps`); the running app never calls it; approved by Kirushanth 10 Dec (decisions.md) |
@@ -239,6 +239,18 @@ The contract the F3 tests are written against. Callers outside `llm.py` use only
 - Restore: `scripts/restore.py` into a fresh volume; rehearsed once before 13 Dec (acceptance A4).
 - Rollback: `fly deploy --image <previous>`; migrations are forward-only, so a bad migration means restore from the night before.
 - Migration runner (F1, `app/db.py`): at startup, before serving, it applies each pending `migrations/NNN_name.sql` in order, each file plus its `schema_migrations` row in one transaction. It refuses to start when an applied file's text changed (SHA-256) or the database holds a migration the code doesn't know, so an image rollback after a migration needs the restore above.
+
+### 11.1 Backup and restore (A3) 🆕
+
+- **Module.** `app/backup.py` holds backup, restore and the stores, because the image ships only `app/` and `migrations/` (section 2); `scripts/backup.py` and `scripts/restore.py` are thin wrappers that call `app.backup.main(argv)`. It registers job `backup` in `jobs.JOBS` and adds itself to `jobs.JOB_MODULES`, so the scheduler (a later issue) runs it daily at 03:00 IST through `jobs.run`.
+- **What a backup holds.** One gzipped tar named `ladle-YYYY-MM-DD.tar.gz` (the IST date from `clock.now_ist()`), with two kinds of member: `ladle.db`, a consistent copy taken with SQLite's online backup API while the app runs (never the WAL or SHM files), and `media/...`, every regular file under the `media/` directory next to the database (`<db dir>/media`), if it exists. Photos and audio clips are stored there with paths relative to it, so they are in the same backup (section 11); later issues that store files must use it. Nothing else on the volume is included, and no secrets are in the database (prd 8.6), so none are in a backup.
+- **Stores.** A store has `put(key, path)`, `get(key, dest)`, `keys()` and `delete(key)`. `DirStore(root)` keeps backups as files in a local directory: tests, dry runs and replay use it, and nothing in it touches the network. `BucketStore` uploads to the backup bucket (S3 API; Tigris on Fly, created with `fly storage create`, approved by Kirushanth 10 Dec, decisions.md). It talks to the bucket through boto3's S3 client (`boto3` pinned in `requirements.in`), imported only when the bucket settings are used, so a run with `LADLE_BACKUP_DIR` never loads it (about 40 MB resident once loaded, measured locally, on a 256 MB machine). `store_from_env()` picks: `LADLE_BACKUP_DIR` set → `DirStore` there; otherwise the bucket settings `BUCKET_NAME`, `AWS_ENDPOINT_URL_S3`, `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` (all four set; the names `fly storage create` sets [guess, unverified]; optional `AWS_REGION`, default `auto`) → `BucketStore`; otherwise it raises `BackupConfigError` naming the missing setting names, never values.
+- **backup(db_path, store) → key.** Idempotent by date: if today's key is already in the store it uploads nothing. Otherwise it snapshots the database, runs `PRAGMA integrity_check` on the snapshot (anything but `ok` raises and uploads nothing), builds the archive in a temporary directory and puts it. Then it prunes: every key in the store named `ladle-YYYY-MM-DD.tar.gz` whose date is 30 or more days before today's IST date is deleted, so 30 dates are kept; keys with any other name are never touched. A failed put leaves the store without today's key, so the next run tries again.
+- **restore(store, db_path, key=None) → key.** `key=None` means the newest `ladle-YYYY-MM-DD.tar.gz` by date. It refuses (raises `RestoreError`, writes nothing) when `db_path` already exists, when a `-wal`, `-shm` or `-journal` file for it exists (SQLite would replay a leftover WAL onto the restored file), when `<db dir>/media` already exists and is not empty, when the store has no backup, when the archive holds anything but `ladle.db` and regular files under `media/` (absolute paths, `..`, links and devices refused; extracted size is not capped, since backups come only from our own store), when `ladle.db` is missing, or when the restored database fails `PRAGMA integrity_check` or has no `schema_migrations` table. It extracts to a temporary directory next to `db_path` and moves the files into place only after every check passes, so a refused restore leaves the target as it was.
+- **Restore into a fresh volume.** On startup, if `LADLE_RESTORE` is set and the file at `LADLE_DB_PATH` does not exist, the app restores first (`latest` = newest backup, otherwise the exact key) from `store_from_env()`, then applies pending migrations and serves as usual. If the file already exists, `LADLE_RESTORE` is ignored, so leaving it set never overwrites live data. A failed restore stops startup (no empty database is created). D6 rehearses this on a new Fly volume, which needs the bucket: a `LADLE_BACKUP_DIR` on the old volume can't be reached from a new one.
+- **Command line.** `python -m app.backup backup` (database from `LADLE_DB_PATH`), `python -m app.backup restore --to <db path> [--key <key>]`, `python -m app.backup list`. Output: the key on the last line for backup and restore, one key per line for list; never database contents or setting values. Exit 0 done, 1 failed (error type and message printed, no data), 2 usage problem (bad arguments, missing settings).
+- **Replay.** `scripts/replay.py` clears `LADLE_BACKUP_DIR`, `LADLE_RESTORE` and the bucket settings while the job runs and points `LADLE_BACKUP_DIR` at a new directory next to the copy, so a replayed `backup` at a future date never prunes or writes real backups.
+- **Events.** None: prd 8.1 has no event for an operations job and adding one is a prd change. A failed backup raises; alerting on it belongs to A1 (alerts).
 
 ## 12. Testing
 
@@ -259,7 +271,7 @@ The contract the F3 tests are written against. Callers outside `llm.py` use only
 | Uptime checker account (free tier) | /healthz pings | prod | pending (Gate D) |
 | SARVAM_API_KEY or Google TTS key | tts.py | prod | pending, after the week-1 voice test |
 | Fly.io account and app | hosting | prod | pending (Gate D) |
-| Backup bucket credentials | backup.py | prod | pending (Gate D) |
+| Backup bucket credentials (Fly secrets set by `fly storage create` on `ladle-kitchen`) | backup.py | prod | 🆕 approved by Kirushanth 10 Dec (decisions.md); bucket not created yet |
 | KITCHEN_SECRET, CAPTURE_TOKEN (household secret and password removed) | app | prod | pending (Gate D) |
 | TELEGRAM_BOT_TOKEN (prod bot, made with BotFather by you) | bot | prod | pending (Gate D); nothing created until you approve |
 | TELEGRAM_BOT_TOKEN (test bot) | local and evals | test | pending (Gate D) |
@@ -280,7 +292,7 @@ The contract the F3 tests are written against. Callers outside `llm.py` use only
 | Google TTS | Chirp 3 HD $30/M chars after 1M free; WaveNet $4/M after 4M free. **Tamil voice availability unverified** | search result only; docs host blocked from this session | 5 Dec 2026 |
 | Fly.io | shared-cpu-1x 256 MB about $2.19/month; volume $0.15/GB-month | search result only; **unverified**: fly.io blocked from this session | 5 Dec 2026 |
 | Anthropic Console spend limits per workspace (not per key) | [guess, unverified] | to check at Gate D | |
-| Tigris storage price | [unverified] | to check at Gate D | |
+| Tigris storage price | 🆕 free tier 5 GB storage, 10,000 PUT/LIST and 100,000 GET a month; then $0.02/GB-month; egress free | search result quoting tigrisdata.com/docs/pricing; **unverified**: tigrisdata.com and docs.fly.io are blocked from this session | 10 Dec 2026 |
 | GitHub branch protection on a private repo | needs a paid plan [guess, not verified] | to check at stage 9 | |
 | Sonnet 5.5 and Haiku 5.5 prices | unchanged from the rows above | platform.claude.com pricing page (fetched, verified) | 7 Dec 2026 |
 | Telegram: updates kept until fetched, at most 24 hours | 24 h | search result quoting core.telegram.org; **unverified**: core.telegram.org is blocked from this session | 7 Dec 2026 |
@@ -292,7 +304,7 @@ The contract the F3 tests are written against. Callers outside `llm.py` use only
 
 1. TTS provider → recommend Sarvam Bulbul v3; decided by the week-1 voice test (by 12 Dec). Doesn't block Gate B: `tts.py` takes a provider setting.
 2. Fly region → recommend `sin`.
-3. Backup bucket → recommend Tigris on Fly (same account).
+3. Backup bucket → recommend Tigris on Fly (same account). 🆕 Decided 10 Dec: Tigris (decisions.md).
 4. Uptime checker → recommend a free external one for `/healthz`.
 5. Plan shape (one dish, or main plus sides) → closes at the catalog session; the schema supports both (`meals.position`), so it doesn't block.
 6. Harness weight (playbook stages 9 to 12) → full loop for the first PR; acceptance guard and cost wrapper as wave-1 issues; risk-tiered merges after that.
