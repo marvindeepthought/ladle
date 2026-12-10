@@ -141,6 +141,10 @@ def test_registering_an_action_twice_is_refused(db_path: Path) -> None:
 
 def test_a_later_issue_adds_its_action_by_registering_a_spec(db_path: Path) -> None:
     applied: list[tuple[dict[str, Any], str]] = []
+    with pytest.raises(ValueError):
+        Proposals(db_path, FakeTelegram(), USERS).register(
+            ProposalSpec("show_plan", "day", lambda c, f: None, lambda c, f: ("", ""), print)
+        )
     spec = ProposalSpec(
         "plan_now",
         "day",
@@ -322,3 +326,21 @@ def test_mirror_push_is_a_system_event(db_path: Path) -> None:
         asyncio.run(props.handlers()["skip_day"](incoming(), skip()))
         asyncio.run(props.on_callback(K, f"c:{last_id(db_path)}"))
     assert [p["_role"] for p in events_of(db_path, "bot_push")] == ["system"]
+
+
+# --------------------------------------------------------------------------- review round 2
+
+
+def test_late_message_about_a_passed_day_gets_no_proposal(db_path: Path) -> None:
+    tg = FakeTelegram()
+    sent = datetime(2026, 12, 15, 18, 25, tzinfo=UTC)  # Tue 23:55 IST
+    with clock.frozen(sent + timedelta(hours=3)):  # Wed 02:55 IST
+        asyncio.run(
+            Proposals(db_path, tg, USERS).handlers()["skip_day"](
+                incoming(sent), skip(date(2026, 12, 15))
+            )
+        )
+    assert tg.buttons == []
+    assert tg.sent == [(11, bot_proposals.OUT_OF_WINDOW)]
+    with sqlite3.connect(db_path) as conn:
+        assert conn.execute("SELECT count(*) FROM proposals").fetchone() == (0,)

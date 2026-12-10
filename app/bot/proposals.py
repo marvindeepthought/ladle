@@ -231,14 +231,18 @@ B3_SPECS: tuple[ProposalSpec, ...] = (
 # ----------------------------------------------------------------------------- the framework
 
 
-def _still_in_window(row: _Row) -> bool:
-    """The action's date window (8.2), read again against today's IST date at Confirm, so a
-    proposal confirmed after midnight, or a late one, can't change a day that has passed."""
-    spec = actions.ACTIONS.get(row.action)
-    day = row.fields.get("date")
-    if spec is None or spec.window is None or not isinstance(day, date):
+def _in_window_now(action: str, fields: Fields) -> bool:
+    """The action's date window (8.2), read against today's IST date, at proposing and again at
+    Confirm, so neither a late message nor a confirm after midnight can change a passed day.
+    Every date field is checked; an action with a window and no readable date fails closed."""
+    spec = actions.ACTIONS[action]
+    if spec.window is None:
         return True
-    return actions.in_window(spec, day, clock.now_ist().date())
+    today = clock.now_ist().date()
+    dates = [fields[k] for k in actions.DATE_FIELDS & set(fields)]
+    if not dates or not all(isinstance(d, date) for d in dates):
+        return False
+    return all(actions.in_window(spec, d, today) for d in dates)
 
 
 @dataclass(frozen=True)
@@ -272,6 +276,8 @@ class Proposals:
             self.register(spec)
 
     def register(self, spec: ProposalSpec) -> None:
+        if spec.action not in actions.ACTIONS or actions.ACTIONS[spec.action].kind != "write":
+            raise ValueError(f"not a write action: {spec.action}")
         if spec.action in self.specs:
             raise ValueError(f"proposal spec already registered: {spec.action}")
         self.specs[spec.action] = spec
@@ -306,7 +312,7 @@ class Proposals:
         spec = self.specs[action]
         conn = db.connect(self.db_path)
         try:
-            refusal = spec.check(conn, fields)
+            refusal = spec.check(conn, fields) if _in_window_now(action, fields) else OUT_OF_WINDOW
             if refusal is not None:
                 proposal_id = None
             else:
@@ -427,7 +433,7 @@ class Proposals:
                     outcome = "expired"
                 elif not confirm:
                     outcome = "late_declined" if row.late else "cancelled"
-                elif not _still_in_window(row):
+                elif not _in_window_now(row.action, row.fields):
                     outcome, passed = "stale", True  # prd 5.7 rule 1, read at Confirm
                 elif touched(conn, spec.kind, row.fields)[1] != row.row_version:
                     outcome = "stale"
