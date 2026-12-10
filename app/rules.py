@@ -1,0 +1,539 @@
+"""The hard rules (prd 5.2, rules 1 to 7), as pure functions (P1, tech-design 6.2).
+
+Nothing here reads the clock, calls a model or writes anything. `load_context` is the only
+function that touches the database, and it only reads. The planner (P2) and the daily check
+(P4) build candidates and check plans with these functions; the bot re-checks a swap with
+`check` before proposing it.
+
+Words shared with S1 (shopping list) and P6 (notes), agreed between the threads 10 Dec:
+
+- a note is *open* on day D when `effective_from` is NULL or <= D, `expires_on` is NULL or
+  >= D, and its payload has no `cancelled_on` date <= D;
+- payloads: `exclude_item`, `item_out` and `use_soon` carry {"item": ...}; `exclude_dish`
+  carries {"dish_id": ...};
+- a *staple* is an `items` row with `always_stocked = 1`; every other item (including one not
+  in `items`) is *tracked*;
+- an item is *marked out* on D while an open `item_out` note names it and no `in_stock`
+  pantry row for it was bought on or after the note's `effective_from`.
+"""
+
+from __future__ import annotations
+
+import json
+import sqlite3
+from collections.abc import Iterable, Sequence
+from dataclasses import dataclass
+from datetime import date, timedelta
+from typing import Any
+
+COOK_WEEKDAYS = frozenset({0, 1, 2, 3, 4, 5})  # Monday to Saturday (date.weekday())
+SLOTS = ("lunch", "dinner")
+DEFAULT_GAP = 3  # cook days (prd 5.2 rule 3, [guess]); sides never go below it
+USE_SOON_COOK_DAYS = 2  # prd 5.2 rule 7 [guess]
+IN_STOCK = "in_stock"
+
+
+# --- cook days ------------------------------------------------------------------------------
+
+
+def is_cook_day(d: date) -> bool:
+    return d.weekday() in COOK_WEEKDAYS
+
+
+def cook_days_between(a: date, b: date) -> int:
+    """Cook days d with a < d <= b (0 when b <= a)."""
+    if b <= a:
+        return 0
+    days = (b - a).days
+    weeks, rest = divmod(days, 7)
+    count = weeks * len(COOK_WEEKDAYS)
+    for i in range(1, rest + 1):
+        if is_cook_day(a + timedelta(days=weeks * 7 + i)):
+            count += 1
+    return count
+
+
+def add_cook_days(d: date, n: int) -> date:
+    """The nth cook day after d (n >= 1); d itself for n == 0."""
+    if n < 0:
+        raise ValueError("n must be 0 or more")
+    out = d
+    while n:
+        out += timedelta(days=1)
+        if is_cook_day(out):
+            n -= 1
+    return out
+
+
+def week_slots(monday: date) -> list[tuple[date, str]]:
+    """The 12 (date, slot) pairs Monday to Saturday, lunch before dinner."""
+    if monday.weekday() != 0:
+        raise ValueError("week_slots needs a Monday")
+    return [(monday + timedelta(days=i), slot) for i in range(6) for slot in SLOTS]
+
+
+def next_sunday_after(d: date) -> date:
+    return d + timedelta(days=(6 - d.weekday()) or 7)
+
+
+# --- types ----------------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class Dish:
+    id: int
+    name_en: str
+    slots: frozenset[str]
+    main_items: tuple[str, ...]
+    side: bool
+    repeat_gap_days: int
+    active: bool
+
+    @property
+    def gap(self) -> int:
+        """The repeat gap in cook days; sides always keep at least the default (rule 3)."""
+        return max(self.repeat_gap_days, DEFAULT_GAP) if self.side else self.repeat_gap_days
+
+
+@dataclass(frozen=True)
+class Item:
+    item: str
+    perishable: bool
+    always_stocked: bool
+
+
+@dataclass(frozen=True)
+class PantryItem:
+    item: str
+    status: str
+    bought_on: date | None
+    expires_on: date | None
+
+
+@dataclass(frozen=True)
+class Note:
+    id: int
+    type: str
+    payload: dict[str, Any]
+    effective_from: date | None
+    expires_on: date | None
+
+    def cancelled_on(self) -> date | None:
+        raw = self.payload.get("cancelled_on")
+        return _parse_date(raw) if isinstance(raw, str) else None
+
+    def is_open(self, d: date) -> bool:
+        if self.effective_from is not None and self.effective_from > d:
+            return False
+        if self.expires_on is not None and self.expires_on < d:
+            return False
+        cancelled = self.cancelled_on()
+        return cancelled is None or cancelled > d
+
+    def item(self) -> str | None:
+        raw = self.payload.get("item")
+        return raw if isinstance(raw, str) else None
+
+    def dish_id(self) -> int | None:
+        raw = self.payload.get("dish_id")
+        return raw if isinstance(raw, int) and not isinstance(raw, bool) else None
+
+
+@dataclass(frozen=True)
+class Meal:
+    date: date
+    slot: str
+    position: int
+    dish_id: int
+    locked: bool = False
+
+
+@dataclass(frozen=True)
+class Context:
+    dishes: dict[int, Dish]
+    items: dict[str, Item]
+    pantry: tuple[PantryItem, ...]
+    notes: tuple[Note, ...]
+    history: tuple[Meal, ...]
+    next_shop: date
+
+
+@dataclass(frozen=True)
+class Violation:
+    rule: int
+    code: str
+    date: date | None = None
+    slot: str | None = None
+    position: int | None = None
+    dish_id: int | None = None
+    item: str | None = None
+
+
+# --- loading --------------------------------------------------------------------------------
+
+
+def _parse_date(raw: object) -> date | None:
+    if raw is None:
+        return None
+    try:
+        return date.fromisoformat(str(raw)[:10])
+    except ValueError:
+        return None
+
+
+def _json(raw: str | None, default: Any) -> Any:
+    if raw is None:
+        return default
+    try:
+        return json.loads(raw)
+    except ValueError:
+        return default
+
+
+def load_context(conn: sqlite3.Connection, start: date, household_id: int = 1) -> Context:
+    """Everything the rules need to plan or check from `start` on (reads only)."""
+    dishes: dict[int, Dish] = {}
+    for row in conn.execute(
+        "SELECT id, name_en, slots, main_items, side, repeat_gap_days, active"
+        " FROM dishes WHERE household_id = ? ORDER BY id",
+        (household_id,),
+    ):
+        slots = _json(row[2], [])
+        items = _json(row[3], [])
+        dishes[row[0]] = Dish(
+            id=row[0],
+            name_en=row[1],
+            slots=frozenset(s for s in slots if isinstance(s, str)),
+            main_items=tuple(i for i in items if isinstance(i, str)),
+            side=bool(row[4]),
+            repeat_gap_days=int(row[5]),
+            active=bool(row[6]),
+        )
+    items_by_name = {
+        row[0]: Item(item=row[0], perishable=bool(row[1]), always_stocked=bool(row[2]))
+        for row in conn.execute(
+            "SELECT item, perishable, always_stocked FROM items WHERE household_id = ?",
+            (household_id,),
+        )
+    }
+    pantry = tuple(
+        PantryItem(
+            item=row[0],
+            status=row[1],
+            bought_on=_parse_date(row[2]),
+            expires_on=_parse_date(row[3]),
+        )
+        for row in conn.execute(
+            "SELECT item, status, bought_on, expires_on FROM pantry_items"
+            " WHERE household_id = ? ORDER BY id",
+            (household_id,),
+        )
+    )
+    notes = tuple(
+        Note(
+            id=row[0],
+            type=row[1],
+            payload=p if isinstance(p := _json(row[2], {}), dict) else {},
+            effective_from=_parse_date(row[3]),
+            expires_on=_parse_date(row[4]),
+        )
+        for row in conn.execute(
+            "SELECT id, type, payload, effective_from, expires_on FROM notes"
+            " WHERE household_id = ? ORDER BY id",
+            (household_id,),
+        )
+    )
+    history = tuple(
+        Meal(
+            date=d,
+            slot=row[1],
+            position=int(row[2]),
+            dish_id=int(row[3]),
+            locked=bool(row[4]),
+        )
+        for row in conn.execute(
+            "SELECT date, slot, position, dish_id, locked FROM meals"
+            " WHERE household_id = ? AND date < ? AND status != 'skipped'"
+            " ORDER BY date, slot, position",
+            (household_id, start.isoformat()),
+        )
+        if (d := _parse_date(row[0])) is not None
+    )
+    return Context(
+        dishes=dishes,
+        items=items_by_name,
+        pantry=pantry,
+        notes=notes,
+        history=history,
+        next_shop=next_sunday_after(start),
+    )
+
+
+# --- pantry (rules 2 and 7) -----------------------------------------------------------------
+
+
+def is_staple(ctx: Context, item: str) -> bool:
+    found = ctx.items.get(item)
+    return found is not None and found.always_stocked
+
+
+def is_tracked_perishable(ctx: Context, item: str) -> bool:
+    found = ctx.items.get(item)
+    return found is not None and found.perishable and not found.always_stocked
+
+
+def effective_expiry(ctx: Context, row: PantryItem) -> date | None:
+    """Rule 7: a use_soon note on a tracked item pulls its expiry to 2 cook days out."""
+    expiry = row.expires_on
+    if is_staple(ctx, row.item):
+        return expiry
+    for note in ctx.notes:
+        if note.type != "use_soon" or note.item() != row.item or note.effective_from is None:
+            continue
+        if note.cancelled_on() is not None:
+            continue
+        if row.bought_on is not None and row.bought_on > note.effective_from:
+            continue
+        soon = add_cook_days(note.effective_from, USE_SOON_COOK_DAYS)
+        expiry = soon if expiry is None else min(expiry, soon)
+    return expiry
+
+
+def _bought_since(ctx: Context, item: str, since: date | None) -> bool:
+    for row in ctx.pantry:
+        if row.item != item or row.status != IN_STOCK:
+            continue
+        if since is None or (row.bought_on is not None and row.bought_on >= since):
+            return True
+    return False
+
+
+def is_marked_out(ctx: Context, item: str, d: date) -> bool:
+    for note in ctx.notes:
+        if note.type == "item_out" and note.item() == item and note.is_open(d):
+            if not _bought_since(ctx, item, note.effective_from):
+                return True
+    return False
+
+
+def stock_expiry(ctx: Context, item: str, d: date) -> date | None:
+    """The latest effective expiry among the item's rows usable on d (None: no expiry)."""
+    best: date | None = None
+    found = False
+    for row in ctx.pantry:
+        if row.item != item or row.status != IN_STOCK:
+            continue
+        exp = effective_expiry(ctx, row)
+        if exp is None:
+            return None
+        if exp >= d:
+            found = True
+            best = exp if best is None else max(best, exp)
+    if not found:
+        raise LookupError(item)
+    return best
+
+
+def in_stock(ctx: Context, item: str, d: date) -> bool:
+    if is_marked_out(ctx, item, d):
+        return False
+    if is_staple(ctx, item):
+        return True
+    for row in ctx.pantry:
+        if row.item == item and row.status == IN_STOCK:
+            exp = effective_expiry(ctx, row)
+            if exp is None or exp >= d:
+                return True
+    return False
+
+
+# --- notes (rule 6) -------------------------------------------------------------------------
+
+
+def _excluded_items(ctx: Context, d: date) -> set[str]:
+    return {
+        item
+        for n in ctx.notes
+        if n.type == "exclude_item" and n.is_open(d) and (item := n.item()) is not None
+    }
+
+
+def _excluded_dishes(ctx: Context, d: date) -> set[int]:
+    return {
+        dish_id
+        for n in ctx.notes
+        if n.type == "exclude_dish" and n.is_open(d) and (dish_id := n.dish_id()) is not None
+    }
+
+
+# --- per-meal rules -------------------------------------------------------------------------
+
+
+def _meal_violations(
+    ctx: Context, day: date, slot: str, position: int, dish_id: int
+) -> list[Violation]:
+    def v(rule: int, code: str, item: str | None = None) -> Violation:
+        return Violation(rule, code, day, slot, position, dish_id, item)
+
+    dish = ctx.dishes.get(dish_id)
+    if dish is None:
+        return [v(1, "not_in_catalog")]
+    out: list[Violation] = []
+    if not dish.active:
+        out.append(v(1, "inactive"))
+    for item in dish.main_items:
+        if not in_stock(ctx, item, day):
+            out.append(v(2, "not_in_stock", item))
+    if slot not in dish.slots:
+        out.append(v(5, "wrong_slot"))
+    excluded = _excluded_items(ctx, day)
+    for item in dish.main_items:
+        if item in excluded:
+            out.append(v(6, "excluded_item", item))
+    if dish_id in _excluded_dishes(ctx, day):
+        out.append(v(6, "excluded_dish"))
+    return out
+
+
+_SLOT_ORDER = {s: i for i, s in enumerate(SLOTS)}
+
+
+def _order(m: Meal) -> tuple[date, int, int]:
+    return (m.date, _SLOT_ORDER.get(m.slot, len(SLOTS)), m.position)
+
+
+def _gap_broken(ctx: Context, dish_id: int, earlier: date, later: date) -> bool:
+    dish = ctx.dishes.get(dish_id)
+    gap = dish.gap if dish is not None else DEFAULT_GAP
+    return cook_days_between(earlier, later) < gap
+
+
+def _repeats(ctx: Context, meal: Meal, others: Iterable[Meal]) -> bool:
+    """True if `meal` comes within its dish's gap after any of `others` (same dish)."""
+    for other in others:
+        if other.dish_id != meal.dish_id or other is meal:
+            continue
+        if _order(other) < _order(meal) and _gap_broken(ctx, meal.dish_id, other.date, meal.date):
+            return True
+    return False
+
+
+def check(meals: Sequence[Meal], ctx: Context) -> list[Violation]:
+    """Every hard-rule violation in `meals` (an empty list: all rules pass)."""
+    out: list[Violation] = []
+    ordered = sorted(meals, key=_order)
+    for meal in ordered:
+        out.extend(_meal_violations(ctx, meal.date, meal.slot, meal.position, meal.dish_id))
+        if _repeats(ctx, meal, (*ctx.history, *ordered)):
+            out.append(
+                Violation(3, "repeat_gap", meal.date, meal.slot, meal.position, meal.dish_id)
+            )
+    out.extend(_perishable_violations(meals, ctx))
+    return out
+
+
+# --- rule 4 ---------------------------------------------------------------------------------
+
+
+def _usable(ctx: Context, item: str, d: date) -> bool:
+    """Some active dish uses the item and no exclude_item note on it is open on d."""
+    if item in _excluded_items(ctx, d):
+        return False
+    return any(dish.active and item in dish.main_items for dish in ctx.dishes.values())
+
+
+def owed_perishables(ctx: Context, first: date, last: date) -> dict[str, date]:
+    """Rule 4: tracked perishables in stock on `first` that expire in [first, last] and
+    before the next shop, mapped to their effective expiry (the date they must be used by)."""
+    owed: dict[str, date] = {}
+    for row in ctx.pantry:
+        item = row.item
+        if row.status != IN_STOCK or not is_tracked_perishable(ctx, item):
+            continue
+        if item in owed or not in_stock(ctx, item, first):
+            continue
+        try:
+            expiry = stock_expiry(ctx, item, first)
+        except LookupError:
+            continue
+        if expiry is None or not (first <= expiry <= last) or expiry >= ctx.next_shop:
+            continue
+        if _usable(ctx, item, expiry):
+            owed[item] = expiry
+    return owed
+
+
+def _perishable_violations(meals: Sequence[Meal], ctx: Context) -> list[Violation]:
+    if not meals:
+        return []
+    first = min(m.date for m in meals)
+    last = max(m.date for m in meals)
+    out: list[Violation] = []
+    for item, expiry in sorted(owed_perishables(ctx, first, last).items()):
+        used = any(
+            first <= m.date <= expiry
+            and (dish := ctx.dishes.get(m.dish_id)) is not None
+            and item in dish.main_items
+            for m in meals
+        )
+        if not used:
+            out.append(Violation(4, "perishable_unused", item=item))
+    return out
+
+
+# --- candidates and score (prd 5.3 steps 1 and 3) -------------------------------------------
+
+
+def candidates(
+    ctx: Context, day: date, slot: str, meals: Sequence[Meal], *, side: bool = False
+) -> list[int]:
+    """Dish ids (ascending) passing rules 1, 2, 3, 5 and 6 for (day, slot), given `meals`."""
+    position = 1 if side else 0
+    chosen = (*ctx.history, *meals)
+    out: list[int] = []
+    for dish_id in sorted(ctx.dishes):
+        dish = ctx.dishes[dish_id]
+        if dish.side != side:
+            continue
+        if _meal_violations(ctx, day, slot, position, dish_id):
+            continue
+        if any(
+            m.dish_id == dish_id
+            and cook_days_between(min(m.date, day), max(m.date, day)) < dish.gap
+            for m in chosen
+        ):
+            continue
+        out.append(dish_id)
+    return out
+
+
+_NEVER = 10_000  # cook days since "never cooked": ranks above any real gap
+
+
+def score(ctx: Context, dish_id: int, day: date, meals: Sequence[Meal]) -> tuple[int, int, int]:
+    """Larger is better: (has an urgent perishable, -fewest cook days left, days since last)."""
+    dish = ctx.dishes[dish_id]
+    week_start = day - timedelta(days=day.weekday())
+    used = {
+        item
+        for m in meals
+        if week_start <= m.date and (d := ctx.dishes.get(m.dish_id)) is not None
+        for item in d.main_items
+    }
+    best_left: int | None = None
+    for item in dish.main_items:
+        if item in used or not is_tracked_perishable(ctx, item) or not in_stock(ctx, item, day):
+            continue
+        try:
+            expiry = stock_expiry(ctx, item, day)
+        except LookupError:
+            continue
+        if expiry is None or expiry >= ctx.next_shop:
+            continue
+        left = cook_days_between(day, expiry)
+        best_left = left if best_left is None else min(best_left, left)
+    last = [m.date for m in (*ctx.history, *meals) if m.dish_id == dish_id and m.date <= day]
+    since = cook_days_between(max(last), day) if last else _NEVER
+    if best_left is None:
+        return (0, 0, since)
+    return (1, -best_left, since)
