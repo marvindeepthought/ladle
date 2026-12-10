@@ -125,11 +125,11 @@ Schema choices made in F4 (`migrations/003_data_model.sql`): booleans are INTEGE
 
 Shared rules for every view:
 
-- **Time is IST** (fixed +05:30, as in 6.1). An event's IST time comes from `device_ts` for the two kitchen measures (`heartbeat`, `audio_play`: when it happened on the screen, offline events included) and from `server_ts` for everything else. `llm_calls` uses `created_at`.
+- **Time is IST** (fixed +05:30, as in 6.1). `device_ts` must be `YYYY-MM-DDTHH:MM:SS[.fraction]` then `Z` or `+HH:MM` (F2's check, tightened in V1), the shape SQLite's `datetime()` reads. An event's IST time comes from `device_ts` for the two kitchen measures (`heartbeat`, `audio_play`: when it happened on the screen, offline events included) and from `server_ts` for everything else. `llm_calls` uses `created_at`.
 - **Weeks start on Monday.** `week_start` is that Monday's date (`YYYY-MM-DD`). A meal or a day belongs to the week of its own `date` field; any other event to the week of its IST time.
 - **Latest** means the event with the highest `server_ts`; ties go to the one stored later.
 - **Rates** are a REAL from 0 to 1, and NULL when the denominator is 0 (never 0/0 shown as 0).
-- **The calendar** (`v_calendar`: `date`, `week_start`, `cook_day` 0/1) is every date from the earliest to the latest of: the IST date of every event's `server_ts`, and the `date` field of every `told_cook_answered` and `day_skipped` event; but never past the IST date of the newest `server_ts`, so next week's plan adds no future days. No events, no rows. Cook days are Monday to Saturday.
+- **The calendar** (`v_calendar`: `date`, `week_start`, `cook_day` 0/1) is every date from the earliest to the latest of: the IST date of every event's `server_ts`, and the `date` field of every `told_cook_answered` and `day_skipped` event; but never past the IST date of the newest `server_ts`, so next week's plan adds no future days. No events, no rows. Cook days are Monday to Saturday. Today is in the calendar from its first event, so before the 8 PM answer today shows as a counted, unanswered (not followed) day: read a week's followed share after its Saturday answer (the kill rule, prd 8.4, is read on Saturday 19 Dec after 8 PM or later).
 
 | View | Columns | Definition |
 | --- | --- | --- |
@@ -138,8 +138,8 @@ Shared rules for every view:
 | `v_followed_share_weekly` | week_start, counted_days, followed_days, share | Per week with a calendar cook day: followed days / counted days, Monday to Saturday (the prd 8.4 measure). |
 | `v_screen_used` | date, week_start, counted, plays, used | One row per calendar cook day. `plays` = `audio_play` events with IST time in [09:00, 11:00) or [17:00, 19:00). `used` = 1 when counted and plays ≥ 1. |
 | `v_screen_used_weekly` | week_start, counted_days, used_days, share | Per week: used days / counted days. |
-| `v_swap_rate` | week_start, meals_planned, meals_swapped, rate | Per week: meals planned = distinct (date, slot) on cook days named in any `plan_generated` slot; meals swapped = distinct (date, slot) with at least one `meal_swapped`; rate = swapped / planned. A slot swapped twice is one swapped meal. |
-| `v_bot_understood` | week_start, messages, understood, rate | Every `bot_message` counts. One is **not understood** when the next `bot_message` from the same `user_role` with `clarify_turn` 0 (a rephrase, not an answer to the bot's question) arrives within 120 seconds and no `bot_proposal` with outcome `confirmed` is stored between the two. All others are understood. [guess definition, prd 8.3] |
+| `v_swap_rate` | week_start, meals_planned, meals_swapped, rate | Per week: meals planned = distinct (date, slot) on cook days named in any `plan_generated` slot; meals swapped = distinct (date, slot) with at least one `meal_swapped`; rate = swapped / planned. A slot swapped twice is one swapped meal. A swapped slot with no `plan_generated` record can push the rate above 1, and next week's planned meals show at rate 0 until that week happens. |
+| `v_bot_understood` | week_start, messages, understood, rate | Every `bot_message` counts. One is **not understood** when the next `bot_message` from the same `user_role` with `clarify_turn` 0 (a rephrase, not an answer to the bot's question) arrives within 120 seconds and no `bot_proposal` with outcome `confirmed` is stored between the two. All others are understood. `bot_proposal` names no person, so a confirm by the other person in between also counts. [guess definition, prd 8.3] |
 | `v_unprompted_weekly` | week_start, user_role, kind, pushes | Delivered `bot_push` events (`delivered` true) per week, recipient and kind. |
 | `v_unprompted_per_person_weekly` | week_start, user_role, pushes | The same without `told_cook_question` (the 8 PM question is outside the target of 3, prd 8.3). |
 | `v_proposal_outcomes_weekly` | week_start, outcome, n, share | Outcomes `confirmed`, `cancelled`, `expired`, `stale`, `late_declined` from the latest `bot_proposal` per `proposal_id`, plus `rejected` = `bot_message` with `rules_refused` true (no proposal is made for those, prd 8.1). Share = n / all outcomes that week. Only outcomes that occurred get a row. |
@@ -149,6 +149,8 @@ Shared rules for every view:
 | `v_cost_monthly` | month, calls, cost_usd | The same per IST month (`YYYY-MM`). |
 
 `bot_push` carries an optional `user_role` (k or w), one event per recipient, so unprompted messages can be counted per person (prd 8.3); a push without it shows `user_role` NULL. [pending Kirushanth's decision, 10 Dec]
+
+Contract for the issue that builds `unskip_day` (prd 4.2): it writes `day_skipped` with reason `unskip`; any other reason leaves the day uncounted (prd 8.1 `day_skipped` row says so too).
 
 **Week-1 backfill** (prd 8.4): `scripts/backfill_told_cook.py` stores the hand-kept week-1 answers.
 

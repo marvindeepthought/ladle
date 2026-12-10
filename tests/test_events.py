@@ -204,6 +204,9 @@ def test_error_message_never_echoes_the_value() -> None:
     [
         ("device_ts", "2026-12-14T09:30:00"),  # no UTC offset
         ("device_ts", "yesterday"),
+        ("device_ts", "2026-12-14T09:30:00+0530"),  # SQLite reads this as NULL (V1)
+        ("device_ts", "20261214T093000+05:30"),  # basic format
+        ("device_ts", "2026-12-14T09+05:30"),  # hour only
         ("device_role", "admin"),
         ("app_version", ""),
         ("app_version", "1.0 beta"),
