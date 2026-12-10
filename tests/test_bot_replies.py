@@ -97,3 +97,13 @@ def test_app_wires_reads_into_intent() -> None:
     source = inspect.getsource(main.lifespan)
     assert "bot_replies.Reads(" in source
     assert "handlers=reads.handlers()" in source and "commands=reads" in source
+
+
+def test_split_message_keeps_short_text_and_cuts_long_at_lines() -> None:
+    assert replies.split_message("a\nb") == ["a\nb"]
+    lines = [f"#{i} Sat 12 Dec Store B ₹45.00" for i in range(400)]
+    parts = replies.split_message("\n".join(lines))
+    assert len(parts) > 1
+    assert all(len(p) <= replies.MAX_MESSAGE_CHARS for p in parts)
+    assert "\n".join(parts).split("\n") == lines
+    assert replies.split_message("x" * 9000, limit=4000) == ["x" * 4000, "x" * 4000, "x" * 1000]

@@ -397,7 +397,7 @@ The contract the B1 tests are written against. The poller is the only way an upd
 
 ### 8.5 🆕 Bot read replies, slash commands, model-down and loop guard (B4, issue #33)
 
-🆕 The contract the B4 tests are written against. Read replies are plain text (no parse mode: item, store and note text come from bills and the household, tech-design 4.2). They change nothing and write no event of their own: the one `bot_message` event per message (8.2 step 7) records the ask. Numbering: B3 holds 8.4.
+🆕 The contract the B4 tests are written against. Read replies are plain text (no parse mode: item, store and note text come from bills and the household, tech-design 4.2). They change nothing and write no event of their own: the one `bot_message` event per message (8.2 step 7) records the ask. A reply longer than 4,000 characters is sent as several messages cut at line breaks (Telegram's limit is 4,096, recalled and unverified). Numbering: B3 holds 8.4.
 
 - **Names.** `app.bot.replies`: `Reads`, `plan_reply`, `notes_reply`, `spend_text`, `purchase_reply`, `admin_reply`, `parse_command`, `SOURCE_LABELS` and the texts below. `Intent` (8.2) gains `commands=` (a `Reads`) and the model-down and loop-guard rules below. Wiring in `app.main`: `reads = Reads(path, client, dropped=lambda: poller.dropped)`, `Intent(..., handlers={**reads.handlers(), ...}, commands=reads)`.
 - **Read actions** (handlers registered for the 8.2 read actions; `today` is `message_day(incoming)`, so a late message reads from the day it was sent):

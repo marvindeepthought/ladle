@@ -33,6 +33,9 @@ ADMIN_COMMAND = "/admin"
 NO_NOTES = "No open notes"
 BILL_USAGE = "Send /bill and a purchase number, like /bill 12."
 ORDERS_FOOTER = "Send /bill <number> to see its lines."
+# Telegram's message limit is 4,096 characters (recalled, unverified: core.telegram.org is not
+# reachable from the build session); a longer reply goes as several messages, split at lines.
+MAX_MESSAGE_CHARS = 4000
 
 # purchases.source codes as the household reads them (prd 4.4).
 SOURCE_LABELS: Mapping[str, str] = MappingProxyType(
@@ -331,6 +334,31 @@ def admin_reply(conn: sqlite3.Connection, dropped: int | None) -> str:
     return "\n".join(lines)
 
 
+# --------------------------------------------------------------------------- sending
+
+
+def split_message(text: str, limit: int = MAX_MESSAGE_CHARS) -> list[str]:
+    """Parts of at most `limit` characters, cut at line breaks (a longer line is cut hard)."""
+    parts: list[str] = []
+    current = ""
+    for line in text.split("\n"):
+        while len(line) > limit:
+            if current:
+                parts.append(current)
+                current = ""
+            parts.append(line[:limit])
+            line = line[limit:]
+        candidate = f"{current}\n{line}" if current else line
+        if len(candidate) > limit:
+            parts.append(current)
+            current = line
+        else:
+            current = candidate
+    if current or not parts:
+        parts.append(current)
+    return [p for p in parts if p.strip()] or [text[:limit]]
+
+
 # --------------------------------------------------------------------------- commands
 
 
@@ -390,7 +418,8 @@ class Reads:
             conn.close()
 
     async def _send(self, incoming: Incoming, text: str) -> None:
-        await self.client.send_message(incoming.user.chat_id, text)
+        for part in split_message(text):
+            await self.client.send_message(incoming.user.chat_id, part)
 
     def _admin_text(self, incoming: Incoming) -> str:
         if not incoming.user.admin:
