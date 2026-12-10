@@ -1,7 +1,7 @@
 # Fly.io config for the Ladle app (issue F1; tech-design 1 and 3).
 # `app` must match the Fly app Kirushanth creates (Fly app names are global); creating it,
 # the volume and the deploy token are his steps (specs/gates.md).
-app = "ladle"
+app = "ladle-kitchen"
 primary_region = "sin"
 
 [build]
