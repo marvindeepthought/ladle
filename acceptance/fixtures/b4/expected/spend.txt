@@ -1,0 +1,25 @@
+Spend Dec 2026 by category
+fruit  ₹120.25
+veg  ₹115.50
+dairy  ₹101.00
+other  ₹40.00
+Total  ₹376.75
+Sources: Blinkit, Instamart, notes, veg bill
+
+Spend Dec 2026 by store
+Store B  ₹131.00
+Store C  ₹120.25
+Veg Stall A  ₹75.50
+unknown  ₹50.00
+Total  ₹376.75
+Sources: Blinkit, Instamart, notes, veg bill
+
+Spend Nov 2026 by category
+veg  ₹77.00
+Total  ₹77.00
+Sources: Blinkit
+
+Spend Nov 2026 by store
+Store B  ₹77.00
+Total  ₹77.00
+Sources: Blinkit
