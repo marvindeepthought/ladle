@@ -10,7 +10,7 @@ Status: Locked 8 Dec 2026. Each entry is added in the PR that creates it. Format
 | plan_now and a saved bill can't be undone except by new changes | Nothing is deleted; swaps and corrections fix it | A mistake needs a real undo |
 | Voice notes not understood | Text first for v1 | A household member prefers voice |
 | One machine, one SQLite file; a host failure means restoring last night's backup | Cost and simplicity | Data loss of a day hurts |
-| 🆕 Backups go to Tigris only after Kirushanth runs `fly storage create`; until then the backup job has no store and fails (A3). Leave `LADLE_BACKUP_DIR` unset in prod: it wins over the bucket and would keep backups on the database's own volume | The bucket is his step | No backup at all until then |
+| 🆕 Leave `LADLE_BACKUP_DIR` unset in prod: it wins over the bucket and would keep backups on the database's own volume (A3) | Local store for tests and dry runs | Backups lost with the volume |
 | 🆕 A backup failure only raises in the job; no bot alert until A1 (alerts) | Alerts are a separate issue | A silent missed backup until A1 |
 | Merge rules rely on the `protect-main` ruleset (PR, 🆕 0 approvals and required check `checks` since 9 Dec, no bypass), set 8 Dec | Every merge is Kirushanth's | Ruleset changed or lapses (H10 checks monthly) |
 | 🆕 The acceptance guard (H1) runs only on pull requests, as a step in the required `checks` job | Direct pushes to `main` are blocked by `protect-main` | The ruleset changes or `checks` stops being required |
