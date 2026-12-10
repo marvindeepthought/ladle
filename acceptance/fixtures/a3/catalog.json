@@ -1,0 +1,33 @@
+{
+  "dishes": [
+    {
+      "name_en": "Mistbean Sambar",
+      "name_ta": "பனிப்பயறு சாம்பார்",
+      "slots": ["lunch"],
+      "main_items": ["mistbean", "toor dal"],
+      "repeat_gap_days": 2
+    },
+    {
+      "name_en": "Cinderleaf Poriyal",
+      "name_ta": "சாம்பலிலை பொரியல்",
+      "slots": ["lunch", "dinner"],
+      "main_items": ["cinderleaf"],
+      "repeat_gap_days": 3,
+      "side": true
+    },
+    {
+      "name_en": "Tidegrain Upma a3-private-marker-lanternmelon",
+      "name_ta": "அலைதானிய உப்புமா",
+      "slots": ["dinner"],
+      "main_items": ["tidegrain"],
+      "repeat_gap_days": 3
+    },
+    {
+      "name_en": "Hollowroot Kootu",
+      "name_ta": "குழிவேர் கூட்டு",
+      "slots": ["lunch", "dinner"],
+      "main_items": ["hollowroot", "moong dal"],
+      "repeat_gap_days": 3
+    }
+  ]
+}

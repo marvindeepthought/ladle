@@ -13,7 +13,6 @@ own transaction.
 
 from __future__ import annotations
 
-import importlib.metadata
 import math
 import sqlite3
 import uuid
@@ -22,17 +21,14 @@ from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
-from app import clock, db, events, jobs
+from app import __version__, clock, db, events, jobs
 
 TOLERANCE_RUPEES = 2.0  # prd 5.4 [guess]
 TOLERANCE_SHARE = 0.01  # prd 5.4 [guess]
 AUTO_APPLY_AFTER = timedelta(hours=24)  # prd 4.3 [choice]
 JOB_NAME = "bill_auto_apply"
 FALLBACK_OUTCOME = "fallback:invalid_bill"
-try:
-    APP_VERSION = importlib.metadata.version("ladle")
-except importlib.metadata.PackageNotFoundError:  # pragma: no cover - not installed
-    APP_VERSION = "0.0.0"
+APP_VERSION = __version__  # shared with other server-written events (B1)
 
 
 class IntakeError(ValueError):
