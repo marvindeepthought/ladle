@@ -38,6 +38,7 @@ from fastapi.responses import (
 from app import __version__, alerts, backup, db, events, kitchen, kitchen_auth, llm
 from app.bot import intent as bot_intent
 from app.bot import poller as bot_poller
+from app.bot import replies as bot_replies
 from app.bot import telegram as bot_telegram
 
 
@@ -59,12 +60,15 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         return
     users = bot_poller.load_users(users_raw)
     client = bot_telegram.PTBClient(token)
-    # Intent (B2, tech-design 8.3) needs the model key; without it every message gets the
-    # "can't read messages" reply and slash commands (B4) still work.
+    # Intent (B2, tech-design 8.2) needs the model key; without it the first message gets the
+    # "can't read messages" reply and slash commands still work (B4, 8.5).
     model = llm.LLM(path, llm.make_client()) if os.environ.get("ANTHROPIC_API_KEY") else None
-    intent = bot_intent.Intent(path, model, client)
+    holder: list[bot_poller.Poller] = []
+    reads = bot_replies.Reads(path, client, dropped=lambda: holder[0].dropped if holder else 0)
+    intent = bot_intent.Intent(path, model, client, handlers=reads.handlers(), commands=reads)
     stop = asyncio.Event()
     poller = bot_poller.Poller(path, client, users, on_text=intent.on_text)
+    holder.append(poller)
     task = asyncio.create_task(poller.run(stop))
     # Alerts every 15 minutes beside the poller until the scheduler exists (A1, 11.2).
     alerts_task = asyncio.create_task(alerts.run_loop(path, client, users, stop))

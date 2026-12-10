@@ -27,10 +27,11 @@ from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
-from app import __version__, clock, db, events
+from app import __version__, alerts, clock, db, events
 from app.bot import actions
 from app.bot.actions import ACTIONS, FIELD_TYPES, Choice, Rejected
 from app.bot.poller import Incoming
+from app.bot.replies import Reads, parse_command
 from app.bot.telegram import TelegramClient
 from app.llm import LLM, CapExceeded, LLMError
 
@@ -43,6 +44,7 @@ TOOL_NAME = "choose_action"
 QUESTION_MAX = 200
 PENDING_FOR = timedelta(minutes=30)  # [guess], same as a proposal's life (prd 4.2)
 HELP_AFTER = 3  # the 3rd unclear turn in a row lists what the bot can do (prd 4.2)
+MODEL_DOWN_AGAIN = timedelta(hours=3)  # [guess] B4, tech-design 8.5: say "model down" again
 
 CLARIFY = 'Sorry, I didn\'t get that. Could you say it another way, like "skip Friday" or "what\'s for dinner"?'  # noqa: E501
 CLARIFY_DATE = (
@@ -66,6 +68,7 @@ ACTION_INVALID = "invalid"
 ACTION_UNCLEAR = "unclear"
 ACTION_MODEL_UNAVAILABLE = "model_unavailable"
 ACTION_MODEL_ERROR = "model_error"
+ACTION_LOOP_GUARD = "loop_guard"  # B4: refused by the 50-an-hour guard (8.5)
 
 _CLARIFY_BY_REASON = {"date_window": CLARIFY_DATE, "unknown_ref": CLARIFY_REF}
 
@@ -201,6 +204,7 @@ class Intent:
         client: TelegramClient,
         *,
         handlers: Mapping[str, Handler] | None = None,
+        commands: Reads | None = None,
     ) -> None:
         self.db_path = db_path
         self.llm = llm
@@ -210,6 +214,9 @@ class Intent:
         if unknown:
             raise ValueError(f"handlers for unknown actions: {sorted(unknown)}")
         self._pending: dict[str, _Pending] = {}
+        self.commands = commands
+        # Model down, said once (B4, 8.5): when each role was last told; in memory only.
+        self._down_told: dict[str, datetime] = {}
 
     # ------------------------------------------------------------------ the handler
 
@@ -221,12 +228,26 @@ class Intent:
             pending = None
             del self._pending[role]
         outcome = _Outcome(action=ACTION_UNCLEAR)
+        command = parse_command(incoming.text) if self.commands is not None else None
+        if command is not None and self.commands is not None:
+            # Slash commands never reach the model (B4, 8.5): no run, no call, no guard.
+            self._pending.pop(role, None)
+            try:
+                result = await self.commands.run_command(incoming, *command)
+                outcome.action, outcome.fields_ok = result.action, result.fields_ok
+            finally:
+                self._record(incoming, outcome)
+            return
         run_id: int | None = None
         try:
             if self.llm is None:
                 outcome.action = ACTION_MODEL_UNAVAILABLE
                 outcome.run_outcome = "cap"
-                await self._send(incoming, MODEL_DOWN)
+                await self._model_down(incoming)
+                return
+            if self._loop_guard():
+                outcome.action = ACTION_LOOP_GUARD
+                await self._model_down(incoming)
                 return
             run_id = self.llm.start_run(RUN_KIND)
             await self._decide(self.llm, incoming, today, pending, run_id, outcome)
@@ -265,13 +286,14 @@ class Intent:
             )
         except CapExceeded:
             outcome.action, outcome.run_outcome = ACTION_MODEL_UNAVAILABLE, "cap"
-            await self._send(incoming, MODEL_DOWN)
+            await self._model_down(incoming)
             return
         except LLMError as exc:
             log.warning("bot intent call failed: %s", type(exc).__name__)
             outcome.action, outcome.run_outcome = ACTION_MODEL_ERROR, "error"
-            await self._send(incoming, MODEL_DOWN)
+            await self._model_down(incoming)
             return
+        self._down_told.clear()  # the model is back, for both roles (8.5)
 
         blocks = [b for b in result.message.content if getattr(b, "type", None) == "tool_use"]
         stop = getattr(result.message, "stop_reason", None)
@@ -369,6 +391,30 @@ class Intent:
         else:
             self._pending[role] = _Pending(question, incoming.text, clock.now(), turn)
         await self._send(incoming, question)
+
+    # ------------------------------------------------------------------ model down (B4)
+
+    async def _model_down(self, incoming: Incoming) -> None:
+        """Say MODEL_DOWN once per role per outage, again after MODEL_DOWN_AGAIN (8.5)."""
+        role, now = incoming.user.role, clock.now()
+        last = self._down_told.get(role)
+        if last is not None and now - last < MODEL_DOWN_AGAIN:
+            return
+        self._down_told[role] = now
+        await self._send(incoming, MODEL_DOWN)
+
+    def _loop_guard(self) -> bool:
+        """True when 50 bot model calls were made in the last hour (G10); raises bot_loop."""
+        conn = db.connect(self.db_path)
+        try:
+            if alerts.bot_calls_last_hour(conn) < alerts.BOT_LOOP_LIMIT:
+                return False
+            with conn:
+                alerts.raise_alert(conn, alerts.BOT_LOOP, alerts.fixed_message(alerts.BOT_LOOP))
+            log.warning("bot loop guard: model call refused")
+            return True
+        finally:
+            conn.close()
 
     # ------------------------------------------------------------------ io
 
