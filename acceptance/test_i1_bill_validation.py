@@ -43,8 +43,8 @@ Interface contract (tech-design 6.2, added in commit aa19278), as the tests use 
                    purchase whose intake_extracted server_ts is >= 24 h before clock.now(),
                    with an intake_confirmed event (how auto_24h, device_role system);
                    confirmed_at stays NULL. When it applies at least one: one `runs` row
-                   (kind bill_auto_apply, cap_usd 0) and one fallback_notices row for it
-                   (reasons ["invalid_bill"], sent_at NULL). Nothing to apply: no rows.
+                   (kind bill_auto_apply, cap_usd 0, outcome 'fallback:invalid_bill'); no
+                   fallback_notices row (P5 writes it when it sends). Nothing to apply: no rows.
                    Twice: each bill applied once.
                    None of these functions commits; the caller owns the transaction.
 
@@ -227,7 +227,7 @@ def _events_for(conn: sqlite3.Connection, event_type: str, pid: int) -> list[dic
 def _auto_runs(conn: sqlite3.Connection) -> list[dict[str, Any]]:
     return _rows(
         conn,
-        "SELECT id, kind, cap_usd FROM runs WHERE kind = 'bill_auto_apply' ORDER BY id",
+        "SELECT id, kind, cap_usd, outcome FROM runs WHERE kind = 'bill_auto_apply' ORDER BY id",
     )
 
 
@@ -571,16 +571,15 @@ def test_i6_invalid_bill_waits_then_applies_after_24h(env: Env) -> None:
         runs = _auto_runs(conn)
         assert len(runs) == 1, f"I6: expected one bill_auto_apply runs row, got {runs}"
         assert runs[0]["cap_usd"] == 0
+        assert runs[0]["outcome"] == "fallback:invalid_bill", f"I6: runs outcome {runs[0]}"
         n_calls = conn.execute(
             "SELECT COUNT(*) FROM llm_calls WHERE run_id = ?", (runs[0]["id"],)
         ).fetchone()[0]
         assert n_calls == 0, "I6: the 24 h apply makes no model call"
 
-        notices = _notices(conn)
-        assert len(notices) == 1, f"I6: expected one fallback notice, got {notices}"
-        assert notices[0]["run_id"] == runs[0]["id"]
-        assert json.loads(notices[0]["reasons"]) == ["invalid_bill"]
-        assert notices[0]["sent_at"] is None, "I6: P5 sends it; the job only queues it"
+        assert _notices(conn) == [], (
+            "I6: the job writes no fallback_notices row; P5 writes it when it sends"
+        )
 
     # Running again applies nothing twice and writes no second run or notice.
     _run_auto_apply(env, UPLOADED_AT + timedelta(hours=25))
@@ -588,7 +587,7 @@ def test_i6_invalid_bill_waits_then_applies_after_24h(env: Env) -> None:
         assert len(_pantry_for(conn, pid)) == 2, "I6: a second run applied the bill again"
         assert len(_events_for(conn, "intake_confirmed", pid)) == 1
         assert len(_auto_runs(conn)) == 1
-        assert len(_notices(conn)) == 1
+        assert _notices(conn) == []
 
 
 def test_i6_only_unconfirmed_live_invalid_bills_are_auto_applied(env: Env) -> None:
@@ -628,7 +627,7 @@ def test_i6_only_unconfirmed_live_invalid_bills_are_auto_applied(env: Env) -> No
         assert _purchase(conn, dupe)["state"] == "extracted"
         assert _purchase(conn, removed)["state"] == "invalid"
         assert len(_auto_runs(conn)) == 1, "I6: one run row per job run, however many bills"
-        assert len(_notices(conn)) == 1
+        assert _notices(conn) == []
 
 
 def test_i6_nothing_to_apply_writes_nothing(env: Env) -> None:
