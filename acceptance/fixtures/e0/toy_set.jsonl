@@ -1,0 +1,6 @@
+{"id": "c01", "held_out": false, "text": "E0CASETEXT c01 synthetic question", "expected": "yes", "note": "E0CASEFIELD alpha"}
+{"id": "h01", "held_out": true, "text": "E0CASETEXT h01 synthetic question", "expected": "yes", "note": "E0CASEFIELD bravo"}
+{"id": "c02", "held_out": false, "text": "E0CASETEXT c02 synthetic question", "expected": "no", "note": "E0CASEFIELD charlie"}
+{"id": "c03", "held_out": false, "text": "E0CASETEXT c03 synthetic question", "expected": "yes", "note": "E0CASEFIELD delta"}
+{"id": "h02", "held_out": true, "text": "E0CASETEXT h02 synthetic question", "expected": "no", "note": "E0CASEFIELD echo"}
+{"complete": true}

@@ -1,0 +1,481 @@
+"""Eval runner (E0, issue #15; contract in specs/tech-design.md 16.7).
+
+Runs one step's eval set through `app/llm.py` under the caps.yaml cap and writes a report with
+the run ID, commit, prompt hash, scores and case IDs, never case text. Paid: run only in a
+Claude eval session after Kirushanth asks (CLAUDE.md), with the test key. CI never runs it
+against a real client.
+
+    python evals/run.py --step <name> [--sets-dir DIR] [--held-out] [--cap USD] [--check]
+"""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import math
+import os
+import re
+import secrets
+import subprocess
+import sys
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
+
+REPO = Path(__file__).resolve().parents[1]
+if str(REPO) not in sys.path:
+    sys.path.insert(0, str(REPO))
+
+from app import db as app_db  # noqa: E402
+from app import llm as app_llm  # noqa: E402
+
+SETS_ENV = "LADLE_EVALS_DIR"
+KEY_ENV = "LADLE_TEST_ANTHROPIC_KEY"  # the test key only; ANTHROPIC_API_KEY is never read
+DEFAULT_CAPS = REPO / "evals" / "caps.yaml"
+DEFAULT_BARS = REPO / "evals" / "bars.yaml"
+
+EXIT_OK = 0
+EXIT_REFUSED = 2
+EXIT_STOPPED = 3
+
+
+@dataclass(frozen=True)
+class Case:
+    id: str
+    held_out: bool
+    data: Mapping[str, Any]
+
+
+class CaseCall:
+    """The only way a step reaches the model: `LLM.call` with the step's purpose and prompt."""
+
+    def __init__(self, llm: app_llm.LLM, *, purpose: str, prompt: str, run_id: int) -> None:
+        self._llm = llm
+        self._purpose = purpose
+        self._prompt = prompt
+        self._run_id = run_id
+        self.stopped: str | None = None  # set when a call hit a cap, even if the step caught it
+
+    def __call__(
+        self,
+        messages: Sequence[Mapping[str, Any]],
+        tools: Sequence[Mapping[str, Any]] | None = None,
+        tool_choice: Mapping[str, Any] | None = None,
+        output_format: Mapping[str, Any] | None = None,
+    ) -> app_llm.LLMResult:
+        if self.stopped:
+            raise app_llm.CapExceeded("eval run already stopped by a cap")
+        try:
+            return self._llm.call(
+                purpose=self._purpose,
+                run_id=self._run_id,
+                prompt=self._prompt,
+                messages=messages,
+                tools=tools,
+                tool_choice=tool_choice,
+                output_format=output_format,
+            )
+        except app_llm.CapExceeded as exc:
+            self.stopped = "spend_limit" if isinstance(exc, app_llm.SpendLimitReached) else "cap"
+            raise
+
+
+@dataclass(frozen=True)
+class Step:
+    name: str
+    purpose: str
+    prompt: str
+    set_file: str
+    metrics: tuple[str, ...]
+    run_case: Callable[[CaseCall, Case], Any]
+    score_case: Callable[[Case, Any], Mapping[str, bool]]
+
+
+# Each eval issue (E1, E2, ...) registers its step here. Empty in E0.
+STEPS: Mapping[str, Step] = {}
+
+
+class Refused(Exception):
+    """A check failed before anything was sent. The message is one line, never case text."""
+
+
+@dataclass(frozen=True)
+class EvalSet:
+    path: Path
+    sha256: str
+    cases: list[Case]  # every case, held out included, in file order
+
+    @property
+    def held_out_count(self) -> int:
+        return sum(1 for c in self.cases if c.held_out)
+
+
+# --- Config files (tiny readers for the two locked YAML files; no YAML dependency) ----------
+
+_KEY_LINE = re.compile(r"^([A-Za-z_][A-Za-z0-9_]*)\s*:(.*)$")
+
+
+def _strip_comment(text: str) -> str:
+    return text.split("#", 1)[0].strip()
+
+
+def read_run_caps(path: Path) -> dict[str, float]:
+    """The `per_run_usd` block of caps.yaml: `  name: number` lines."""
+    try:
+        lines = path.read_text(encoding="utf-8").splitlines()
+    except OSError:
+        raise Refused(f"cannot read caps file {path}") from None
+    caps: dict[str, float] = {}
+    inside = False
+    found = False
+    for number, raw in enumerate(lines, 1):
+        if not raw.strip() or raw.lstrip().startswith("#"):
+            continue
+        indented = raw[0] in " \t"
+        if not indented:
+            match = _KEY_LINE.match(raw)
+            inside = bool(match and match.group(1) == "per_run_usd")
+            if inside:
+                found = True
+                if _strip_comment(match.group(2) if match else ""):
+                    raise Refused(f"caps file line {number}: per_run_usd must be a block")
+            continue
+        if not inside:
+            continue
+        match = _KEY_LINE.match(raw.strip())
+        if not match:
+            raise Refused(f"caps file line {number}: expected `name: number`")
+        try:
+            value = float(_strip_comment(match.group(2)))
+        except ValueError:
+            raise Refused(f"caps file line {number}: cap is not a number") from None
+        if not math.isfinite(value) or value <= 0:
+            raise Refused(f"caps file line {number}: cap must be above 0")
+        caps[match.group(1)] = value
+    if not found:
+        raise Refused("caps file has no per_run_usd block")
+    return caps
+
+
+def read_bar_steps(path: Path) -> set[str]:
+    """Top-level keys of bars.yaml: the steps with a locked bar."""
+    try:
+        lines = path.read_text(encoding="utf-8").splitlines()
+    except OSError:
+        raise Refused(f"cannot read bars file {path}") from None
+    keys = set()
+    for raw in lines:
+        if raw and raw[0] not in " \t#":
+            match = _KEY_LINE.match(raw)
+            if match:
+                keys.add(match.group(1))
+    return keys
+
+
+# --- Set file -------------------------------------------------------------------------------
+
+
+def load_set(path: Path) -> EvalSet:
+    """Read and check a JSONL set. Errors name the line number only, never its content."""
+    try:
+        data = path.read_bytes()
+    except FileNotFoundError:
+        raise Refused(f"set file not found: {path.name}") from None
+    except OSError:
+        raise Refused(f"cannot read set file: {path.name}") from None
+    try:
+        text = data.decode("utf-8")
+    except UnicodeDecodeError:
+        raise Refused("set file is not UTF-8") from None
+
+    numbered = [(n, line) for n, line in enumerate(text.splitlines(), 1) if line.strip()]
+    if not numbered:
+        raise Refused("set file is empty")
+    *body, (last_number, last_line) = numbered
+    try:
+        marker = json.loads(last_line)
+    except ValueError:
+        marker = None
+    if marker != {"complete": True}:
+        raise Refused(
+            f'set file has no {{"complete": true}} marker as its last line ({last_number})'
+        )
+
+    cases: list[Case] = []
+    seen: set[str] = set()
+    for number, line in body:
+        try:
+            obj = json.loads(line)
+        except ValueError:
+            raise Refused(f"set file line {number}: not JSON") from None
+        if not isinstance(obj, dict):
+            raise Refused(f"set file line {number}: not a JSON object")
+        if obj == {"complete": True}:
+            raise Refused(f"set file line {number}: complete marker before the last line")
+        case_id = obj.get("id")
+        if not isinstance(case_id, str) or not case_id:
+            raise Refused(f"set file line {number}: id missing or not a non-empty string")
+        if case_id in seen:
+            raise Refused(f"set file line {number}: duplicate id")
+        held_out = obj.get("held_out")
+        if not isinstance(held_out, bool):
+            raise Refused(f"set file line {number}: held_out missing or not true/false")
+        seen.add(case_id)
+        fields = {k: v for k, v in obj.items() if k not in ("id", "held_out")}
+        cases.append(Case(case_id, held_out, fields))
+    return EvalSet(path, hashlib.sha256(data).hexdigest(), cases)
+
+
+# --- Git ------------------------------------------------------------------------------------
+
+
+def _git(*args: str) -> str | None:
+    try:
+        done = subprocess.run(  # noqa: S603
+            ["git", *args],  # noqa: S607
+            cwd=REPO,
+            capture_output=True,
+            text=True,
+            check=True,
+            timeout=30,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return done.stdout
+
+
+def git_state() -> tuple[str | None, bool]:
+    head = _git("rev-parse", "HEAD")
+    if head is None:
+        return None, False
+    status = _git("status", "--porcelain")
+    return head.strip(), bool(status and status.strip())
+
+
+# --- Run ------------------------------------------------------------------------------------
+
+
+def _parser() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(prog="evals/run.py", description="Ladle eval runner (E0).")
+    p.add_argument("--step", required=True)
+    p.add_argument("--sets-dir", type=Path)
+    p.add_argument("--held-out", action="store_true")
+    p.add_argument("--cap", type=float)
+    p.add_argument("--db", type=Path)
+    p.add_argument("--out", type=Path)
+    p.add_argument("--caps", type=Path, default=DEFAULT_CAPS)
+    p.add_argument("--bars", type=Path, default=DEFAULT_BARS)
+    p.add_argument("--check", action="store_true")
+    return p
+
+
+@dataclass(frozen=True)
+class Plan:
+    step: Step
+    cap: float
+    prompt: app_llm.Prompt
+    eval_set: EvalSet
+    out_dir: Path
+    db_path: Path
+
+
+def _plan(args: argparse.Namespace, steps: Mapping[str, Step]) -> Plan:
+    name = args.step
+    step = steps.get(name)
+    if step is None:
+        raise Refused(f"step {name!r} is not registered in evals/run.py")
+    run_caps = read_run_caps(args.caps)
+    if name not in run_caps:
+        raise Refused(f"step {name!r} has no per_run_usd cap in the caps file")
+    if name not in read_bar_steps(args.bars):
+        raise Refused(f"step {name!r} has no locked bar in the bars file; stop and report")
+    limit = run_caps[name]
+    cap = limit
+    if args.cap is not None:
+        if not math.isfinite(args.cap) or args.cap <= 0:
+            raise Refused("--cap must be above 0")
+        if args.cap > limit:
+            raise Refused(
+                f"--cap {args.cap} is above the caps file value {limit}; it can only lower it"
+            )
+        cap = args.cap
+    if step.purpose not in app_llm.PURPOSES:
+        raise Refused(f"step {name!r} names an unknown purpose")
+    if not step.metrics:
+        raise Refused(f"step {name!r} declares no metrics")
+
+    sets_dir = args.sets_dir
+    if sets_dir is None:
+        env = os.environ.get(SETS_ENV, "").strip()
+        sets_dir = Path(env) if env else None
+    if sets_dir is None:
+        raise Refused(f"no sets dir: pass --sets-dir or set {SETS_ENV}")
+    if not sets_dir.is_dir():
+        raise Refused("sets dir does not exist")
+    eval_set = load_set(sets_dir / step.set_file)
+
+    try:
+        prompt = app_llm.load_prompt(step.prompt)
+    except ValueError:
+        raise Refused(f"prompt file app/prompts/{step.prompt}.md is missing or misnamed") from None
+
+    out_dir = args.out if args.out is not None else sets_dir / "reports"
+    db_path = args.db if args.db is not None else out_dir / "evals.db"
+    return Plan(step, cap, prompt, eval_set, out_dir, db_path)
+
+
+def _stamp(at: datetime) -> str:
+    return at.astimezone(UTC).isoformat(timespec="seconds")
+
+
+def _slice(passed: int, total: int) -> dict[str, Any]:
+    return {"passed": passed, "total": total, "rate": (passed / total) if total else None}
+
+
+def _make_client() -> Any:
+    import anthropic
+
+    key = os.environ.get(KEY_ENV, "").strip()
+    if not key:
+        raise Refused(f"{KEY_ENV} is not set (evals use the test key only)")
+    return anthropic.Anthropic(api_key=key, max_retries=0, timeout=120.0)
+
+
+def _execute(plan: Plan, client: Any, held_out: bool, now: Callable[[], datetime]) -> int:
+    step = plan.step
+    cases = [c for c in plan.eval_set.cases if held_out or not c.held_out]
+    commit, dirty = git_state()
+
+    plan.out_dir.mkdir(parents=True, exist_ok=True)
+    plan.db_path.parent.mkdir(parents=True, exist_ok=True)
+    app_db.migrate(plan.db_path)
+    llm = app_llm.LLM(plan.db_path, client, now=now)
+
+    started = now()
+    run_id = f"eval-{started.astimezone(UTC):%Y%m%dT%H%M%SZ}-{secrets.token_hex(4)}"
+    llm_run_id = llm.start_run("eval", cap_usd=plan.cap)
+    call = CaseCall(llm, purpose=step.purpose, prompt=step.prompt, run_id=llm_run_id)
+
+    ran: list[Case] = []
+    not_run: list[str] = []
+    errors: dict[str, str] = {}
+    passes: dict[str, dict[str, bool]] = {}
+    stopped: str | None = None
+    try:
+        for index, case in enumerate(cases):
+            try:
+                output = step.run_case(call, case)
+                result = step.score_case(case, output)
+                if set(result) != set(step.metrics):
+                    raise ValueError("score_case returned other metrics than the step declares")
+                outcome = {m: result[m] is True for m in step.metrics}
+            except app_llm.CapExceeded as exc:
+                call.stopped = call.stopped or (
+                    "spend_limit" if isinstance(exc, app_llm.SpendLimitReached) else "cap"
+                )
+            except Exception as exc:  # a case error fails that case on every metric; go on
+                errors[case.id] = type(exc).__name__
+                outcome = dict.fromkeys(step.metrics, False)
+            if call.stopped:  # also when the step caught CapExceeded and fell back
+                stopped = call.stopped
+                errors.pop(case.id, None)
+                not_run = [c.id for c in cases[index:]]
+                break
+            passes[case.id] = outcome
+            ran.append(case)
+    except BaseException:
+        llm.end_run(llm_run_id, "interrupted")
+        raise
+
+    llm.end_run(llm_run_id, "stopped" if stopped else "ok")
+    ended = now()
+
+    slices: dict[str, list[Case]] = {"all": ran}
+    if held_out:
+        slices["tuning"] = [c for c in ran if not c.held_out]
+        slices["held_out"] = [c for c in ran if c.held_out]
+    scores = {
+        m: {
+            name: _slice(sum(passes[c.id][m] for c in group), len(group))
+            for name, group in slices.items()
+        }
+        for m in step.metrics
+    }
+    failed = {m: [c.id for c in ran if not passes[c.id][m]] for m in step.metrics}
+
+    conn = app_db.connect(plan.db_path)
+    try:
+        row = conn.execute(
+            "SELECT COALESCE(SUM(cost_usd), 0) FROM llm_calls WHERE run_id = ?", (llm_run_id,)
+        ).fetchone()
+    finally:
+        conn.close()
+    cost = float(row[0])
+
+    report = {
+        "run_id": run_id,
+        "llm_run_id": llm_run_id,
+        "step": step.name,
+        "purpose": step.purpose,
+        "model": app_llm.PURPOSES[step.purpose].model,
+        "prompt": {"name": plan.prompt.name, "sha256": plan.prompt.sha256},
+        "commit": commit,
+        "dirty": dirty,
+        "held_out_included": held_out,
+        "set": {
+            "file": step.set_file,
+            "sha256": plan.eval_set.sha256,
+            "cases": len(plan.eval_set.cases),
+            "held_out": plan.eval_set.held_out_count,
+        },
+        "case_ids": [c.id for c in ran],
+        "not_run_case_ids": not_run,
+        "errors": errors,
+        "scores": scores,
+        "failed_case_ids": failed,
+        "cap_usd": plan.cap,
+        "cost_usd": cost,
+        "stopped": stopped,
+        "started_at": _stamp(started),
+        "ended_at": _stamp(ended),
+    }
+    path = plan.out_dir / f"{run_id}.json"
+    path.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
+
+    print(f"report {path}")
+    for m in step.metrics:
+        for name, s in scores[m].items():
+            print(f"{m} {name} {s['passed']}/{s['total']}")
+    print(f"cost_usd {cost:.4f} of cap {plan.cap:.2f}")
+    if stopped:
+        print(f"stopped: {stopped}; {len(not_run)} cases not run", file=sys.stderr)
+        return EXIT_STOPPED
+    return EXIT_OK
+
+
+def main(
+    argv: list[str],
+    *,
+    client: object | None = None,
+    steps: Mapping[str, Step] | None = None,
+    now: Callable[[], datetime] | None = None,
+) -> int:
+    args = _parser().parse_args(argv)
+    clock = now or (lambda: datetime.now(UTC))
+    try:
+        plan = _plan(args, STEPS if steps is None else steps)
+        if args.check:
+            print(f"cases {len(plan.eval_set.cases)}, held out {plan.eval_set.held_out_count}")
+            return EXIT_OK
+        real_client = client if client is not None else _make_client()
+    except Refused as exc:
+        print(f"refused: {exc}", file=sys.stderr)
+        return EXIT_REFUSED
+    return _execute(plan, real_client, args.held_out, clock)
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
