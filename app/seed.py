@@ -12,6 +12,7 @@ field, never the field's value, so a check run's output holds no catalog text be
 from __future__ import annotations
 
 import json
+import math
 import sqlite3
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -55,7 +56,8 @@ def _text(value: Any) -> bool:
 
 
 def _number(value: Any) -> bool:
-    return isinstance(value, int | float) and not isinstance(value, bool)
+    # Python's JSON parser accepts Infinity and NaN; neither is a quantity.
+    return isinstance(value, int | float) and not isinstance(value, bool) and math.isfinite(value)
 
 
 def _where(path: Path, n: int, name: str | None) -> str:
@@ -67,7 +69,8 @@ def _check_dish(path: Path, n: int, raw: Any, seen: set[str], out: Parsed) -> No
     if not isinstance(raw, dict):
         out.errors.append(f"{_where(path, n, None)}: entry is not an object")
         return
-    name = raw.get("name_en") if _text(raw.get("name_en")) else None
+    # Stored names are stripped, so compare and report the stripped name ("Foo " is "Foo").
+    name = raw["name_en"].strip() if _text(raw.get("name_en")) else None
     where = _where(path, n, name)
     problems: list[str] = []
 
@@ -114,10 +117,11 @@ def _check_dish(path: Path, n: int, raw: Any, seen: set[str], out: Parsed) -> No
         return
     # Checked above: slots and items are lists of text, gap a whole number (bool excluded,
     # since bool is an int subclass in Python and true/false is not a gap).
-    assert isinstance(slots, list) and isinstance(items, list) and isinstance(gap, int)  # noqa: S101
+    assert name is not None and isinstance(slots, list) and isinstance(items, list)  # noqa: S101
+    assert isinstance(gap, int)  # noqa: S101
     out.dishes.append(
         Dish(
-            name_en=raw["name_en"].strip(),
+            name_en=name,
             name_ta=raw["name_ta"].strip(),
             slots=list(dict.fromkeys(slots)),
             main_items=[i.strip() for i in items],
@@ -149,6 +153,8 @@ def _check_haul_entry(
     unknown = sorted(set(raw) - {"item", "qty", "unit"})
     if unknown:
         problems.append(f"{where}: unknown field {', '.join(unknown)}")
+    if not problems and any(e.item == raw["item"].strip() for e in out):
+        problems.append(f"{where}: item repeats an earlier entry in this file")
     if problems:
         errors.extend(problems)
         return

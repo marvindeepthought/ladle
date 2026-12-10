@@ -25,10 +25,6 @@ if str(_REPO_ROOT) not in sys.path:
 from app import db, seed  # noqa: E402
 
 
-def _count(n: int) -> str:
-    return f"{n} error" if n == 1 else f"{n} errors"
-
-
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("--check", action="store_true", help="validate only; write nothing")
@@ -40,8 +36,7 @@ def main(argv: list[str] | None = None) -> int:
         parsed = seed.check_files(paths)
         for line in parsed.errors:
             print(line)
-        # The contract fixes the zero case as `0 errors`; the plural reads naturally there.
-        print(_count(len(parsed.errors)) if parsed.errors else "0 errors")
+        print(f"{len(parsed.errors)} errors")  # always `<n> errors` (tech-design 4.1)
         return 1 if parsed.errors else 0
 
     try:
@@ -53,10 +48,11 @@ def main(argv: list[str] | None = None) -> int:
     if parsed.errors:
         for line in parsed.errors:
             print(line)
-        print(f"{_count(len(parsed.errors))}; nothing imported")
+        print(f"{len(parsed.errors)} errors; nothing imported")
         return 1
     haul = "unchanged" if parsed.haul is None else f"{len(parsed.haul)} entries"
-    print(f"imported {len(parsed.dishes)} dishes; usual haul {haul}")
+    dishes = len({d.name_en for d in parsed.dishes})
+    print(f"imported {dishes} dishes; usual haul {haul}")
     return 0
 
 

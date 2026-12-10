@@ -152,7 +152,7 @@ def test_check_rejects_gap_that_is_not_a_whole_number(tmp_path: Path, gap: Any) 
     assert seed.check_files([p]).errors
 
 
-@pytest.mark.parametrize("qty", [True, 0, -1, "1", None])
+@pytest.mark.parametrize("qty", [True, 0, -1, "1", None, float("inf"), float("nan")])
 def test_check_rejects_bad_qty(tmp_path: Path, qty: Any) -> None:
     p = _file(tmp_path, "h.json", {"usual_haul": [{"item": "x", "qty": qty, "unit": "kg"}]})
     assert seed.check_files([p]).errors
@@ -218,3 +218,22 @@ def test_failed_write_rolls_back(conn: sqlite3.Connection) -> None:
         seed.write(conn, parsed)
     assert conn.execute("SELECT COUNT(*) FROM dishes").fetchone() == (0,)
     assert not conn.in_transaction
+
+
+def test_names_differing_only_in_outer_spaces_are_duplicates(tmp_path: Path) -> None:
+    p = _file(tmp_path, "c.json", {"dishes": [DISH, {**DISH, "name_en": "Test Stew "}]})
+    errors = seed.check_files([p]).errors
+    assert len(errors) == 1 and "entry 2 (Test Stew): name_en repeats" in errors[0]
+
+
+def test_infinity_in_json_text_is_not_a_quantity(tmp_path: Path) -> None:
+    p = tmp_path / "h.json"
+    p.write_text('{"usual_haul": [{"item": "x", "qty": Infinity, "unit": "kg"}]}', "utf-8")
+    assert seed.check_files([p]).errors
+
+
+def test_repeated_haul_item_is_refused(tmp_path: Path) -> None:
+    entry = {"item": "x", "qty": 1, "unit": "kg"}
+    p = _file(tmp_path, "h.json", {"usual_haul": [entry, {**entry, "item": " x"}]})
+    errors = seed.check_files([p]).errors
+    assert len(errors) == 1 and "entry 2: item repeats" in errors[0]
