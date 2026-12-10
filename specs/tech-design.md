@@ -303,7 +303,7 @@ The contract the I2 tests are written against (prd 5.4 step 3, acceptance I3). N
 - **Events.** None of these is a household action on its own, so none writes an event. The bot actions that use them already have event types (prd 8.1): confirming a bill (`intake_confirmed`) and correcting a line (`line_corrected`, which is where a confirmed suggestion becomes an alias), written by I3 and B9 in the same transaction as `confirm_alias`.
 - **Cost.** About $0.01 per batch [estimate from 7.1: est = counted input × $2/MTok + 1,000 × $10/MTok]; a 25-line bill with every name new is one call, inside the `intake` run cap of $0.15.
 
-### 7.3 🆕 Audio clips: `tts.py` and `make_clips.py` (K4, issue #41)
+### 7.4 🆕 Audio clips: `tts.py` and `make_clips.py` (K4, issue #41)
 
 🆕 The contract the K4 tests are written against (prd 4.1, prd 7 "Tamil audio", section 10). A clip is made once per dish and voice and kept forever; the kitchen plays the chosen one (8.3). The TTS provider and voice are not chosen yet (section 15, item 1: the week-1 voice test), so this issue builds the provider interface, an offline provider and the household-recording fallback; a real provider client is a later change that needs Kirushanth's approval of its host and secret (gates.md).
 

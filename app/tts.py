@@ -1,4 +1,4 @@
-"""Audio clips for the kitchen screen (issue K4, tech-design 7.3).
+"""Audio clips for the kitchen screen (issue K4, tech-design 7.4).
 
 A clip is the dish's Tamil name spoken by a TTS provider, made once per dish and voice and
 kept forever (tech-design 10). The kitchen plays each dish's chosen clip (8.3). Clips live
@@ -71,7 +71,7 @@ class SilentProvider:
 
 
 # Name -> no-argument factory. A real provider (Sarvam or Google) is added after the voice
-# test, with its host and secret approved (tech-design 7.3, 10, 13).
+# test, with its host and secret approved (tech-design 7.4, 10, 13).
 PROVIDERS: dict[str, Callable[[], TTSProvider]] = {"silent": SilentProvider}
 
 

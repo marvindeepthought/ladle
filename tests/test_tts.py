@@ -1,4 +1,4 @@
-"""Builder's unit tests for app.tts (K4, tech-design 7.3), beyond the acceptance tests."""
+"""Builder's unit tests for app.tts (K4, tech-design 7.4), beyond the acceptance tests."""
 
 from __future__ import annotations
 

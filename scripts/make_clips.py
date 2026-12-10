@@ -1,4 +1,4 @@
-"""Make, record, choose and list the kitchen's audio clips (issue K4, tech-design 7.3).
+"""Make, record, choose and list the kitchen's audio clips (issue K4, tech-design 7.4).
 
     LADLE_DB_PATH=<db> python scripts/make_clips.py make --provider <name> --voice <v>
         [--voice <v> ...] [--dish <id> ...] [--max-new N]
