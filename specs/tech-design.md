@@ -201,6 +201,25 @@ The contract the F3 tests are written against. Callers outside `llm.py` use only
 | (no HTTP route) | Telegram user ID on the allow-list | bot actions, prd 5.7. Household routes /week, /add, /spend, /admin, /notes, /meals, /days, /plan and /h/ are removed |
 | GET /healthz | none | 200, or 503 when the kitchen heartbeat is stale in the 8 AM to 9 PM window; no data in the body |
 
+### 8.1 🆕 Bot poller interface (B1, issue #21)
+
+The contract the B1 tests are written against. The poller is the only way an update reaches the app; `app/bot/telegram.py` is the only module that imports `python-telegram-bot` (pinned 22.8 in B1; it needs httpx < 0.29, so the dev pin is httpx 0.28.1).
+
+- **Updates.** `app.bot.telegram.Update`, a frozen dataclass: `update_id: int`, `user_id: int | None`, `chat_id: int | None`, `chat_type: str | None` (Telegram's `private`, `group`, `supergroup`, `channel`), `text: str | None`, `sent_at: datetime | None` (aware, UTC), `voice: bool = False`, `photo: bool = False`, `callback_id: str | None = None`, `callback_data: str | None = None`. A button tap has `callback_id` set.
+- **Client.** `app.bot.telegram.TelegramClient`, a Protocol with three async methods: `get_updates(offset: int | None, timeout: int) -> list[Update]`, `send_message(chat_id: int, text: str) -> None`, `answer_callback(callback_id: str) -> None`. `PTBClient(token)` is the real one (`aclose()` to shut it); tests pass a fake that records calls.
+- **Users.** `app.bot.poller.BotUser(user_id, chat_id, role, admin, told_cook)`, frozen, `role` `k` or `w`. `load_users(raw: str) -> dict[int, BotUser]` reads the `BOT_USERS` secret: a JSON list of 1 or 2 objects with exactly those five keys; anything else (bad JSON, a missing or extra key, a role other than k or w, a repeated user or role) raises `ValueError` without echoing the value. IDs stay in memory only, never in the database, events or logs (prd 8.6).
+- **Poller.** `Poller(db_path, client, users, *, on_text=None, on_callback=None)`. `await poll_once(timeout=50) -> int` fetches one batch with `offset = last_update_id + 1` (None when `bot_offset` has no row), handles each update in order, and returns how many it fetched. `await run(stop: asyncio.Event)` repeats `poll_once` until `stop` is set; a client error is logged by type only and retried after a backoff. `poller.dropped` counts dropped updates. The database must already be migrated (F1 startup does it).
+- **Per update, in order:**
+  1. Allowed only if `user_id` is in `users`, `chat_type == "private"`, and `chat_id` equals that user's `chat_id`. Anything else is dropped: no message, no callback answer, no handler call, no model call, no `bot_messages` row; only `dropped` goes up (B1, G3).
+  2. An update whose `update_id` already has a `bot_messages` row is skipped (replay after a crash).
+  3. A button tap is answered at once with `answer_callback`, then passed to `on_callback(user, callback_data)`. No row is stored.
+  4. A voice note gets `VOICE_REPLY` ("I can't hear voice notes yet, please type.", prd 4.2). Anything else without text (photo, sticker) gets `TEXT_ONLY_REPLY` until I3 takes bill photos. No row, no handler.
+  5. Text whose Tamil-script letters outnumber its Latin letters gets `ENGLISH_PLEASE` and goes no further; its row is stored (G8; prd 4.2: English in, dish names typed in English letters, so mixed text such as "swap to ரசம்" is passed on).
+  6. Text longer than `MAX_TEXT_CHARS` (1,000) is cut to its first 1,000 characters and `CUT_NOTE` is sent before anything else happens to it (G7, parser part; B2 makes the one model call).
+  7. The row is stored in `bot_messages` (`update_id`, `role`, `text` as cut, `sent_at`, `received_at` from `clock.now()`, `action` NULL), then `on_text(Incoming)` runs. `Incoming` is a frozen dataclass: `update_id`, `bot_message_id` (the row's id), `user`, `text`, `truncated: bool`, `sent_at`. B2 plugs intent in here; with no handler nothing more happens.
+  8. The offset (`bot_offset.last_update_id`) is saved after each update, including dropped ones and ones whose handler raised (logged by type only), so one bad update can't jam the queue.
+- **Startup.** `app.main` starts the poller as a background task only when both `TELEGRAM_BOT_TOKEN` and `BOT_USERS` are set, and stops it on shutdown. With either unset (CI, local, before go-live) no poller runs. Not built here: the single-machine lease row (section 1); `fly.toml` runs one machine until then.
+
 ## 9. Auth, privacy and security
 
 - No user accounts (as the brief says): the kitchen has a secret link (long random value in Fly secrets) that sets an HttpOnly, Secure, SameSite=Lax cookie. Rotating it logs the kitchen out; that is the revoke.
