@@ -1,0 +1,53 @@
+name: kitchen-e2e
+
+# Kitchen browser checks (K2, tech-design 8.2): Python Playwright drives the Google Chrome
+# already on GitHub's Ubuntu runner, so no browser is downloaded and no new host is used.
+# Runs only when the kitchen could have changed.
+on:
+  pull_request:
+    paths:
+      - "app/**"
+      - "migrations/**"
+      - "acceptance/e2e/**"
+      - "acceptance/fixtures/k2/**"
+      - "tests/e2e/**"
+      - "pyproject.toml"
+      - ".github/workflows/kitchen-e2e.yml"
+  push:
+    branches: [main]
+    paths:
+      - "app/**"
+      - "migrations/**"
+      - "acceptance/e2e/**"
+      - "acceptance/fixtures/k2/**"
+      - "tests/e2e/**"
+      - "pyproject.toml"
+      - ".github/workflows/kitchen-e2e.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: kitchen-e2e-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  kitchen-e2e:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: pyproject.toml
+      - run: pip install -e ".[dev]"
+      - name: Kitchen E2E
+        run: |
+          LADLE_E2E_BROWSER="$(command -v google-chrome)"
+          test -n "$LADLE_E2E_BROWSER" || { echo "no google-chrome on the runner"; exit 1; }
+          export LADLE_E2E_BROWSER
+          pytest acceptance/e2e tests/e2e -q
