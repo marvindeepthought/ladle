@@ -13,9 +13,12 @@ scheduled run, or a replay started while the same job runs, should not run it tw
 from __future__ import annotations
 
 import importlib
+import logging
 import threading
 from collections.abc import Callable
 from pathlib import Path
+
+log = logging.getLogger(__name__)
 
 Job = Callable[[Path], None]
 
@@ -24,7 +27,7 @@ JOBS: dict[str, Job] = {}
 # Modules that add entries to JOBS when imported; each job issue appends its own (P3 adds
 # the planner's module). `load_all` imports them, so the scheduler and the replay tool see
 # every job without importing the modules themselves.
-JOB_MODULES: tuple[str, ...] = ("app.backup", "app.intake")
+JOB_MODULES: tuple[str, ...] = ("app.backup", "app.intake", "app.alerts")
 
 _locks: dict[str, threading.Lock] = {}
 _locks_guard = threading.Lock()
@@ -61,6 +64,21 @@ def run(name: str, db_path: Path) -> None:
     if not lock.acquire(blocking=False):
         raise JobBusy(name)
     try:
-        fn(db_path)
+        try:
+            fn(db_path)
+        except Exception as exc:
+            _record(name, db_path, exc)
+            raise
+        _record(name, db_path, None)
     finally:
         lock.release()
+
+
+def _record(name: str, db_path: Path, error: Exception | None) -> None:
+    """Raise or clear `job_failed:<name>` (A1, tech-design 11.2); never hides the job's error."""
+    try:
+        from app import alerts  # imported here: alerts registers itself in JOBS
+
+        alerts.record_job_result(db_path, name, error)
+    except Exception as exc:  # noqa: BLE001 (log by type only)
+        log.warning("job_failed alert not written for %s: %s", name, type(exc).__name__)

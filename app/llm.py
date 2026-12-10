@@ -18,6 +18,7 @@ response text, so household text can't leak into the cost log.
 from __future__ import annotations
 
 import hashlib
+import logging
 import os
 import re
 import sqlite3
@@ -330,6 +331,7 @@ class LLM:
                     error = _describe(exc, status)
                     self._log(attempt, None, est, ok=False, error=error, ms=latency)
                     if kind == "spend_limit":
+                        self._raise_spend_alert()
                         raise SpendLimitReached(f"API spend limit (HTTP {status})") from exc
                     if kind == "overloaded" and try_number == 1:
                         continue
@@ -354,6 +356,17 @@ class LLM:
     def _connect(self) -> sqlite3.Connection:
         return db.connect(self._db_path)
 
+    def _raise_spend_alert(self) -> None:
+        """Raise the `spend_limit` alert (A1, tech-design 11.2); never hides the API error."""
+        try:
+            from app import alerts  # imported here: alerts imports this module
+
+            alerts.record_spend_limit(self._db_path)
+        except Exception as exc:  # noqa: BLE001 (log by type only)
+            logging.getLogger(__name__).warning(
+                "spend_limit alert not written: %s", type(exc).__name__
+            )
+
     def _require_run(self, run_id: int) -> None:
         conn = self._connect()
         try:
@@ -372,6 +385,7 @@ class LLM:
                 kind, status = _classify(exc)
                 self._log_refusal(attempt, f"count_tokens {_describe(exc, status)}")
                 if kind == "spend_limit":
+                    self._raise_spend_alert()
                     raise SpendLimitReached(f"API spend limit (HTTP {status})") from exc
                 if kind == "overloaded" and try_number == 1:
                     continue

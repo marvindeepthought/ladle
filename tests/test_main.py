@@ -45,7 +45,8 @@ def test_every_route_declares_roles() -> None:
 
 def test_no_mounts() -> None:
     """K1: app-wide dependencies (enforce_route_roles) don't run on mounted sub-apps, so a
-    mount would skip default deny. Whoever adds one (K2 static files) must cover it first."""
+    mount would skip default deny. K2 serves its CSS and script inline and its media through
+    kitchen routes, so no mount is needed; a later one must be covered first."""
     from starlette.routing import Mount
 
     mounts = [str(getattr(r, "path", "")) for r in app.routes if isinstance(r, Mount)]

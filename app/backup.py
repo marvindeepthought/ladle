@@ -42,7 +42,7 @@ from app import clock, db, jobs
 
 DIR_ENV = "LADLE_BACKUP_DIR"
 RESTORE_ENV = "LADLE_RESTORE"
-# Names as `fly storage create` sets them on the app [guess, unverified: docs host blocked].
+# Names `fly storage create` set on the app (verified 10 Dec; it also sets AWS_REGION).
 BUCKET_ENV = ("BUCKET_NAME", "AWS_ENDPOINT_URL_S3", "AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY")
 
 DB_MEMBER = "ladle.db"
