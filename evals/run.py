@@ -21,7 +21,7 @@ import subprocess
 import sys
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from pathlib import Path
 from typing import Any
 
@@ -31,6 +31,7 @@ if str(REPO) not in sys.path:
 
 from app import db as app_db  # noqa: E402
 from app import llm as app_llm  # noqa: E402
+from app import notes as app_notes  # noqa: E402
 
 SETS_ENV = "LADLE_EVALS_DIR"
 KEY_ENV = "LADLE_TEST_ANTHROPIC_KEY"  # the test key only; ANTHROPIC_API_KEY is never read
@@ -94,8 +95,64 @@ class Step:
     score_case: Callable[[Case, Any], Mapping[str, bool]]
 
 
-# Each eval issue (E1, E2, ...) registers its step here. Empty in E0.
-STEPS: Mapping[str, Step] = {}
+# --- note_parse (P6, tech-design 6.4) -------------------------------------------------------------
+# A case is one note: the model's parse and the keyword baseline are both scored on type and date.
+
+
+def _note_inputs(case: Case) -> tuple[str, date, list[str], dict[int, str]]:
+    data = case.data
+    text = data.get("text")
+    if not isinstance(text, str) or not text.strip():
+        raise ValueError("case field text must be a non-empty string")
+    today_raw = data.get("today")
+    if not isinstance(today_raw, str):
+        raise ValueError("case field today must be YYYY-MM-DD")
+    today = date.fromisoformat(today_raw)
+    items, dishes = data.get("items"), data.get("dishes")
+    if not isinstance(items, list) or not all(isinstance(i, str) for i in items):
+        raise ValueError("case field items must be a list of strings")
+    if not isinstance(dishes, list) or not all(isinstance(d, str) for d in dishes):
+        raise ValueError("case field dishes must be a list of strings")
+    return text, today, items, {i + 1: name for i, name in enumerate(dishes)}
+
+
+def _note_case(call: CaseCall, case: Case) -> dict[str, Any]:
+    text, today, items, dishes = _note_inputs(case)
+    model = app_notes.parse_note(call, text, today, items=items, dishes=dishes)
+    keyword = app_notes.keyword_parse(text, today, items=items, dishes=dishes)
+    return {"model": model, "keyword": keyword}
+
+
+def _note_score(case: Case, output: Any) -> Mapping[str, bool]:
+    expected = case.data.get("expected")
+    if not isinstance(expected, Mapping) or expected.get("type") not in app_notes.NOTE_TYPES:
+        raise ValueError("case field expected needs a note type")
+    raw_date = expected.get("date")
+    if raw_date is not None and not isinstance(raw_date, str):
+        raise ValueError("case field expected.date must be YYYY-MM-DD or null")
+    want = (expected["type"], None if raw_date is None else date.fromisoformat(raw_date))
+
+    def right(note: app_notes.ParsedNote) -> bool:
+        return (note.type, note.date) == want
+
+    return {
+        "type_and_date": right(output["model"]),
+        "keyword_type_and_date": right(output["keyword"]),
+    }
+
+
+NOTE_PARSE = Step(
+    name="note_parse",
+    purpose=app_notes.PURPOSE,
+    prompt=app_notes.PROMPT,
+    set_file="notes/notes.jsonl",
+    metrics=("type_and_date", "keyword_type_and_date"),
+    run_case=_note_case,
+    score_case=_note_score,
+)
+
+# Each eval issue registers its step here (E0 shipped it empty; P6 adds note_parse).
+STEPS: Mapping[str, Step] = {NOTE_PARSE.name: NOTE_PARSE}
 
 
 class Refused(Exception):
