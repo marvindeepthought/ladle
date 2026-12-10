@@ -190,8 +190,10 @@ def _store_key(store: str | None) -> str:
 
 
 def _finite(value: float | None) -> float | None:
-    """`value` if it is a finite number, else None (a misread total such as 1e400)."""
-    return value if value is not None and math.isfinite(value) else None
+    """`value` if it is a usable total, else None (a misread total such as 1e400)."""
+    if value is None or not math.isfinite(value) or not math.isfinite(value * 100):
+        return None  # non-finite, or so large its paise overflow (above about 1.8e306)
+    return value
 
 
 def _paisa(total: float | None) -> int | None:
