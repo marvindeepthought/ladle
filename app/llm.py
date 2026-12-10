@@ -301,6 +301,8 @@ class LLM:
         self._require_run(run_id)
         price = PRICES[spec.model]
 
+        messages = list(messages)
+        tools = list(tools) if tools is not None else None
         _check_inputs(messages, tools, tool_choice)
         output_config: dict[str, Any] = {"effort": spec.effort}
         if output_format is not None:
@@ -499,7 +501,8 @@ def _check_inputs(
     the estimate's input price).
     """
     for m in messages:
-        if set(m) - _MESSAGE_KEYS or m.get("role") not in {"user", "assistant"}:
+        role = m.get("role")
+        if set(m) - _MESSAGE_KEYS or not isinstance(role, str) or role not in {"user", "assistant"}:
             raise ValueError("messages may hold only role (user or assistant) and content")
     for t in tools or ():
         if set(t) - _TOOL_KEYS or t.get("type", "custom") != "custom":

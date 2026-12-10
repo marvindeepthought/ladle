@@ -158,7 +158,6 @@ The contract the F3 tests are written against. Callers outside `llm.py` use only
 - **Spend queries.** `month_spent_usd() -> float` (this month's sum of `llm_calls.cost_usd`), used later by /admin, alerts and the weekly cost line. Capture spend is not in it yet: C1 adds it (through `/api/capture/budget`) before the first capture run, so the $14 cap covers app and capture (cost-estimate, Caps).
 - **Concurrency.** Each attempt reserves its estimate under a process-wide lock when it passes the cap check and releases it after its row is logged, so calls running at once count against the caps together (one process, tech-design 1). The token count is retried once on overload, and a spend-limit answer to it raises `SpendLimitReached`, like the call itself.
 
-
 ## 8. API
 
 | Route | Auth | Request → response |
