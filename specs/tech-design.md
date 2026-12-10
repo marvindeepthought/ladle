@@ -2,7 +2,7 @@ Public copy; the private original is in project files.
 
 # Ladle technical design (v1)
 
-Status: **Locked by Kirushanth, 7 Dec 2026** (tech-design part of Gate B), including section 16 (evals and guardrails). **Locked again 10 Dec 2026**: he reviewed the whole document as on `main` after PRs 70 to 74 (new since his last look: 4, 6.1, 7.1, 16.7), so every earlier 🆕 mark is cleared. Later changes get marked 🆕 until reviewed. Playbook stage 4. Builds `prd.md`.
+Status: **Locked by Kirushanth, 7 Dec 2026** (tech-design part of Gate B), including section 16 (evals and guardrails). **Locked again 10 Dec 2026**: he reviewed the whole document as on `main` after PRs 70 to 74 (new since his last look: 4, 6.1, 7.1, 16.7), so every earlier 🆕 mark is cleared. **Locked again 10 Dec 2026 (wave 3a)**: he reviewed it as on `main` after K1, I1, B1, A3 and S1 (PRs 78, 77, 79, 81 and 82; new since his last look: 4.2, 6.2 intake, 8.1, 9 kitchen pairing and auth, 11.1, and the Tigris lines in 10, 13, 14 and 15), so those 🆕 marks are cleared. The same review covered the text then in open PRs 80 (P1, hard rules, renumbered 6.3 on its branch), 83 (V1, 5.1), 84 (I2, 7.2) and 85 (A3 follow-up); each clears its own 🆕 marks before it merges. Later changes get marked 🆕 until reviewed. Playbook stage 4. Builds `prd.md`.
 
 ## 1. Architecture
 
@@ -110,7 +110,7 @@ Schema choices made in F4 (`migrations/003_data_model.sql`): booleans are INTEGE
 - Stricter than the list above, set in the F4 build: a field the format doesn't name is an error (so a typo such as `repeat_gap` can't silently fall back to a default); a file holding both keys, or a second usual-haul file in one run, is an error; `name_en` (compared after trimming outer spaces, case-sensitive like the database key) is unique within a file, and when two catalog files in one run share a name the later file wins; an `item` repeated in the usual-haul file is an error; a `qty` of Infinity or NaN is invalid. Problem lines never print a field's value. `photo_path` is stored as given: the issue that serves photos must resolve it inside one fixed photo directory and refuse anything else.
 - The import is an admin step run by Kirushanth, not a household or kitchen action, so it logs no product event (prd 8.1 has no type for it).
 
-### 4.2 Spend and shopping list (S1) 🆕
+### 4.2 Spend and shopping list (S1)
 
 Two read-only modules answer prd 4.4 (spend) and prd 5.8 (shopping list). They write nothing and log no event: the bot's `bot_message` event (B4) records the ask. Each returns a plain-text reply (no Telegram markup; item and store names come from bills, so B4 sends replies as plain text) and the data behind it, so B4's `bot/replies.py` and `/list` / `/spend` only call them. Both read the date through `app.clock` (`now_ist()`), never the system clock.
 
@@ -142,7 +142,7 @@ Two read-only modules answer prd 4.4 (spend) and prd 5.8 (shopping list). They w
 - Household actions: the server writes the event in the same transaction as the change.
 - Kitchen events: `POST /events` batch, best effort; unknown type or missing field → 400; duplicate `event_id` → ignored. Events made offline are kept in memory and sent on reconnect; a reload while offline loses them (known limit, acceptable for heartbeat and taps).
 - Built in F2: `migrations/002_events.sql` creates `events` (plus `household_id`, section 4) with triggers that refuse UPDATE and DELETE, so append-only is enforced by the database. `app/events.py` holds one pydantic schema per type with unknown fields refused; text fields are short codes (lower case, no spaces) except `client_error.message` (300 chars) and the planner `reason` (300 chars), so free text can't slip into an event (PRD 8.6). Field shapes PRD 8.1 leaves open, chosen in F2: `note_added`/`note_cancelled` carry `parsed_type`; `plan_generated.slots` is a list of `{date, slot, candidates:[{dish_id, score}], chosen, reason, rule_failures, retries, relaxations, filled_by_code}`; `bot_message` has optional `rules_refused` (default false); `meal_status_set` has optional `actual_dish` (prd 4.2, 8.5); decimal numbers refuse infinity and NaN; `device_ts` needs a UTC offset; `event_id` is stored in canonical lower-case UUID form, so case can't dodge dedupe; `server_ts` is set by the server (UTC). Server code calls `events.record(conn, raw)` inside its own transaction; it never commits.
-- `POST /events` (F2): body `{"events": [...]}`, at most 500 events and 512 KB, counted while reading so a body without Content-Length is capped too (413 above); only `heartbeat`, `audio_play`, `meal_shown` and `client_error` with device_role `kitchen` (a kitchen can't forge `told_cook_answered`, the success signal); any invalid event → 400 naming its index and field, never the value, and nothing from the batch stored; reply `{stored, duplicates}`. 🆕 Since K1, `require_kitchen` in `app/main.py` admits only a valid kitchen cookie (section 9); otherwise 401.
+- `POST /events` (F2): body `{"events": [...]}`, at most 500 events and 512 KB, counted while reading so a body without Content-Length is capped too (413 above); only `heartbeat`, `audio_play`, `meal_shown` and `client_error` with device_role `kitchen` (a kitchen can't forge `told_cook_answered`, the success signal); any invalid event → 400 naming its index and field, never the value, and nothing from the batch stored; reply `{stored, duplicates}`. Since K1, `require_kitchen` in `app/main.py` admits only a valid kitchen cookie (section 9); otherwise 401.
 - Measures in PRD 8.3 are SQL views (`v_followed_days`, `v_swap_rate`, `v_kitchen_uptime`, `v_cost_daily`). Changing a definition is a new migration that replaces the view.
 
 ## 6. Jobs and pipelines
@@ -174,7 +174,7 @@ Dry runs (prd 13) and job tests must not wait for real time, so time and jobs ha
   - `replay.main(argv)` returns the exit code, so tests can call it in-process after putting a stand-in job in `jobs.JOBS` (before P3, `week_plan` is not registered).
   - The replay itself calls nothing outside the machine. Jobs that call a model or Telegram get the test key and test bot from their own issues; a dry run never uses prod credentials (prd 13).
 
-### 6.2 🆕 Intake validation, duplicates and the 24 h apply (I1, issue #18)
+### 6.2 Intake validation, duplicates and the 24 h apply (I1, issue #18)
 
 prd 4.3 (rule) and 5.4 steps 2 and 4. `app/intake.py`; no migration (the F4 tables). Extraction (I3), normalization (I2) and the bot replies (I3, B9) build on it. Order for a new bill: `new_purchase` → extraction → `save_extraction` (commit) → normalization fills `purchase_lines.item` (I2) → `check_and_apply`. Normalization must run before the check, because a valid bill is fanned out to the pantry at once and only lines with an `item` reach it. None of these functions commits; the caller owns the transaction, and every state change writes its event in it.
 
@@ -249,7 +249,7 @@ The contract the F3 tests are written against. Callers outside `llm.py` use only
 
 | Route | Auth | Request → response |
 | --- | --- | --- |
-| GET /k/{secret} | secret link | sets the kitchen cookie, redirects to /kitchen (🆕 303; wrong secret 404; section 9) |
+| GET /k/{secret} | secret link | sets the kitchen cookie, redirects to /kitchen (303; wrong secret 404; section 9) |
 | GET /kitchen | kitchen | HTML |
 | GET /kitchen/week.json | kitchen | `{version, days:[{date, lunch:[{dish_id,name_ta,photo,audio}], dinner:[...]}]}` |
 | POST /events | kitchen | batch of events |
@@ -258,7 +258,7 @@ The contract the F3 tests are written against. Callers outside `llm.py` use only
 | (no HTTP route) | Telegram user ID on the allow-list | bot actions, prd 5.7. Household routes /week, /add, /spend, /admin, /notes, /meals, /days, /plan and /h/ are removed |
 | GET /healthz | none | 200, or 503 when the kitchen heartbeat is stale in the 8 AM to 9 PM window; no data in the body |
 
-### 8.1 🆕 Bot poller interface (B1, issue #21)
+### 8.1 Bot poller interface (B1, issue #21)
 
 The contract the B1 tests are written against. The poller is the only way an update reaches the app; `app/bot/telegram.py` is the only module that imports `python-telegram-bot` (pinned 22.8 in B1; it needs httpx < 0.29, so the dev pin is httpx 0.28.1).
 
@@ -284,8 +284,8 @@ The contract the B1 tests are written against. The poller is the only way an upd
 - **Model output is untrusted.** It is parsed only through the `choose_action` schema; unknown actions or fields are rejected; IDs are looked up, never interpolated. Text inside a bill photo or a note can't add actions, because the action list is code. Writes need a Confirm callback from an allowed ID whose proposal row matches.
 - **What Telegram sees:** every message, button and photo in the household chats sits on Telegram's servers. No secrets, logins or codes are ever sent through the bot.
 - Default deny: every route declares its roles; a test fails if any route lacks a declaration.
-- `ROUTE_ROLES` in `app/main.py` is the declaration and `tests/test_main.py` fails for a route missing from it (F1); 🆕 since K1 an app-wide dependency enforces it on every request (next bullet). `/healthz` is the one `public` route: no auth, no data (section 8).
-- 🆕 **Kitchen pairing and auth (K1).**
+- `ROUTE_ROLES` in `app/main.py` is the declaration and `tests/test_main.py` fails for a route missing from it (F1); since K1 an app-wide dependency enforces it on every request (next bullet). `/healthz` is the one `public` route: no auth, no data (section 8).
+- **Kitchen pairing and auth (K1).**
   - Secret: environment variable `KITCHEN_SECRET` (a Fly secret, issue 02), at least 32 characters. Unset or shorter: no kitchen can pair and every kitchen route refuses (the app still starts, so `/healthz` works). Make one with `openssl rand -hex 32`.
   - `GET /k/{secret}`: the right secret (constant-time compare) → 303 to `/kitchen` that sets cookie `ladle_kitchen` = hex HMAC-SHA256 of the label `ladle-kitchen-cookie-v1` keyed with the secret; `HttpOnly`, `Secure`, `SameSite=Lax`, `Path=/`, `Max-Age` 400 days (the browser maximum). A wrong secret → 404 and no cookie. Both answers carry `Cache-Control: no-store` and `Referrer-Policy: no-referrer`, because the secret is in the URL. The cookie holds no secret and no expiry of its own; rotating `KITCHEN_SECRET` changes the expected value, so every paired screen is logged out. Pairing writes no event (prd 8.1 has no type for it; adding one is a prd change). uvicorn's access log shows the path as `/k/[redacted]`.
   - Roles (`ROUTE_ROLES`, path → roles): `public` (`/healthz`), `pairing` (`/k/{secret}`, the secret in the path is the credential), `kitchen` (`/kitchen`, `/kitchen/week.json`, `POST /events`); `capture` comes with C1. Each kitchen route depends on `app.main.require_kitchen`: no cookie or a wrong one → 401.
@@ -303,7 +303,7 @@ The contract the B1 tests are written against. The poller is the only way an upd
 | api.anthropic.com | models | caps in llm.py; 1 retry |
 | api.telegram.org | bot: getUpdates, sendMessage, editMessageText, answerCallbackQuery, getFile | new host for your approval (Gate D); only `bot/telegram.py` calls it; rate limits unverified, our volume is a few messages a day |
 | api.sarvam.ai or texttospeech.googleapis.com | Tamil TTS, once per dish | one call per clip; cached forever |
-| backup bucket host (Tigris on Fly, `AWS_ENDPOINT_URL_S3`) | nightly backup | one upload, one list and a few deletes a day; 🆕 approved by Kirushanth 10 Dec (decisions.md) |
+| backup bucket host (Tigris on Fly, `AWS_ENDPOINT_URL_S3`) | nightly backup | one upload, one list and a few deletes a day; approved by Kirushanth 10 Dec (decisions.md) |
 | blinkit.com, swiggy.com (Instamart) | capture, from Kirushanth's computer only | one read-only run a week per account; stop at first warning |
 | registry-1.docker.io (Docker Hub) | build time only, on Fly's builder: pulls the base image `python:3.12.16-slim-trixie` (F1) | pinned by digest in `Dockerfile`; the running app never calls it; approved by Kirushanth 10 Dec (decisions.md) |
 | pypi.org, files.pythonhosted.org (PyPI) | build time only, on Fly's builder: installs `requirements.lock` (F1) | every file checked against its hash (`--require-hashes --no-deps`); the running app never calls it; approved by Kirushanth 10 Dec (decisions.md) |
@@ -316,7 +316,7 @@ The contract the B1 tests are written against. The poller is the only way an upd
 - Rollback: `fly deploy --image <previous>`; migrations are forward-only, so a bad migration means restore from the night before.
 - Migration runner (F1, `app/db.py`): at startup, before serving, it applies each pending `migrations/NNN_name.sql` in order, each file plus its `schema_migrations` row in one transaction. It refuses to start when an applied file's text changed (SHA-256) or the database holds a migration the code doesn't know, so an image rollback after a migration needs the restore above.
 
-### 11.1 Backup and restore (A3) 🆕
+### 11.1 Backup and restore (A3)
 
 - **Module.** `app/backup.py` holds backup, restore and the stores, because the image ships only `app/` and `migrations/` (section 2); `scripts/backup.py` and `scripts/restore.py` are thin wrappers that call `app.backup.main(argv)`. It registers job `backup` in `jobs.JOBS` and adds itself to `jobs.JOB_MODULES`, so the scheduler (a later issue) runs it daily at 03:00 IST through `jobs.run`.
 - **What a backup holds.** One gzipped tar named `ladle-YYYY-MM-DD.tar.gz` (the IST date from `clock.now_ist()`), with two kinds of member: `ladle.db`, a consistent copy taken with SQLite's online backup API while the app runs (never the WAL or SHM files), and `media/...`, every regular file under the `media/` directory next to the database (`<db dir>/media`), if it exists. Photos and audio clips are stored there with paths relative to it, so they are in the same backup (section 11); later issues that store files must use it. Nothing else on the volume is included, and no secrets are in the database (prd 8.6), so none are in a backup.
@@ -347,7 +347,7 @@ The contract the B1 tests are written against. The poller is the only way an upd
 | Uptime checker account (free tier) | /healthz pings | prod | pending (Gate D) |
 | SARVAM_API_KEY or Google TTS key | tts.py | prod | pending, after the week-1 voice test |
 | Fly.io account and app | hosting | prod | pending (Gate D) |
-| Backup bucket credentials (Fly secrets set by `fly storage create` on `ladle-kitchen`) | backup.py | prod | 🆕 approved by Kirushanth 10 Dec (decisions.md); bucket not created yet |
+| Backup bucket credentials (Fly secrets set by `fly storage create` on `ladle-kitchen`) | backup.py | prod | approved by Kirushanth 10 Dec (decisions.md); bucket not created yet |
 | KITCHEN_SECRET, CAPTURE_TOKEN (household secret and password removed) | app | prod | pending (Gate D) |
 | TELEGRAM_BOT_TOKEN (prod bot, made with BotFather by you) | bot | prod | pending (Gate D); nothing created until you approve |
 | TELEGRAM_BOT_TOKEN (test bot) | local and evals | test | pending (Gate D) |
@@ -368,7 +368,7 @@ The contract the B1 tests are written against. The poller is the only way an upd
 | Google TTS | Chirp 3 HD $30/M chars after 1M free; WaveNet $4/M after 4M free. **Tamil voice availability unverified** | search result only; docs host blocked from this session | 5 Dec 2026 |
 | Fly.io | shared-cpu-1x 256 MB about $2.19/month; volume $0.15/GB-month | search result only; **unverified**: fly.io blocked from this session | 5 Dec 2026 |
 | Anthropic Console spend limits per workspace (not per key) | [guess, unverified] | to check at Gate D | |
-| Tigris storage price | 🆕 free tier 5 GB storage, 10,000 PUT/LIST and 100,000 GET a month; then $0.02/GB-month; egress free | search result quoting tigrisdata.com/docs/pricing; **unverified**: tigrisdata.com and docs.fly.io are blocked from this session | 10 Dec 2026 |
+| Tigris storage price | free tier 5 GB storage, 10,000 PUT/LIST and 100,000 GET a month; then $0.02/GB-month; egress free | search result quoting tigrisdata.com/docs/pricing; **unverified**: tigrisdata.com and docs.fly.io are blocked from this session | 10 Dec 2026 |
 | GitHub branch protection on a private repo | needs a paid plan [guess, not verified] | to check at stage 9 | |
 | Sonnet 5.5 and Haiku 5.5 prices | unchanged from the rows above | platform.claude.com pricing page (fetched, verified) | 7 Dec 2026 |
 | Telegram: updates kept until fetched, at most 24 hours | 24 h | search result quoting core.telegram.org; **unverified**: core.telegram.org is blocked from this session | 7 Dec 2026 |
@@ -380,7 +380,7 @@ The contract the B1 tests are written against. The poller is the only way an upd
 
 1. TTS provider → recommend Sarvam Bulbul v3; decided by the week-1 voice test (by 12 Dec). Doesn't block Gate B: `tts.py` takes a provider setting.
 2. Fly region → recommend `sin`.
-3. Backup bucket → recommend Tigris on Fly (same account). 🆕 Decided 10 Dec: Tigris (decisions.md).
+3. Backup bucket → recommend Tigris on Fly (same account). Decided 10 Dec: Tigris (decisions.md).
 4. Uptime checker → recommend a free external one for `/healthz`.
 5. Plan shape (one dish, or main plus sides) → closes at the catalog session; the schema supports both (`meals.position`), so it doesn't block.
 6. Harness weight (playbook stages 9 to 12) → full loop for the first PR; acceptance guard and cost wrapper as wave-1 issues; risk-tiered merges after that.
