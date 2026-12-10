@@ -301,6 +301,7 @@ class LLM:
         self._require_run(run_id)
         price = PRICES[spec.model]
 
+        _check_inputs(messages, tools, tool_choice)
         output_config: dict[str, Any] = {"effort": spec.effort}
         if output_format is not None:
             output_config["format"] = dict(output_format)
@@ -470,6 +471,45 @@ class LLM:
         if cur.lastrowid is None:
             raise LLMError("llm_calls insert returned no id")
         return int(cur.lastrowid)
+
+
+_MESSAGE_KEYS = frozenset({"role", "content"})
+_TOOL_KEYS = frozenset({"name", "description", "input_schema", "strict", "type"})
+_TOOL_CHOICE_KEYS = frozenset({"type", "disable_parallel_tool_use"})
+
+
+def _has_cache_control(value: Any) -> bool:
+    if isinstance(value, Mapping):
+        return "cache_control" in value or any(_has_cache_control(v) for v in value.values())
+    if isinstance(value, list | tuple):
+        return any(_has_cache_control(v) for v in value)
+    return False
+
+
+def _check_inputs(
+    messages: Sequence[Mapping[str, Any]],
+    tools: Sequence[Mapping[str, Any]] | None,
+    tool_choice: Mapping[str, Any] | None,
+) -> None:
+    """Request allow-list for what the caller passes (tech-design 7.1).
+
+    Only user and assistant messages, only client tools (no server tools such as the advisor,
+    which would run another model the estimate doesn't cover), tool_choice `auto` or `none`,
+    and no `cache_control` (caching is for capture only, and a cache write costs more than
+    the estimate's input price).
+    """
+    for m in messages:
+        if set(m) - _MESSAGE_KEYS or m.get("role") not in {"user", "assistant"}:
+            raise ValueError("messages may hold only role (user or assistant) and content")
+    for t in tools or ():
+        if set(t) - _TOOL_KEYS or t.get("type", "custom") != "custom":
+            raise ValueError("only client tools (name, description, input_schema, strict)")
+    if tool_choice is not None and (
+        set(tool_choice) - _TOOL_CHOICE_KEYS or tool_choice.get("type") not in {"auto", "none"}
+    ):
+        raise ValueError("tool_choice must be auto or none")
+    if _has_cache_control([messages, tools or []]):
+        raise ValueError("cache_control is not allowed in app calls")
 
 
 def _describe(exc: BaseException, status: int | None) -> str:

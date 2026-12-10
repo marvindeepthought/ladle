@@ -275,3 +275,37 @@ def test_calls_in_flight_count_against_the_cap(db_path: Path, prompt: str) -> No
 def test_prompt_name_with_trailing_newline_is_refused() -> None:
     with pytest.raises(ValueError):
         llm.load_prompt("abc\n")
+
+
+@pytest.mark.parametrize(
+    "kwargs",
+    [
+        {"messages": [{"role": "system", "content": "x"}]},
+        {"messages": [{"role": "user", "content": "x", "extra": 1}]},
+        {
+            "messages": [
+                {
+                    "role": "user",
+                    "content": [
+                        {"type": "text", "text": "x", "cache_control": {"type": "ephemeral"}}
+                    ],
+                }
+            ]
+        },
+        {"tools": [{"type": "advisor_20260301", "name": "advisor"}]},
+        {"tools": [{"name": "t", "input_schema": {}, "cache_control": {"type": "ephemeral"}}]},
+        {"tool_choice": {"type": "any"}},
+        {"tool_choice": {"type": "tool", "name": "t"}},
+    ],
+    ids=["system_role", "extra_key", "cache_control", "server_tool", "tool_cache", "any", "tool"],
+)
+def test_inputs_outside_the_allow_list_are_refused(
+    db_path: Path, prompt: str, kwargs: dict[str, Any]
+) -> None:
+    messages = _Messages()
+    model = _llm(db_path, messages)
+    run_id = model.start_run("test", cap_usd=1.0)
+    args: dict[str, Any] = {"messages": [{"role": "user", "content": "x"}], **kwargs}
+    with pytest.raises(ValueError):
+        model.call(purpose="bot_intent", run_id=run_id, prompt=prompt, **args)
+    assert messages.created == [] and _rows(db_path) == []
