@@ -49,12 +49,17 @@ def add_cook_days(day: date, n: int) -> date:
 
 
 def _use_soon(conn: sqlite3.Connection, today: date) -> dict[str, list[str]]:
-    """item -> [effective_from] of each uncancelled use_soon note (prd 5.2 rule 7)."""
+    """item -> [effective_from] of each unexpired, uncancelled use_soon note (prd 5.2 rule 7).
+
+    A note with no effective_from has no effect.
+    """
     day = today.isoformat()
     notes: dict[str, list[str]] = defaultdict(list)
-    for payload, effective in conn.execute(
-        "SELECT payload, effective_from FROM notes WHERE type = 'use_soon'"
+    for payload, effective, expires in conn.execute(
+        "SELECT payload, effective_from, expires_on FROM notes WHERE type = 'use_soon'"
     ):
+        if expires is not None and expires[:10] < day:
+            continue  # rule 7 ends when the note expires
         data = _payload(payload)
         cancelled = data.get("cancelled_on")
         if effective is None or (isinstance(cancelled, str) and cancelled[:10] <= day):

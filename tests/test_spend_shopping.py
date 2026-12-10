@@ -121,3 +121,12 @@ def test_cancelled_or_staple_use_soon_changes_nothing(conn: sqlite3.Connection) 
         " VALUES ('x', 'use_soon', '{\"item\": \"tomato\"}', '2026-12-14', 'k')"
     )
     assert shopping.shopping_reply(conn, today=date(2026, 12, 14)) == shopping.NOTHING
+
+
+def test_expired_use_soon_note_changes_nothing(conn: sqlite3.Connection) -> None:
+    _plan_tomato_on(conn, "2026-12-18")
+    conn.execute(
+        "INSERT INTO notes (text, type, payload, effective_from, expires_on, created_by_role)"
+        " VALUES ('x', 'use_soon', '{\"item\": \"tomato\"}', '2026-12-01', '2026-12-02', 'k')"
+    )
+    assert shopping.shopping_reply(conn, today=date(2026, 12, 14)) == shopping.NOTHING
