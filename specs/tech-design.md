@@ -315,7 +315,7 @@ The contract the I2 tests are written against (prd 5.4 step 3, acceptance I3). N
 | POST /api/capture/budget | capture bearer | `{run_id, est_usd}` → `{ok}`; then `{run_id, usage}` |
 | POST /api/capture | capture bearer | `{account_label, orders:[...], run:{...}}` |
 | (no HTTP route) | Telegram user ID on the allow-list | bot actions, prd 5.7. Household routes /week, /add, /spend, /admin, /notes, /meals, /days, /plan and /h/ are removed |
-| GET /healthz | none | 200, or 503 when the kitchen heartbeat is stale in the 8 AM to 9 PM window; no data in the body |
+| GET /healthz | none | 200, or 503 when the kitchen heartbeat is stale in the 8 AM to 9 PM window; no data in the body. 🆕 Fly's own check sends `X-Ladle-Probe: fly` and gets the app-only answer (11.3) |
 
 ### 8.1 Bot poller interface (B1, issue #21)
 
@@ -474,6 +474,15 @@ prd 9 and section 6 (job `alerts`). `app/alerts.py`; no migration (F4's `alerts`
 - **Send (`await alerts.send_pending(db_path, client, users) -> int`).** `client` is B1's `TelegramClient`, `users` the `BOT_USERS` map. For each row needing a message, oldest first: a raise when `cleared_at` and `notified_raise_at` are NULL; a clear when `notified_raise_at` is set and `cleared_at` is set and `notified_clear_at` is NULL. A row cleared before its raise was sent gets no message at all. Text: `"Alert: <message>"` on raise and `"Cleared: <message>"` on clear, plain. It sends one message to each recipient of the kind's group; then, if at least one send succeeded, it sets `notified_raise_at` (or `notified_clear_at`) and writes one `bot_push` event per recipient (`kind = alert`, `job_run_id` NULL, `delivered` true or false, `user_role` `k` or `w`, device_role `system`) in one transaction. If every send failed it writes nothing and tries again next time; a recipient whose send failed while another's worked is not retried. A kind with no recipient (no admin user) is marked sent with no message and no event. Returns the number of messages sent. Errors are logged by type; chat IDs and message text never reach a log or event.
 - **Running it.** Until the scheduler exists, `app.main` starts an alerts loop beside the poller, only when `TELEGRAM_BOT_TOKEN` and `BOT_USERS` are both set: every 15 minutes it runs `jobs.run("alerts", db_path)` in a thread, then `send_pending` with the poller's client and users. Without the bot secrets, nothing is evaluated or sent by the app; replay can still run job `alerts`.
 - **Not here.** The /admin reply (B4), the bot-loop guard that refuses the 51st call (B4), the weekly cost line (B7), fallback messages (P5), /healthz returning 503 (A2) and the external uptime checker (his service, Gate D).
+
+### 11.3 🆕 Health check (A2, issue #43)
+
+prd 9 and acceptance A6. `GET /healthz` stays the one `public` route (section 9): no auth, no cookie, and a body that is fixed text only.
+
+- **Kitchen answer (no probe header).** 503 with body `kitchen offline` exactly when A1's `kitchen_offline` raise condition (11.2) holds at `clock.now()`: the IST time is from 10:00 to 21:00, at least one `heartbeat` event was ever stored, and the newest one by `server_ts` is 2 hours old or more. So 503 only while a 2-hour gap lies inside the 8 AM to 9 PM window; the overnight gap never counts, and a new install that has never paired answers 200. Otherwise 200 with body `ok`. One function, `alerts.kitchen_offline(conn, now_utc) -> bool`, decides it for both `/healthz` and the `alerts` job, so the two never disagree. It reads `events` on every request (one indexed query on `events (type, server_ts)`), not the `alerts` table, because the alerts loop runs only when the bot secrets are set.
+- **Database unreadable.** 503 with body `unavailable` (error type logged, never the path): the app can't serve the kitchen either.
+- **Fly's check (`X-Ladle-Probe: fly`).** `fly.toml`'s check on `/healthz` sends this header and gets 200 `ok` whenever the process answers, without reading the database. Reason: a failing Fly check may stop Fly's proxy routing to the only machine [guess, unverified: docs.fly.io is blocked from agent sessions], so a 503 for an offline kitchen could block the very heartbeat that clears it, and could fail a deploy made while the kitchen is off. The header is not a secret and unlocks nothing: anyone sending it learns only that the app is up. The external uptime checker (Gate D) sends no header, so it sees the kitchen answer and emails Kirushanth.
+- **Events.** None: a health check is not a household action (prd 8.1).
 
 ## 12. Testing
 
