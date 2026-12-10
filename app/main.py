@@ -58,6 +58,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     finally:
         stop.set()
         task.cancel()  # a long poll can hold for up to 50 s; don't wait it out
+        alerts_task.cancel()  # don't wait out a Telegram send; the next start resends
         for running in (task, alerts_task):
             try:
                 await running

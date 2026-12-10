@@ -133,3 +133,54 @@ def test_cost_purpose_groups_cover_known_purposes() -> None:
     grouped = {p for group in alerts.PURPOSE_GROUPS.values() for p in group}
     assert grouped == set(llm.PURPOSES)
     assert set(alerts.PURPOSE_GROUPS) == set(alerts.PURPOSE_MONTH_EST_USD)
+
+
+def _plan_week(db_path: Path, skip: set[str] | None = None) -> None:
+    conn = sqlite3.connect(db_path)
+    conn.execute(
+        "INSERT INTO dishes (id, name_en, name_ta, slots, main_items, side)"
+        " VALUES (1, 'D', 'D', '[\"lunch\", \"dinner\"]', '[\"x\"]', 0)"
+    )
+    conn.execute(
+        "INSERT INTO plans (version, created_at, job, inputs)"
+        " VALUES (1, '2026-12-13T15:30:00+00:00', 'week_plan', '{}')"
+    )
+    for d in range(14, 20):
+        day = f"2026-12-{d}"
+        if skip and day in skip:
+            continue
+        for slot in ("lunch", "dinner"):
+            conn.execute(
+                "INSERT INTO meals (date, slot, position, dish_id, plan_version)"
+                " VALUES (?, ?, 0, 1, 1)",
+                (day, slot),
+            )
+    conn.commit()
+    conn.close()
+
+
+def _round(db_path: Path, at: datetime) -> list[tuple[int, str]]:
+    users = bot_poller.load_users(USERS_RAW)
+    client = Fake()
+    with clock.frozen(at):
+        alerts.check(db_path)
+        asyncio.run(alerts.send_pending(db_path, client, users))
+    return client.sends
+
+
+def test_no_plan_today_running_out_clears_quietly(db_path: Path) -> None:
+    _plan_week(db_path, skip={"2026-12-16"})
+    sent = _round(db_path, datetime(2026, 12, 16, 7, 5, tzinfo=IST))
+    assert {text.split(":")[0] for _, text in sent} == {"Alert"}
+    assert _round(db_path, datetime(2026, 12, 17, 0, 5, tzinfo=IST)) == []
+    assert _open(db_path) == set()
+
+
+def test_no_plan_with_saturday_still_unplanned_clears_quietly(db_path: Path) -> None:
+    _plan_week(db_path, skip={"2026-12-19"})
+    raised = _round(db_path, datetime(2026, 12, 13, 21, 30, tzinfo=IST))
+    assert len(raised) == 2 and all(t.startswith("Alert: No plan:") for _, t in raised)
+    # Saturday 00:05: tomorrow-to-Saturday is empty; Saturday is unplanned, so not "fixed".
+    later = _round(db_path, datetime(2026, 12, 19, 0, 5, tzinfo=IST))
+    assert all(not t.startswith("Cleared: No plan:") for _, t in later)
+    assert "no_plan" not in _open(db_path)

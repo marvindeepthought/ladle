@@ -93,10 +93,10 @@ _FIXED_MESSAGES: Mapping[str, str] = MappingProxyType(
         NO_PLAN_TODAY: "No plan today: lunch or dinner is not planned.",
         KITCHEN_OFFLINE: "Kitchen offline: no heartbeat for 2 hours.",
         KITCHEN_STALE: "Kitchen stale: the kitchen's cached plan is over 36 hours old.",
-        COST_50: "Cost: model spend this month passed 50% of the $14 cap.",
-        COST_80: "Cost: model spend this month passed 80% of the $14 cap.",
+        COST_50: f"Cost: model spend this month passed 50% of the ${llm.MONTH_CAP_USD:g} cap.",
+        COST_80: f"Cost: model spend this month passed 80% of the ${llm.MONTH_CAP_USD:g} cap.",
         SPEND_LIMIT: "Spend limit hit: the model API refused a call for a spend limit.",
-        BOT_LOOP: "Bot loop: more than 50 bot model calls in an hour.",
+        BOT_LOOP: f"Bot loop: more than {BOT_LOOP_LIMIT} bot model calls in an hour.",
         CAPTURE_MISSING: "Capture didn't run: no capture run in the last week.",
     }
 )
@@ -142,11 +142,17 @@ def raise_alert(conn: sqlite3.Connection, kind: str, message: str) -> bool:
     return True
 
 
-def clear_alert(conn: sqlite3.Connection, kind: str) -> bool:
-    """Clear the open alert of `kind`, if any. Never commits."""
+def clear_alert(conn: sqlite3.Connection, kind: str, *, quiet: bool = False) -> bool:
+    """Clear the open alert of `kind`, if any. Never commits.
+
+    `quiet` marks the clear as already sent, so no "Cleared" message goes out: for an alert
+    whose date ran out rather than being fixed (tech-design 11.2).
+    """
+    now = _stamp(clock.now())
     cur = conn.execute(
-        "UPDATE alerts SET cleared_at = ? WHERE kind = ? AND cleared_at IS NULL",
-        (_stamp(clock.now()), kind),
+        "UPDATE alerts SET cleared_at = ?, notified_clear_at = CASE WHEN ? THEN ? END "
+        "WHERE kind = ? AND cleared_at IS NULL",
+        (now, quiet, now, kind),
     )
     return cur.rowcount > 0
 
@@ -232,27 +238,61 @@ def _unplanned(conn: sqlite3.Connection, day: date) -> bool:
     return not _skipped(conn, day) and not _planned(conn, day)
 
 
-def _no_plan(conn: sqlite3.Connection, now: datetime) -> bool:
+def _window_saturday(now: datetime) -> date | None:
+    """Saturday of the open no_plan window (from Sunday 21:30), or None outside one."""
     today = now.date()
-    # The Sunday that opened the window: today if it is Sunday 21:30 or later, else the last one.
     days_since_sunday = (today.weekday() + 1) % 7
-    sunday = today - timedelta(days=days_since_sunday)
     if days_since_sunday == 0 and now.time() < NO_PLAN_FROM:
-        return False  # last week's window ended on Saturday
-    saturday = sunday + timedelta(days=6)
-    day = today + timedelta(days=1)
-    while day <= saturday:
-        if _unplanned(conn, day):
+        return None  # last week's window ended on Saturday
+    return today - timedelta(days=days_since_sunday) + timedelta(days=6)
+
+
+def _any_unplanned(conn: sqlite3.Connection, first: date, last: date) -> bool:
+    day = first
+    while day <= last:
+        if _cook_day(day) and _unplanned(conn, day):
             return True
         day += timedelta(days=1)
     return False
 
 
-def _no_plan_today(conn: sqlite3.Connection, now: datetime) -> bool:
+def _open_raised_on(conn: sqlite3.Connection, kind: str) -> date | None:
+    row = conn.execute(
+        "SELECT raised_at FROM alerts WHERE kind = ? AND cleared_at IS NULL", (kind,)
+    ).fetchone()
+    at = _parse(row[0]) if row else None
+    return at.astimezone(clock.IST).date() if at else None
+
+
+def _no_plan(conn: sqlite3.Connection, now: datetime) -> None:
     today = now.date()
-    if not _cook_day(today) or now.time() < NO_PLAN_TODAY_FROM:
-        return False
-    return _unplanned(conn, today)
+    saturday = _window_saturday(now)
+    if saturday is not None and _any_unplanned(conn, today + timedelta(days=1), saturday):
+        raise_alert(conn, NO_PLAN, _FIXED_MESSAGES[NO_PLAN])
+        return
+    raised_on = _open_raised_on(conn, NO_PLAN)
+    if raised_on is None:
+        return
+    # Fixed only if every day of the alert's window from today on is planned or skipped; a
+    # window that closed, or a today still unplanned (no_plan_today's job), clears quietly.
+    first_saturday = _window_saturday(datetime.combine(raised_on, time(23, 59), tzinfo=clock.IST))
+    fixed = (
+        first_saturday is not None
+        and today <= first_saturday
+        and not _any_unplanned(conn, today, first_saturday)
+    )
+    clear_alert(conn, NO_PLAN, quiet=not fixed)
+
+
+def _no_plan_today(conn: sqlite3.Connection, now: datetime) -> None:
+    today = now.date()
+    if _cook_day(today) and now.time() >= NO_PLAN_TODAY_FROM and _unplanned(conn, today):
+        raise_alert(conn, NO_PLAN_TODAY, _FIXED_MESSAGES[NO_PLAN_TODAY])
+        return
+    raised_on = _open_raised_on(conn, NO_PLAN_TODAY)
+    if raised_on is not None:
+        # Its date ran out (not fixed): clear without a message.
+        clear_alert(conn, NO_PLAN_TODAY, quiet=raised_on != today)
 
 
 def _newest_heartbeat(conn: sqlite3.Connection) -> tuple[datetime, int] | None:
@@ -293,7 +333,7 @@ def _cost(conn: sqlite3.Connection, now_utc: datetime, now_ist: datetime) -> Non
     by_purpose = {str(p): float(c) for p, c in rows}
     total = sum(by_purpose.values())
     for kind, share in COST_LINES:
-        _set(conn, kind, total >= share * llm.MONTH_CAP_USD, _FIXED_MESSAGES[kind])
+        _set(conn, kind, total > share * llm.MONTH_CAP_USD, _FIXED_MESSAGES[kind])
 
     day = now_ist.day
     days_in_month = calendar.monthrange(now_ist.year, now_ist.month)[1]
@@ -390,8 +430,8 @@ def evaluate(conn: sqlite3.Connection) -> None:
     """Raise or clear every condition-based kind (not `job_failed:*`). Never commits."""
     now_utc = clock.now()
     now_ist = now_utc.astimezone(clock.IST)
-    _set(conn, NO_PLAN, _no_plan(conn, now_ist), _FIXED_MESSAGES[NO_PLAN])
-    _set(conn, NO_PLAN_TODAY, _no_plan_today(conn, now_ist), _FIXED_MESSAGES[NO_PLAN_TODAY])
+    _no_plan(conn, now_ist)
+    _no_plan_today(conn, now_ist)
     _kitchen(conn, now_utc, now_ist)
     _cost(conn, now_utc, now_ist)
     _spend_limit(conn)
