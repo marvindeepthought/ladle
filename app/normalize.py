@@ -169,6 +169,8 @@ def _output_format(items: Sequence[str]) -> dict[str, Any]:
 def _messages(raw_names: Sequence[str], items: Sequence[str]) -> list[dict[str, Any]]:
     # Untrusted bill text goes only here, as one JSON data block; never in the system prompt.
     data = json.dumps({"catalog_items": list(items), "raw_names": list(raw_names)})
+    # Escape angle brackets so a bill name can't close the data block (still valid JSON).
+    data = data.replace("<", "\\u003c").replace(">", "\\u003e")
     return [{"role": "user", "content": f"<data>\n{data}\n</data>"}]
 
 
