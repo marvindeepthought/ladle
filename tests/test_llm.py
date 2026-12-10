@@ -193,3 +193,85 @@ def test_every_purpose_is_priced() -> None:
     for purpose in llm.PURPOSES.values():
         assert purpose.model in llm.PRICES
         assert purpose.model == "claude-sonnet-5-5"
+
+
+class _StatusError(Exception):
+    def __init__(self, status_code: int, text: str) -> None:
+        super().__init__(text)
+        self.status_code = status_code
+
+
+class _CountFails(_Messages):
+    def __init__(self, errors: list[Exception]) -> None:
+        super().__init__()
+        self.errors = errors
+        self.counts = 0
+
+    def count_tokens(self, **request: Any) -> SimpleNamespace:
+        self.counts += 1
+        if self.errors:
+            raise self.errors.pop(0)
+        return SimpleNamespace(input_tokens=100)
+
+
+def test_spend_limit_on_token_count_is_a_cap(db_path: Path, prompt: str) -> None:
+    messages = _CountFails([_StatusError(400, "Your credit balance is too low")])
+    model = _llm(db_path, messages)
+    run_id = model.start_run("test", cap_usd=1.0)
+    with pytest.raises(llm.SpendLimitReached):
+        model.call(purpose="bot_intent", run_id=run_id, prompt=prompt, messages=[])
+    assert messages.created == [] and messages.counts == 1
+    (row,) = _rows(db_path)
+    assert row["error"] == "count_tokens _StatusError 400"
+
+
+def test_overloaded_token_count_is_retried_once(db_path: Path, prompt: str) -> None:
+    messages = _CountFails([_StatusError(529, "overloaded")])
+    model = _llm(db_path, messages)
+    run_id = model.start_run("test", cap_usd=1.0)
+    model.call(purpose="bot_intent", run_id=run_id, prompt=prompt, messages=[])
+    assert messages.counts == 2 and len(messages.created) == 1
+    assert [r["ok"] for r in _rows(db_path)] == [0, 1]
+
+
+def test_calls_in_flight_count_against_the_cap(db_path: Path, prompt: str) -> None:
+    """Two calls at once: the second is refused while the first's estimate is reserved."""
+    import threading
+
+    started, release = threading.Event(), threading.Event()
+
+    class _Slow(_Messages):
+        def create(self, **request: Any) -> SimpleNamespace:
+            started.set()
+            assert release.wait(5)
+            return super().create(**request)
+
+    messages = _Slow()
+    model = _llm(db_path, messages)
+    est = (100 * 2.0 + 1_000 * 10.0) / 1_000_000  # bot_intent: 100 counted, 1,000 max
+    run_id = model.start_run("test", cap_usd=est * 1.5)  # room for one call, not two
+    errors: list[BaseException] = []
+
+    def first() -> None:
+        try:
+            model.call(purpose="bot_intent", run_id=run_id, prompt=prompt, messages=[])
+        except BaseException as exc:  # pragma: no cover - reported below
+            errors.append(exc)
+
+    thread = threading.Thread(target=first)
+    thread.start()
+    assert started.wait(5)
+    try:
+        with pytest.raises(llm.CapExceeded):
+            model.call(purpose="bot_intent", run_id=run_id, prompt=prompt, messages=[])
+    finally:
+        release.set()
+        thread.join(5)
+    assert errors == []
+    assert [r["error"] for r in _rows(db_path)] == ["cap_run", None]
+    assert llm._reserved_total == pytest.approx(0.0)  # released after logging
+
+
+def test_prompt_name_with_trailing_newline_is_refused() -> None:
+    with pytest.raises(ValueError):
+        llm.load_prompt("abc\n")

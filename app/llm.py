@@ -21,6 +21,7 @@ import hashlib
 import os
 import re
 import sqlite3
+import threading
 import time
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
@@ -100,6 +101,14 @@ _SPEND_LIMIT_STATUSES = frozenset({400, 402, 403})
 _SPEND_LIMIT_WORDS = ("usage limit", "spend limit", "credit balance")
 _OVERLOADED = 529
 
+# In-flight estimates, shared by every LLM instance in the process (tech-design 1: one
+# process). A call reserves its estimate under the lock when it passes the cap check and
+# releases it once its row is logged, so two calls running at once can't both slip under a
+# cap that only one of them fits.
+_RESERVE_LOCK = threading.Lock()
+_reserved_by_run: dict[int, float] = {}
+_reserved_total = 0.0
+
 
 class LLMError(RuntimeError):
     """The model call failed; its attempt is already in llm_calls."""
@@ -129,7 +138,7 @@ class LLMResult:
 
 def load_prompt(name: str) -> Prompt:
     """Read `app/prompts/<name>.md`; the hash is of the file's bytes."""
-    if not isinstance(name, str) or not _PROMPT_NAME.match(name):
+    if not isinstance(name, str) or not _PROMPT_NAME.fullmatch(name):
         raise ValueError(f"prompt names are [a-z0-9_]+: {name!r}")
     path = PROMPTS_DIR / f"{name}.md"
     if not path.is_file():
@@ -306,43 +315,40 @@ class LLM:
         if tool_choice is not None:
             request["tool_choice"] = dict(tool_choice)
 
-        try:
-            counted = self._client.messages.count_tokens(**request)
-        except Exception as exc:
-            _, status = _classify(exc)
-            self._log_refusal(
-                _Attempt(run_id, spec, loaded, 0.0), f"count_tokens {_describe(exc, status)}"
-            )
-            raise LLMError(f"token count failed: {type(exc).__name__}") from exc
+        counted = self._count_tokens(request, _Attempt(run_id, spec, loaded, 0.0))
         est = _cost(price, _int(counted.input_tokens), spec.max_tokens, 0, 0)
         attempt = _Attempt(run_id, spec, loaded, est)
         request["max_tokens"] = spec.max_tokens
 
         for try_number in (1, 2):
-            self._check_caps(attempt)
-            started = time.monotonic()
+            self._reserve(attempt)
             try:
-                message = self._client.messages.create(**request)
-            except Exception as exc:
+                started = time.monotonic()
+                try:
+                    message = self._client.messages.create(**request)
+                except Exception as exc:
+                    latency = _ms(started)
+                    kind, status = _classify(exc)
+                    error = _describe(exc, status)
+                    self._log(attempt, None, est, ok=False, error=error, ms=latency)
+                    if kind == "spend_limit":
+                        raise SpendLimitReached(f"API spend limit (HTTP {status})") from exc
+                    if kind == "overloaded" and try_number == 1:
+                        continue
+                    raise LLMError(f"model call failed: {error}") from exc
                 latency = _ms(started)
-                kind, status = _classify(exc)
-                self._log(attempt, None, est, ok=False, error=_describe(exc, status), ms=latency)
-                if kind == "spend_limit":
-                    raise SpendLimitReached(f"API spend limit (HTTP {status})") from exc
-                if kind == "overloaded" and try_number == 1:
-                    continue
-                raise LLMError(f"model call failed: {_describe(exc, status)}") from exc
-            latency = _ms(started)
-            u = message.usage
-            tokens = (
-                _int(u.input_tokens),
-                _int(u.output_tokens),
-                _int(getattr(u, "cache_read_input_tokens", 0)),
-                _int(getattr(u, "cache_creation_input_tokens", 0)),
-            )
-            spent = _cost(price, *tokens)
-            call_id = self._log(attempt, tokens, spent, ok=True, error=None, ms=latency)
-            return LLMResult(message, call_id, spent)
+                u = message.usage
+                tokens = (
+                    _int(u.input_tokens),
+                    _int(u.output_tokens),
+                    _int(getattr(u, "cache_read_input_tokens", 0)),
+                    _int(getattr(u, "cache_creation_input_tokens", 0)),
+                )
+                spent = _cost(price, *tokens)
+                call_id = self._log(attempt, tokens, spent, ok=True, error=None, ms=latency)
+                return LLMResult(message, call_id, spent)
+            finally:
+                self._release(attempt)
         raise AssertionError("unreachable")  # pragma: no cover
 
     # Internals --------------------------------------------------------------------------
@@ -359,21 +365,54 @@ class LLM:
         if row is None:
             raise ValueError(f"no run {run_id}; call start_run first")
 
-    def _check_caps(self, attempt: _Attempt) -> None:
-        conn = self._connect()
-        try:
-            run = conn.execute(
-                "SELECT cap_usd, spent_usd FROM runs WHERE id = ?", (attempt.run_id,)
-            ).fetchone()
-        finally:
-            conn.close()
-        cap_usd, spent_usd = float(run[0]), float(run[1])
-        if spent_usd + attempt.est_cost_usd > cap_usd + 1e-12:
-            self._log_refusal(attempt, "cap_run")
-            raise CapExceeded(f"run {attempt.run_id} cap ${cap_usd:.2f} would be passed")
-        if self.month_spent_usd() + attempt.est_cost_usd > self._month_cap_usd + 1e-12:
-            self._log_refusal(attempt, "cap_month")
-            raise CapExceeded(f"month cap ${self._month_cap_usd:.2f} would be passed")
+    def _count_tokens(self, request: dict[str, Any], attempt: _Attempt) -> Any:
+        """Count input tokens; one retry on overload. A failure sends nothing and logs a row."""
+        for try_number in (1, 2):
+            try:
+                return self._client.messages.count_tokens(**request)
+            except Exception as exc:
+                kind, status = _classify(exc)
+                self._log_refusal(attempt, f"count_tokens {_describe(exc, status)}")
+                if kind == "spend_limit":
+                    raise SpendLimitReached(f"API spend limit (HTTP {status})") from exc
+                if kind == "overloaded" and try_number == 1:
+                    continue
+                raise LLMError(f"token count failed: {_describe(exc, status)}") from exc
+        raise AssertionError("unreachable")  # pragma: no cover
+
+    def _reserve(self, attempt: _Attempt) -> None:
+        """Check both caps, counting calls in flight, and reserve this attempt's estimate."""
+        global _reserved_total
+        with _RESERVE_LOCK:
+            conn = self._connect()
+            try:
+                run = conn.execute(
+                    "SELECT cap_usd, spent_usd FROM runs WHERE id = ?", (attempt.run_id,)
+                ).fetchone()
+            finally:
+                conn.close()
+            cap_usd, spent_usd = float(run[0]), float(run[1])
+            in_flight_run = _reserved_by_run.get(attempt.run_id, 0.0)
+            if spent_usd + in_flight_run + attempt.est_cost_usd > cap_usd + 1e-12:
+                self._log_refusal(attempt, "cap_run")
+                raise CapExceeded(f"run {attempt.run_id} cap ${cap_usd:.2f} would be passed")
+            month = self.month_spent_usd() + _reserved_total
+            if month + attempt.est_cost_usd > self._month_cap_usd + 1e-12:
+                self._log_refusal(attempt, "cap_month")
+                raise CapExceeded(f"month cap ${self._month_cap_usd:.2f} would be passed")
+            _reserved_by_run[attempt.run_id] = in_flight_run + attempt.est_cost_usd
+            _reserved_total += attempt.est_cost_usd
+
+    def _release(self, attempt: _Attempt) -> None:
+        """Drop this attempt's reservation; its real cost is in llm_calls by now."""
+        global _reserved_total
+        with _RESERVE_LOCK:
+            left = _reserved_by_run.get(attempt.run_id, 0.0) - attempt.est_cost_usd
+            if left > 1e-12:
+                _reserved_by_run[attempt.run_id] = left
+            else:
+                _reserved_by_run.pop(attempt.run_id, None)
+            _reserved_total = max(0.0, _reserved_total - attempt.est_cost_usd)
 
     def _log_refusal(self, attempt: _Attempt, error: str) -> None:
         self._log(attempt, None, 0.0, ok=False, error=error, ms=None)

@@ -154,7 +154,8 @@ The contract the F3 tests are written against. Callers outside `llm.py` use only
 - **Refusals and cut-offs.** A `refusal` or `max_tokens` stop is a successful call (`ok = 1`, charged from usage); the caller sees `message.stop_reason` and treats it as unclear.
 - **Prompts.** `load_prompt(name) -> Prompt(name, text, sha256)` reads `app/prompts/<name>.md` (names are `[a-z0-9_]+`; anything else raises `ValueError`). The SHA-256 is of the file's bytes.
 - **Count failure.** If the token count request itself fails, nothing is sent; one row is written with `ok = 0`, `cost_usd = 0`, `est_cost_usd = 0` and `error = 'count_tokens <class>'`, and `LLMError` is raised.
-- **Spend queries.** `month_spent_usd() -> float` (this month's sum of `llm_calls.cost_usd`), used later by /admin, alerts and the weekly cost line.
+- **Spend queries.** `month_spent_usd() -> float` (this month's sum of `llm_calls.cost_usd`), used later by /admin, alerts and the weekly cost line. Capture spend is not in it yet: C1 adds it (through `/api/capture/budget`) before the first capture run, so the $14 cap covers app and capture (cost-estimate, Caps).
+- **Concurrency.** Each attempt reserves its estimate under a process-wide lock when it passes the cap check and releases it after its row is logged, so calls running at once count against the caps together (one process, tech-design 1). The token count is retried once on overload, and a spend-limit answer to it raises `SpendLimitReached`, like the call itself.
 
 - Images are resized to ≤ 1,568 px long edge before the model call to bound tokens (on the server now, since there is no household browser).
 
