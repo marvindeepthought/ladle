@@ -1,0 +1,18 @@
+{
+  "dishes": [
+    {
+      "name_en": "Duskpea Sambar",
+      "name_ta": "அந்திப்பட்டாணி சாம்பார்",
+      "slots": ["lunch"],
+      "main_items": ["duskpea", "toor dal"],
+      "repeat_gap_days": 2
+    },
+    {
+      "name_en": "Quillgrain Pongal",
+      "name_ta": "இறகுதானிய பொங்கல்",
+      "slots": ["dinner"],
+      "main_items": ["quillgrain"],
+      "repeat_gap_days": 4
+    }
+  ]
+}
