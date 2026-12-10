@@ -145,6 +145,17 @@ def test_auto_apply_rolls_back_everything_on_error(
     assert conn.execute("SELECT COUNT(*) FROM runs").fetchone() == (0,)
 
 
+def test_auto_apply_leaves_fallback_notices_to_p5(path: Path, conn: sqlite3.Connection) -> None:
+    with clock.frozen(AT):
+        _ingest(conn, _bill(total=500.0))
+    with clock.frozen(AT + timedelta(hours=24)):
+        jobs.run(intake.JOB_NAME, path)
+    assert conn.execute("SELECT kind, cap_usd, outcome FROM runs").fetchall() == [
+        ("bill_auto_apply", 0, "fallback:invalid_bill")
+    ]
+    assert conn.execute("SELECT COUNT(*) FROM fallback_notices").fetchone() == (0,)
+
+
 def test_job_module_is_listed() -> None:
     assert "app.intake" in jobs.JOB_MODULES
     jobs.load_all()

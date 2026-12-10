@@ -13,7 +13,6 @@ own transaction.
 
 from __future__ import annotations
 
-import json
 import sqlite3
 import uuid
 from dataclasses import dataclass, field
@@ -27,6 +26,7 @@ TOLERANCE_RUPEES = 2.0  # prd 5.4 [guess]
 TOLERANCE_SHARE = 0.01  # prd 5.4 [guess]
 AUTO_APPLY_AFTER = timedelta(hours=24)  # prd 4.3 [choice]
 JOB_NAME = "bill_auto_apply"
+FALLBACK_OUTCOME = "fallback:invalid_bill"
 APP_VERSION = "0.0.0"
 
 
@@ -297,14 +297,13 @@ def apply_unconfirmed(db_path: Path) -> None:
                 _event(conn, "intake_confirmed", {"purchase_id": pid, "how": "auto_24h"})
             if due:
                 stamp = clock.now().isoformat(timespec="seconds")
-                cur = conn.execute(
-                    "INSERT INTO runs (kind, started_at, ended_at, cap_usd, outcome)"
-                    " VALUES (?, ?, ?, 0, 'fallback')",
-                    (JOB_NAME, stamp, stamp),
-                )
+                # Written directly, not through llm.start_run: this run calls no model. The
+                # outcome carries the fallback reason; P5 sends the message and writes the
+                # append-only fallback_notices row then (tech-design 4, 6, 6.2).
                 conn.execute(
-                    "INSERT INTO fallback_notices (run_id, reasons, sent_at) VALUES (?, ?, NULL)",
-                    (cur.lastrowid, json.dumps(["invalid_bill"])),
+                    "INSERT INTO runs (kind, started_at, ended_at, cap_usd, outcome)"
+                    " VALUES (?, ?, ?, 0, ?)",
+                    (JOB_NAME, stamp, stamp, FALLBACK_OUTCOME),
                 )
             conn.execute("COMMIT")
         except BaseException:
