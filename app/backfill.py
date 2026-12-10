@@ -20,10 +20,10 @@ import sqlite3
 import uuid
 from dataclasses import dataclass, field
 from datetime import date
-from importlib import metadata
 from pathlib import Path
 from typing import Any
 
+import app
 from app import clock, db, events
 
 KEY = "told_cook"
@@ -42,13 +42,6 @@ class Parsed:
 class Result:
     written: int
     unchanged: int
-
-
-def _app_version() -> str:
-    try:
-        return metadata.version("ladle")
-    except metadata.PackageNotFoundError:
-        return "0.0.0"
 
 
 def _parse_date(value: Any) -> date | None:
@@ -131,7 +124,7 @@ def write(conn: sqlite3.Connection, answers: list[tuple[str, str]]) -> Result:
                     "event_id": str(uuid.uuid4()),
                     "type": "told_cook_answered",
                     "device_role": "system",
-                    "app_version": _app_version(),
+                    "app_version": app.__version__,
                     "device_ts": clock.now().isoformat(timespec="milliseconds"),
                     "payload": {
                         "date": day,
