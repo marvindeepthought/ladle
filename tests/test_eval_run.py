@@ -112,3 +112,57 @@ def test_score_case_with_undeclared_metrics_is_a_case_error(
     report = next((tmp_path / "out").glob("*.json")).read_text(encoding="utf-8")
     assert '"a": "ValueError"' in report
     assert "m all 0/1" in capsys.readouterr().out
+
+
+def test_cap_caught_by_the_step_still_stops_the_run(
+    run: ModuleType, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from app import llm as app_llm
+
+    sets = tmp_path / "sets"
+    sets.mkdir()
+    (sets / "s.jsonl").write_text(
+        '{"id": "a", "held_out": false}\n{"id": "b", "held_out": false}\n{"complete": true}\n',
+        encoding="utf-8",
+    )
+    prompts = REPO / "app" / "prompts"
+    prompt = f"zz_unit_{uuid.uuid4().hex}"
+    (prompts / f"{prompt}.md").write_text("synthetic\n", encoding="utf-8")
+
+    class Messages:
+        def count_tokens(self, **request: object) -> object:
+            return type("C", (), {"input_tokens": 10_000_000})()
+
+        def create(self, **request: object) -> object:  # never reached: the cap refuses
+            raise AssertionError("sent past the cap")
+
+    client = type("Client", (), {"messages": Messages()})()
+
+    def run_case(call: object, case: object) -> str:
+        try:
+            call([{"role": "user", "content": "x"}])  # type: ignore[operator]
+        except app_llm.CapExceeded:
+            return "fallback"
+        return "model"
+
+    try:
+        step = run.Step(
+            name="bot_intent",
+            purpose="bot_intent",
+            prompt=prompt,
+            set_file="s.jsonl",
+            metrics=("m",),
+            run_case=run_case,
+            score_case=lambda case, out: {"m": True},
+        )
+        code = run.main(
+            ["--step", "bot_intent", "--sets-dir", str(sets), "--out", str(tmp_path / "out")],
+            client=client,
+            steps={"bot_intent": step},
+        )
+    finally:
+        (prompts / f"{prompt}.md").unlink()
+    assert code == 3
+    report = next((tmp_path / "out").glob("*.json")).read_text(encoding="utf-8")
+    assert '"stopped": "cap"' in report
+    assert '"not_run_case_ids": [\n    "a",\n    "b"\n  ]' in report

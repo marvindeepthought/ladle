@@ -57,6 +57,7 @@ class CaseCall:
         self._purpose = purpose
         self._prompt = prompt
         self._run_id = run_id
+        self.stopped: str | None = None  # set when a call hit a cap, even if the step caught it
 
     def __call__(
         self,
@@ -65,15 +66,21 @@ class CaseCall:
         tool_choice: Mapping[str, Any] | None = None,
         output_format: Mapping[str, Any] | None = None,
     ) -> app_llm.LLMResult:
-        return self._llm.call(
-            purpose=self._purpose,
-            run_id=self._run_id,
-            prompt=self._prompt,
-            messages=messages,
-            tools=tools,
-            tool_choice=tool_choice,
-            output_format=output_format,
-        )
+        if self.stopped:
+            raise app_llm.CapExceeded("eval run already stopped by a cap")
+        try:
+            return self._llm.call(
+                purpose=self._purpose,
+                run_id=self._run_id,
+                prompt=self._prompt,
+                messages=messages,
+                tools=tools,
+                tool_choice=tool_choice,
+                output_format=output_format,
+            )
+        except app_llm.CapExceeded as exc:
+            self.stopped = "spend_limit" if isinstance(exc, app_llm.SpendLimitReached) else "cap"
+            raise
 
 
 @dataclass(frozen=True)
@@ -357,21 +364,31 @@ def _execute(plan: Plan, client: Any, held_out: bool, now: Callable[[], datetime
     errors: dict[str, str] = {}
     passes: dict[str, dict[str, bool]] = {}
     stopped: str | None = None
-    for index, case in enumerate(cases):
-        try:
-            output = step.run_case(call, case)
-            result = step.score_case(case, output)
-            if set(result) != set(step.metrics):
-                raise ValueError("score_case returned other metrics than the step declares")
-            passes[case.id] = {m: result[m] is True for m in step.metrics}
-        except app_llm.CapExceeded as exc:
-            stopped = "spend_limit" if isinstance(exc, app_llm.SpendLimitReached) else "cap"
-            not_run = [c.id for c in cases[index:]]
-            break
-        except Exception as exc:  # a case error fails that case on every metric; go on
-            errors[case.id] = type(exc).__name__
-            passes[case.id] = dict.fromkeys(step.metrics, False)
-        ran.append(case)
+    try:
+        for index, case in enumerate(cases):
+            try:
+                output = step.run_case(call, case)
+                result = step.score_case(case, output)
+                if set(result) != set(step.metrics):
+                    raise ValueError("score_case returned other metrics than the step declares")
+                outcome = {m: result[m] is True for m in step.metrics}
+            except app_llm.CapExceeded as exc:
+                call.stopped = call.stopped or (
+                    "spend_limit" if isinstance(exc, app_llm.SpendLimitReached) else "cap"
+                )
+            except Exception as exc:  # a case error fails that case on every metric; go on
+                errors[case.id] = type(exc).__name__
+                outcome = dict.fromkeys(step.metrics, False)
+            if call.stopped:  # also when the step caught CapExceeded and fell back
+                stopped = call.stopped
+                errors.pop(case.id, None)
+                not_run = [c.id for c in cases[index:]]
+                break
+            passes[case.id] = outcome
+            ran.append(case)
+    except BaseException:
+        llm.end_run(llm_run_id, "interrupted")
+        raise
 
     llm.end_run(llm_run_id, "stopped" if stopped else "ok")
     ended = now()
