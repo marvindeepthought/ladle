@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import os
 import sqlite3
 import sys
 import tempfile
@@ -74,10 +75,11 @@ def _prepare(args: argparse.Namespace) -> tuple[datetime, Path, list[Path], Path
     seeds = sorted(seed_dir.glob("*.json")) if seed_dir.is_dir() else []
     if seeds:
         parsed = seed.check_files(seeds)
-        if parsed.errors:
-            for line in parsed.errors:
-                print(line, file=sys.stderr)
-            raise UsageError(f"{len(parsed.errors)} errors in seed files; nothing run")
+        if parsed.errors:  # count only: problem lines name dishes (private data)
+            raise UsageError(
+                f"{len(parsed.errors)} errors in seed files; nothing run "
+                "(see them with scripts/import_catalog.py --check)"
+            )
     out: Path | None = args.out
     if out is not None:
         if out.exists() or out.is_symlink():
@@ -104,6 +106,11 @@ def main(argv: list[str] | None = None) -> int:
 
     if out is None:
         out = Path(tempfile.mkdtemp(prefix="ladle-replay-")) / "ladle.db"
+    try:  # claim --out atomically, so a file that appeared since the check is not overwritten
+        os.close(os.open(out, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600))
+    except FileExistsError:
+        print(f"replay: --out: already exists, never overwritten: {out}", file=sys.stderr)
+        return 2
     try:
         if source.is_file():
             _copy_source(source, out)

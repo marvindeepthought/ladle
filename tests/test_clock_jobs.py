@@ -124,3 +124,19 @@ def test_replay_out_symlink_is_refused(replay: ModuleType, tmp_path: Path) -> No
     out.symlink_to(tmp_path / "nowhere.db")  # dangling: exists() is False, still refused
     assert replay.main(_args(tmp_path, out)) == 2
     assert not (tmp_path / "nowhere.db").exists()
+
+
+def test_llm_default_clock_follows_frozen(tmp_path: Path) -> None:
+    # Replayed model runs (D5 cost week, B7 weekly cost line) must land on the replayed dates,
+    # and the month cap must count the replayed month.
+    from app import db, llm
+
+    db_path = tmp_path / "ladle.db"
+    db.migrate(db_path)
+    model = llm.LLM(db_path, client=None)
+    at = datetime(2026, 12, 13, 15, 30, tzinfo=UTC)
+    with clock.frozen(at):
+        run_id = model.start_run("week_plan")
+    with sqlite3.connect(db_path) as conn:
+        (started,) = conn.execute("SELECT started_at FROM runs WHERE id = ?", (run_id,)).fetchone()
+    assert datetime.fromisoformat(started) == at

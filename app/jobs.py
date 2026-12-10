@@ -4,10 +4,10 @@
 that takes the database path. Each job issue adds its own entry (P3 adds `week_plan`); F5
 ships it empty. A job reads the time only through `app.clock`.
 
-`run` enforces one run at a time per job kind with an in-process lock (one machine, so that
-is enough, tech-design 6). A second run of a kind that is already running raises `JobBusy`
-at once rather than queueing behind it: a late duplicate of a scheduled run, or a replay
-started while the same job runs, should not run the job twice.
+`run` enforces one run at a time per job kind within this process, with a lock (one
+machine, so that is enough, tech-design 6). A second run of a kind that is already
+running raises `JobBusy` at once rather than queueing behind it: a late duplicate of a
+scheduled run, or a replay started while the same job runs, should not run it twice.
 """
 
 from __future__ import annotations

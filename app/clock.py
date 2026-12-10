@@ -5,7 +5,9 @@ and anything else that needs "now" call `now()` (or `now_ist()`), never `datetim
 `time.time()`, so a replay or a test can run a job at any time without waiting for it.
 
 The frozen time lives in a `contextvars` variable: it follows the code a job calls (and
-asyncio tasks started inside it) but never leaks into another thread or request.
+asyncio tasks started inside it) but never leaks into another thread or request. So a
+plain thread a job starts itself does not see it either: pass the time in, or use
+`contextvars.copy_context()` (asyncio tasks and `asyncio.to_thread` copy it already).
 """
 
 from __future__ import annotations
