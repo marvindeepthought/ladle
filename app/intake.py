@@ -13,6 +13,8 @@ own transaction.
 
 from __future__ import annotations
 
+import importlib.metadata
+import math
 import sqlite3
 import uuid
 from dataclasses import dataclass, field
@@ -27,7 +29,10 @@ TOLERANCE_SHARE = 0.01  # prd 5.4 [guess]
 AUTO_APPLY_AFTER = timedelta(hours=24)  # prd 4.3 [choice]
 JOB_NAME = "bill_auto_apply"
 FALLBACK_OUTCOME = "fallback:invalid_bill"
-APP_VERSION = "0.0.0"
+try:
+    APP_VERSION = importlib.metadata.version("ladle")
+except importlib.metadata.PackageNotFoundError:  # pragma: no cover - not installed
+    APP_VERSION = "0.0.0"
 
 
 class IntakeError(ValueError):
@@ -75,16 +80,20 @@ def validate(extraction: Extraction) -> Check:
     """Line sum against the total (within ₹2 or 1%) and per-line flags. Pure."""
     total = extraction.total
     line_sum = round(sum(ln.price for ln in extraction.lines if ln.price is not None), 2)
-    total_ok = total is not None and abs(line_sum - total) <= max(
-        TOLERANCE_RUPEES, TOLERANCE_SHARE * total
+    total_ok = (
+        total is not None
+        and math.isfinite(line_sum)
+        and abs(line_sum - total) <= max(TOLERANCE_RUPEES, TOLERANCE_SHARE * total)
     )
     flagged: list[tuple[int, str]] = []
     for i, ln in enumerate(extraction.lines):
         if ln.price is None:
             flagged.append((i, "no_price"))
-        elif ln.price <= 0 or (total is not None and ln.price > total):
+        elif (
+            not math.isfinite(ln.price) or ln.price <= 0 or (total is not None and ln.price > total)
+        ):
             flagged.append((i, "bad_price"))
-        if ln.qty is not None and ln.qty <= 0:
+        if ln.qty is not None and (not math.isfinite(ln.qty) or ln.qty <= 0):
             flagged.append((i, "bad_qty"))
     return Check(line_sum, total_ok, flagged, total_ok and not flagged)
 
@@ -136,7 +145,7 @@ def save_extraction(conn: sqlite3.Connection, purchase_id: int, extraction: Extr
         " state = 'extracted' WHERE id = ?",
         (
             extraction.store,
-            extraction.purchased_on,
+            _iso_date(extraction.purchased_on),
             extraction.order_ref,
             extraction.total,
             purchase_id,
@@ -150,6 +159,16 @@ def save_extraction(conn: sqlite3.Connection, purchase_id: int, extraction: Extr
             for ln in extraction.lines
         ],
     )
+
+
+def _iso_date(value: str | None) -> str | None:
+    """`value` if it is a real YYYY-MM-DD date, else None (a misread date)."""
+    if value is None or len(value) != 10:
+        return None
+    try:
+        return date.fromisoformat(value).isoformat()
+    except ValueError:
+        return None
 
 
 def _stored_extraction(conn: sqlite3.Connection, row: dict[str, Any]) -> Extraction:
@@ -244,7 +263,7 @@ def apply_purchase(conn: sqlite3.Connection, purchase_id: int) -> int:
     """Fan a valid or invalid purchase out to the pantry; state -> applied. No event."""
     row = _row(conn, purchase_id)
     _require(row, "valid", "invalid")
-    bought_on = row["purchased_on"] or clock.now_ist().date().isoformat()
+    bought_on = _iso_date(row["purchased_on"]) or clock.now_ist().date().isoformat()
     written = 0
     for line_id, item, qty, unit, shelf_days in conn.execute(
         "SELECT l.id, l.item, l.qty, l.unit, i.shelf_days FROM purchase_lines l"
@@ -290,12 +309,24 @@ def apply_unconfirmed(db_path: Path) -> None:
     conn = db.connect(db_path)
     try:
         conn.execute("BEGIN IMMEDIATE")
+        failed: list[int] = []
         try:
-            due = _due(conn)
-            for pid in due:
-                apply_purchase(conn, pid)
-                _event(conn, "intake_confirmed", {"purchase_id": pid, "how": "auto_24h"})
-            if due:
+            applied = 0
+            for pid in _due(conn):
+                # One savepoint per bill: a bill that fails is rolled back alone, so it
+                # can't hold back the others (tech-design 6.2).
+                conn.execute("SAVEPOINT bill")
+                try:
+                    apply_purchase(conn, pid)
+                    _event(conn, "intake_confirmed", {"purchase_id": pid, "how": "auto_24h"})
+                except Exception:
+                    conn.execute("ROLLBACK TO bill")
+                    conn.execute("RELEASE bill")
+                    failed.append(pid)
+                    continue
+                conn.execute("RELEASE bill")
+                applied += 1
+            if applied:
                 stamp = clock.now().isoformat(timespec="seconds")
                 # Written directly, not through llm.start_run: this run calls no model. The
                 # outcome carries the fallback reason; P5 sends the message and writes the
@@ -311,6 +342,9 @@ def apply_unconfirmed(db_path: Path) -> None:
             raise
     finally:
         conn.close()
+    if failed:
+        # Ids only, never bill data; the others were applied and committed above.
+        raise IntakeError(f"bill_auto_apply could not apply purchases {failed}")
 
 
 jobs.JOBS[JOB_NAME] = apply_unconfirmed

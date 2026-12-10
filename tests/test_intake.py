@@ -125,7 +125,7 @@ def test_apply_purchase_refuses_an_applied_or_duplicate_bill(conn: sqlite3.Conne
         intake.check_and_apply(conn, 9999)
 
 
-def test_auto_apply_rolls_back_everything_on_error(
+def test_auto_apply_rolls_back_a_failing_bill_and_raises(
     path: Path, conn: sqlite3.Connection, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     with clock.frozen(AT):
@@ -136,7 +136,7 @@ def test_auto_apply_rolls_back_everything_on_error(
         raise RuntimeError("fail")
 
     monkeypatch.setattr(intake, "_event", boom)
-    with clock.frozen(AT + timedelta(hours=25)), pytest.raises(RuntimeError):
+    with clock.frozen(AT + timedelta(hours=25)), pytest.raises(intake.IntakeError):
         jobs.run(intake.JOB_NAME, path)
     assert conn.execute("SELECT state FROM purchases WHERE id = ?", (pid,)).fetchone() == (
         "invalid",
