@@ -23,6 +23,7 @@ import os
 import sqlite3
 import sys
 import tempfile
+from collections.abc import Iterator
 from datetime import datetime
 from pathlib import Path
 
@@ -59,6 +60,32 @@ def _copy_source(source: Path, target: Path) -> None:
         contextlib.closing(sqlite3.connect(target)) as dst,
     ):
         src.backup(dst)
+
+
+# Settings that point a job at the real backup store (A3, tech-design 11.1). A replayed
+# `backup` at a future time would otherwise prune every real backup older than 30 days
+# before the fake date.
+_BACKUP_SETTINGS = (
+    "LADLE_BACKUP_DIR",
+    "LADLE_RESTORE",
+    "BUCKET_NAME",
+    "AWS_ENDPOINT_URL_S3",
+    "AWS_ACCESS_KEY_ID",
+    "AWS_SECRET_ACCESS_KEY",
+)
+
+
+@contextlib.contextmanager
+def _replay_backup_store(out: Path) -> Iterator[Path]:
+    """Point backups at a new directory next to the copy while the job runs; restore after."""
+    saved = {name: os.environ.pop(name) for name in _BACKUP_SETTINGS if name in os.environ}
+    store = Path(tempfile.mkdtemp(prefix=f"{out.stem}-backups-", dir=out.parent))
+    os.environ["LADLE_BACKUP_DIR"] = str(store)
+    try:
+        yield store
+    finally:
+        os.environ.pop("LADLE_BACKUP_DIR", None)
+        os.environ.update(saved)
 
 
 def _prepare(args: argparse.Namespace) -> tuple[datetime, Path, list[Path], Path | None]:
@@ -128,7 +155,7 @@ def main(argv: list[str] | None = None) -> int:
 
     print(f"replay: {args.job} at {at.isoformat()} on {out}")
     try:
-        with clock.frozen(at):
+        with clock.frozen(at), _replay_backup_store(out):
             jobs.run(args.job, out)
     except Exception as exc:  # report the type only: the message may hold household data
         print(f"replay: {args.job} failed: {type(exc).__name__}", file=sys.stderr)

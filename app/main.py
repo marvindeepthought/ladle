@@ -1,26 +1,32 @@
 """Ladle web app (issue F1, tech-design 1, 2 and 8).
 
-Startup reads LADLE_DB_PATH and applies pending migrations before the app serves anything,
+Startup reads LADLE_DB_PATH, restores a backup into a fresh volume when LADLE_RESTORE is set
+(A3), and applies pending migrations before the app serves anything,
 so a fresh volume works. With TELEGRAM_BOT_TOKEN and BOT_USERS set it also starts the bot
 poller (B1). Later issues add the scheduler and the routes.
 
 FastAPI's /docs, /redoc and /openapi.json are switched off: every route is declared on
 purpose (tech-design 9, default deny), and the app is on a public host.
+
+Kitchen pairing and auth (K1, tech-design 9): `GET /k/{secret}` sets the kitchen cookie;
+kitchen routes depend on `require_kitchen`; the app-wide `enforce_route_roles` refuses an
+undeclared route, and a kitchen cookie on any route not declared for it.
 """
 
 from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import os
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from typing import Any
 
 from fastapi import Depends, FastAPI, HTTPException, Request
-from fastapi.responses import PlainTextResponse
+from fastapi.responses import HTMLResponse, PlainTextResponse, RedirectResponse, Response
 
-from app import db, events
+from app import backup, db, events, kitchen_auth
 from app.bot import poller as bot_poller
 from app.bot import telegram as bot_telegram
 
@@ -28,6 +34,10 @@ from app.bot import telegram as bot_telegram
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     path = db.db_path_from_env()
+    # A fresh volume with LADLE_RESTORE set gets last night's backup before anything else;
+    # an existing database is never touched (A3, tech-design 11.1). A failed restore raises,
+    # so startup stops and no empty database is created.
+    backup.restore_on_startup(path)
     db.migrate(path)
     app.state.db_path = path
     # The bot poller runs only when both secrets are set (B1, tech-design 8.1): CI, local runs
@@ -53,28 +63,95 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         await client.aclose()
 
 
-# Roles per route (tech-design 9, default deny). TODO(K1): K1 builds the real mechanism, which
-# checks the role on each request and fails a test for any route without one; until then this
-# table is the declaration and tests/test_main.py fails if a route is missing from it.
-# "public" means no auth on purpose: only /healthz, which returns no data (tech-design 8).
+# Roles per route (tech-design 9, default deny), read on every request by
+# `enforce_route_roles`. "public" means no auth on purpose: only /healthz, which returns no
+# data (tech-design 8). "pairing" is GET /k/{secret}: the secret in the path is the
+# credential. tests/test_main.py fails for a route missing here or whose roles don't match
+# its auth dependency.
 ROUTE_ROLES: dict[str, frozenset[str]] = {
     "/healthz": frozenset({"public"}),
+    "/k/{secret}": frozenset({"pairing"}),
+    "/kitchen": frozenset({"kitchen"}),
+    "/kitchen/week.json": frozenset({"kitchen"}),
     "/events": frozenset({"kitchen"}),
 }
+
+# Roles a valid kitchen cookie may use; anything else answers 403 to it (prd 12 K5).
+KITCHEN_MAY_USE = frozenset({"public", "pairing", "kitchen"})
 
 # A kitchen batch holds what piled up while offline (a heartbeat every few minutes, taps):
 # well under this. A bigger batch or body is refused rather than read.
 MAX_EVENTS_PER_BATCH = 500
 MAX_EVENTS_BODY_BYTES = 512 * 1024
 
+# Both pairing answers: the secret is in the URL, so nothing caches it or sends it onward.
+PAIRING_HEADERS = {"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"}
 
-def require_kitchen() -> None:
-    """Kitchen auth for kitchen routes (tech-design 9). Denies every request until K1.
+SETUP_MESSAGE = "Ask Kirushanth to set up this screen"  # prd 4.1, first run and signed out
+SETUP_PAGE = (
+    '<!doctype html><html lang="en"><head><meta charset="utf-8">'
+    '<meta name="viewport" content="width=device-width, initial-scale=1">'
+    "<title>Ladle</title></head>"
+    f"<body><p>{SETUP_MESSAGE}</p></body></html>"
+)
 
-    TODO(K1): check the kitchen cookie set by GET /k/{secret}. Until then no kitchen exists,
-    so default deny is the safe answer; tests override this dependency.
+
+# What a paired screen gets until K2 builds the page.
+KITCHEN_PLACEHOLDER = (
+    '<!doctype html><html lang="en"><head><meta charset="utf-8">'
+    "<title>Ladle</title></head><body></body></html>"
+)
+
+
+class RedactPairingPath(logging.Filter):
+    """Keep the pairing secret out of uvicorn's access log (which Fly keeps as app logs).
+
+    uvicorn's access record args are (client, method, path, http_version, status).
     """
-    raise HTTPException(status_code=401, detail="kitchen not paired")
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        args = record.args
+        if isinstance(args, tuple) and len(args) >= 3 and isinstance(args[2], str):
+            if args[2].startswith("/k/"):
+                record.args = (*args[:2], "/k/[redacted]", *args[3:])
+        return True
+
+
+# uvicorn configures its loggers before it imports the app, so this filter stays on.
+logging.getLogger("uvicorn.access").addFilter(RedactPairingPath())
+
+
+class KitchenNotPaired(Exception):
+    """No valid kitchen cookie on a kitchen route: 401 (set-up page on GET /kitchen)."""
+
+    def __init__(self, had_cookie: bool) -> None:
+        super().__init__("kitchen not paired")
+        self.had_cookie = had_cookie
+
+
+def require_kitchen(request: Request) -> None:
+    """Kitchen auth for kitchen routes (tech-design 9): a valid `ladle_kitchen` cookie."""
+    cookie = request.cookies.get(kitchen_auth.COOKIE)
+    if not kitchen_auth.cookie_ok(cookie):
+        raise KitchenNotPaired(had_cookie=cookie is not None)
+
+
+def enforce_route_roles(request: Request) -> None:
+    """App-wide default deny (tech-design 9), on every route including ones added later.
+
+    An undeclared route answers 403 before its handler runs. A valid kitchen cookie on a
+    route not declared for the kitchen answers 403. Requests without a credential go on to
+    the route's own auth dependency (require_kitchen, later C1's capture check).
+    """
+    route = request.scope.get("route")
+    path = getattr(route, "path", None)
+    roles = ROUTE_ROLES.get(path) if isinstance(path, str) else None
+    if not roles:
+        raise HTTPException(status_code=403, detail="forbidden")
+    if roles <= KITCHEN_MAY_USE:
+        return
+    if kitchen_auth.cookie_ok(request.cookies.get(kitchen_auth.COOKIE)):
+        raise HTTPException(status_code=403, detail="forbidden")
 
 
 app = FastAPI(
@@ -83,13 +160,61 @@ app = FastAPI(
     docs_url=None,
     redoc_url=None,
     openapi_url=None,
+    dependencies=[Depends(enforce_route_roles)],
 )
+
+
+@app.exception_handler(KitchenNotPaired)
+async def kitchen_not_paired(request: Request, exc: KitchenNotPaired) -> Response:
+    """401. GET /kitchen shows only the set-up message (prd 4.1, 12 K7); a stale or wrong
+    cookie is cleared so the screen reads as signed out. Nothing about the plan is sent."""
+    response: Response
+    if request.url.path == "/kitchen":
+        response = HTMLResponse(SETUP_PAGE, status_code=401, headers={"Cache-Control": "no-store"})
+    else:
+        response = PlainTextResponse("kitchen not paired", status_code=401)
+    if exc.had_cookie:
+        response.delete_cookie(
+            kitchen_auth.COOKIE, path="/", secure=True, httponly=True, samesite="lax"
+        )
+    return response
 
 
 @app.get("/healthz", response_class=PlainTextResponse)
 def healthz() -> str:
     """Liveness for Fly and the uptime checker; no auth, no data in the body (tech-design 8)."""
     return "ok"
+
+
+@app.get("/k/{secret}")
+def pair_kitchen(secret: str) -> Response:
+    """Pair the kitchen screen (tech-design 9): the right secret sets the cookie, else 404."""
+    cookie = kitchen_auth.pair(secret)
+    if cookie is None:
+        return PlainTextResponse("not found", status_code=404, headers=PAIRING_HEADERS)
+    response = RedirectResponse("/kitchen", status_code=303, headers=PAIRING_HEADERS)
+    response.set_cookie(
+        kitchen_auth.COOKIE,
+        cookie,
+        max_age=kitchen_auth.MAX_AGE_S,
+        path="/",
+        secure=True,
+        httponly=True,
+        samesite="lax",
+    )
+    return response
+
+
+@app.get("/kitchen", response_class=HTMLResponse, dependencies=[Depends(require_kitchen)])
+def kitchen_page() -> str:
+    """The kitchen screen. TODO(K2): K2 builds the page; K1 only puts auth in front of it."""
+    return KITCHEN_PLACEHOLDER
+
+
+@app.get("/kitchen/week.json", dependencies=[Depends(require_kitchen)])
+def kitchen_week() -> dict[str, Any]:
+    """The week for the kitchen (tech-design 8). TODO(K2): K2 fills it from `meals`."""
+    return {"version": 0, "days": []}
 
 
 @app.post("/events", dependencies=[Depends(require_kitchen)])
