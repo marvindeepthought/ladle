@@ -68,3 +68,28 @@ def test_resolve_keeps_media_inside_its_folder(
 
 def test_resolve_refuses_absolute_paths(media: Path) -> None:
     assert kitchen.resolve("photo", str(media / "photos" / "a.JPG")) is None
+
+
+def test_week_skips_rows_with_a_badly_written_date(tmp_path: Path) -> None:
+    import sqlite3
+
+    from app import db
+
+    path = tmp_path / "ladle.db"
+    db.migrate(path)
+    conn = db.connect(path)
+    conn.row_factory = sqlite3.Row
+    conn.execute(
+        "INSERT INTO dishes (id, name_en, name_ta, slots, main_items) "
+        "VALUES (1, 'a', 'b', '[\"lunch\"]', '[\"x\"]')"
+    )
+    conn.execute("INSERT INTO plans (version, created_at, job) VALUES (1, 't', 'j')")
+    for day in ("2026-12-11", "2026-12-1"):  # the second sorts inside the window
+        conn.execute(
+            "INSERT INTO meals (date, slot, dish_id, plan_version) VALUES (?, 'lunch', 1, 1)",
+            (day,),
+        )
+    body = kitchen.week(conn, date(2026, 12, 10))
+    conn.close()
+    shown = [d["date"] for d in body["days"] if d["lunch"]]
+    assert shown == ["2026-12-11"]

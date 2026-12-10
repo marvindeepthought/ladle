@@ -61,6 +61,7 @@
   let shownKey = "";
   let lastMealShown = "";
   const brokenPhotos = new Set();
+  const brokenAudio = new Set();
   const queue = [];
   let sending = false;
 
@@ -140,7 +141,7 @@
     card.appendChild(name);
     if (!photoUrl || brokenPhotos.has(photoUrl)) markPhotoMissing(card);
     const audioUrl = typeof dish.audio === "string" ? dish.audio : null;
-    if (audioUrl) {
+    if (audioUrl && !brokenAudio.has(audioUrl)) {
       const play = document.createElement("button");
       play.className = "play";
       play.type = "button";
@@ -149,8 +150,16 @@
       play.setAttribute("aria-label", name.textContent);
       play.addEventListener("click", () => {
         const audio = new Audio(audioUrl);
-        audio.play().catch(() => {});
-        logEvent("audio_play", { dish_id: dish.dish_id, slot });
+        audio.addEventListener("error", () => {
+          // The clip is gone: drop the dead button and show the name large (prd 4.1).
+          brokenAudio.add(audioUrl);
+          play.remove();
+          name.classList.add("large");
+        });
+        audio.play().then(
+          () => logEvent("audio_play", { dish_id: dish.dish_id, slot }),
+          () => {},
+        );
       });
       card.appendChild(play);
     } else {
@@ -269,8 +278,10 @@
 
   window.addEventListener("error", (event) => {
     // The error's type name only: its text could hold data (prd 8.6).
-    const name = event.error && typeof event.error.name === "string" ? event.error.name : "error";
-    logEvent("client_error", { message: name.slice(0, 300) || "error", load_ms: null });
+    // A thrown non-Error can carry any text as its name, so only a plain word passes.
+    const raw = event.error && typeof event.error.name === "string" ? event.error.name : "";
+    const name = /^[A-Za-z]{1,40}$/.test(raw) ? raw : "error";
+    logEvent("client_error", { message: name, load_ms: null });
   });
 
   render();

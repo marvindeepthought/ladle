@@ -87,3 +87,22 @@ def test_offline_reload_marks_meal_shown_from_cache(kitchen: Any) -> None:
     assert [e["from_cache"] for e in shown][-2:] == [False, True]
     beats = _events(again, kitchen.server, "heartbeat", count=1)
     assert any(b["online"] is False for b in beats)
+
+
+def test_client_error_stores_only_the_error_type_name(kitchen: Any) -> None:
+    world = kitchen.server.world
+    page = kitchen.pair_at(WORLD.ist_instant(world.cook_day, 10, 0))
+    HARNESS.wait_rendered(page, world.cook_day.isoformat(), "lunch")
+    sentinel = "sentinel-text-from-the-page"
+    # The page's CSP refuses injected scripts, and the fake clock catches errors thrown in
+    # its timers, so the uncaught errors are dispatched as the browser would report them.
+    page.evaluate(
+        """(text) => {
+            window.dispatchEvent(new ErrorEvent('error', { error: new TypeError(text) }));
+            window.dispatchEvent(new ErrorEvent('error', { error: { name: text + ' x' } }));
+        }""",
+        sentinel,
+    )
+    errors = _events(page, kitchen.server, "client_error", count=2)
+    assert {e["message"] for e in errors} == {"TypeError", "error"}
+    assert all(e["load_ms"] is None for e in errors)

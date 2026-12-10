@@ -111,6 +111,8 @@ def week(conn: sqlite3.Connection, today: date | None = None) -> dict[str, Any]:
     version = 0
     media: dict[int, tuple[str | None, str | None]] = {}
     for row in _shown_meals(conn, today):
+        if row["date"] not in days:  # a date not written as YYYY-MM-DD; never shown
+            continue
         dish_id = int(row["dish_id"])
         if dish_id not in media:
             photo = resolve("photo", row["photo_path"])
