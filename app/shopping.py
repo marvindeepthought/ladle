@@ -13,7 +13,7 @@ from __future__ import annotations
 import json
 import sqlite3
 from collections import defaultdict
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, field
 from datetime import date, timedelta
 
 from app import clock, rules
@@ -38,7 +38,7 @@ class ShoppingList:
 
 def _context(conn: sqlite3.Connection, today: date) -> rules.Context:
     """Pantry, items and notes through P1's rules, with notes judged as of today."""
-    return replace(rules.load_context(conn, today), as_of=today)
+    return rules.load_context(conn, today)  # as_of = today
 
 
 def _planned_needs(conn: sqlite3.Connection, today: date) -> dict[str, set[date]]:
