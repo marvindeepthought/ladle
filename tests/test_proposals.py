@@ -294,3 +294,31 @@ def test_startup_wires_proposals_into_intent_and_the_poller(
     assert isinstance(callback.__self__, Proposals)
     intent = seen["on_text"].__self__
     assert set(intent.handlers) == {"skip_day", "unskip_day", "set_meal_status"}
+
+
+# --------------------------------------------------------------------------- review round 1
+
+
+def test_confirm_after_midnight_does_not_change_a_passed_day(db_path: Path) -> None:
+    """prd 5.7 rule 1 read again at Confirm: "skip today" proposed at 23:50 IST and confirmed
+    at 00:05 IST the next day changes nothing."""
+    tg = FakeTelegram()
+    props = Proposals(db_path, tg, USERS)
+    late_evening = datetime(2026, 12, 15, 18, 20, tzinfo=UTC)  # Tue 23:50 IST
+    with clock.frozen(late_evening):
+        asyncio.run(props.handlers()["skip_day"](incoming(late_evening), skip(date(2026, 12, 15))))
+    with clock.frozen(late_evening + timedelta(minutes=15)):  # Wed 00:05 IST
+        asyncio.run(props.on_callback(K, f"c:{last_id(db_path)}"))
+    assert [e["outcome"] for e in events_of(db_path, "bot_proposal")] == ["stale"]
+    assert events_of(db_path, "day_skipped") == []
+    assert tg.sent == [(11, bot_proposals.OUT_OF_WINDOW)]
+    assert tg.buttons == [tg.buttons[0]], "no re-proposal for a passed day"
+    assert tg.edits == [(11, 101, "Not applied: Skip Tuesday 15 Dec?")]
+
+
+def test_mirror_push_is_a_system_event(db_path: Path) -> None:
+    props = Proposals(db_path, FakeTelegram(), USERS)
+    with clock.frozen(NOW):
+        asyncio.run(props.handlers()["skip_day"](incoming(), skip()))
+        asyncio.run(props.on_callback(K, f"c:{last_id(db_path)}"))
+    assert [p["_role"] for p in events_of(db_path, "bot_push")] == ["system"]

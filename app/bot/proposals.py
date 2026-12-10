@@ -27,6 +27,7 @@ from pathlib import Path
 from typing import Any, Literal
 
 from app import __version__, clock, db, events
+from app.bot import actions
 from app.bot.actions import Choice
 from app.bot.intent import Handler, HandlerResult
 from app.bot.poller import BotUser, Incoming
@@ -45,6 +46,7 @@ EXPIRED_TAP = "That one expired. Send it again if you still want it."
 STALE_DAY = "That day changed, here's the new one."
 STALE_MEAL = "That meal changed, here's the new one."
 STALE_AGAIN = "That changed again, so I left it. Please send it again."
+OUT_OF_WINDOW = "That day is no longer one I can change, so I left it."
 MIRROR_SUFFIX = "(confirmed in the other chat)"
 
 _CALLBACK = re.compile(r"^([cx]):([A-Za-z0-9_-]{16,64})$")
@@ -229,6 +231,16 @@ B3_SPECS: tuple[ProposalSpec, ...] = (
 # ----------------------------------------------------------------------------- the framework
 
 
+def _still_in_window(row: _Row) -> bool:
+    """The action's date window (8.2), read again against today's IST date at Confirm, so a
+    proposal confirmed after midnight, or a late one, can't change a day that has passed."""
+    spec = actions.ACTIONS.get(row.action)
+    day = row.fields.get("date")
+    if spec is None or spec.window is None or not isinstance(day, date):
+        return True
+    return actions.in_window(spec, day, clock.now_ist().date())
+
+
 @dataclass(frozen=True)
 class _Row:
     id: str
@@ -410,10 +422,13 @@ class Proposals:
                     return
                 text = self._text(conn, spec, row.fields, row.late)
                 done = spec.render(conn, row.fields)[1]
+                passed = False
                 if clock.now() >= row.expires_at:
                     outcome = "expired"
                 elif not confirm:
                     outcome = "late_declined" if row.late else "cancelled"
+                elif not _still_in_window(row):
+                    outcome, passed = "stale", True  # prd 5.7 rule 1, read at Confirm
                 elif touched(conn, spec.kind, row.fields)[1] != row.row_version:
                     outcome = "stale"
                 else:
@@ -441,7 +456,9 @@ class Proposals:
             await self._edit(user, row.message_id, f"Cancelled: {text}")
         else:  # stale
             await self._edit(user, row.message_id, f"Not applied: {text}")
-            if row.reproposed:
+            if passed:
+                await self.client.send_message(user.chat_id, OUT_OF_WINDOW)
+            elif row.reproposed:
                 await self.client.send_message(user.chat_id, STALE_AGAIN)
             else:
                 prefix = STALE_DAY if spec.kind == "day" else STALE_MEAL
@@ -479,7 +496,7 @@ class Proposals:
                             "delivered": delivered,
                             "user_role": other.role,
                         },
-                        "household",
+                        "system",
                     )
             finally:
                 conn.close()
