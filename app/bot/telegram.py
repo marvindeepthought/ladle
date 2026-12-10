@@ -6,12 +6,17 @@ plain `Update` values. Tests pass a fake client; CI never reaches api.telegram.o
 
 from __future__ import annotations
 
+import logging
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Protocol
 
 import telegram
 from telegram.request import HTTPXRequest
+
+# httpx logs each request URL at INFO, and a Bot API URL holds the bot token
+# (api.telegram.org/bot<token>/...). Keep that logger at WARNING so the token never reaches a log.
+logging.getLogger("httpx").setLevel(logging.WARNING)
 
 # Only these update kinds are fetched (tech-design 8.1); channel posts, edits and the rest are
 # never delivered to us, so they can't reach the poller.

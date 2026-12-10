@@ -16,13 +16,14 @@ import asyncio
 import json
 import logging
 import sqlite3
+import uuid
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Literal
 
-from app import clock, db
+from app import __version__, clock, db, events
 from app.bot.telegram import TelegramClient, Update
 
 log = logging.getLogger(__name__)
@@ -32,6 +33,11 @@ CUT_NOTE = "That message was long, so I read only the first 1,000 characters."
 ENGLISH_PLEASE = 'Please type in English. Dish names in English letters are fine, like "rasam".'
 VOICE_REPLY = "I can't hear voice notes yet, please type."
 TEXT_ONLY_REPLY = "I can only read typed messages for now."
+
+# `bot_message` event actions for messages the poller answers itself, with no model call.
+ACTION_NOT_ENGLISH = "not_english"
+ACTION_VOICE = "voice_note"
+ACTION_NOT_TEXT = "not_text"
 
 _USER_KEYS = frozenset({"user_id", "chat_id", "role", "admin", "told_cook"})
 _TAMIL = range(0x0B80, 0x0C00)
@@ -161,19 +167,44 @@ class Poller:
             conn.close()
         return row is not None
 
-    def _store(self, update: Update, user: BotUser, text: str) -> int:
+    def _store(self, update: Update, user: BotUser, text: str | None, action: str | None) -> int:
+        """Store the message row. When the poller answers it itself (`action` set), its
+        `bot_message` event goes in the same transaction; otherwise B2 writes the event once
+        intent has chosen the action (tech-design 8.1)."""
+        received = clock.now()
         conn = self._connect()
         try:
             with conn:
                 cur = conn.execute(
                     "INSERT INTO bot_messages (update_id, role, text, sent_at, received_at) "
                     "VALUES (?, ?, ?, ?, ?)",
-                    (update.update_id, user.role, text, _iso(update.sent_at), _iso(clock.now())),
+                    (update.update_id, user.role, text, _iso(update.sent_at), _iso(received)),
                 )
-            row_id = cur.lastrowid
+                row_id = cur.lastrowid
+                if row_id is None:  # an INSERT always sets it
+                    raise RuntimeError("bot_messages insert gave no row id")
+                if action is not None:
+                    events.record(
+                        conn,
+                        {
+                            "event_id": str(uuid.uuid4()),
+                            "type": "bot_message",
+                            "device_role": "household",
+                            "app_version": __version__,
+                            "device_ts": received.isoformat(timespec="milliseconds"),
+                            "payload": {
+                                "message_id": row_id,
+                                "user_role": user.role,
+                                "action": action,
+                                "fields_ok": False,
+                                "model_ok": False,
+                                "clarify_turn": 0,
+                                "cost_usd": 0,
+                            },
+                        },
+                    )
         finally:
             conn.close()
-        assert row_id is not None  # noqa: S101 - an INSERT always sets it
         return row_id
 
     # ------------------------------------------------------------------ handling
@@ -199,20 +230,24 @@ class Poller:
                 await self.on_callback(user, update.callback_data)
             return
         if update.text is None:
-            reply = VOICE_REPLY if update.voice else TEXT_ONLY_REPLY
-            await self.client.send_message(user.chat_id, reply)
+            if update.voice:
+                self._store(update, user, None, ACTION_VOICE)
+                await self.client.send_message(user.chat_id, VOICE_REPLY)
+            else:
+                self._store(update, user, None, ACTION_NOT_TEXT)
+                await self.client.send_message(user.chat_id, TEXT_ONLY_REPLY)
             return
         text = update.text
         truncated = len(text) > MAX_TEXT_CHARS
         if truncated:
             text = text[:MAX_TEXT_CHARS]
         if is_tamil_script(text):
-            self._store(update, user, text)
+            self._store(update, user, text, ACTION_NOT_ENGLISH)
             await self.client.send_message(user.chat_id, ENGLISH_PLEASE)
             return
         if truncated:
             await self.client.send_message(user.chat_id, CUT_NOTE)
-        row_id = self._store(update, user, text)
+        row_id = self._store(update, user, text, None)
         if self.on_text is not None:
             await self.on_text(
                 Incoming(

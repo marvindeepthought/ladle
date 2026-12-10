@@ -88,6 +88,48 @@ def test_voice_and_photo_replies(db_path: Path) -> None:
     fake = Fake([batch])
     asyncio.run(Poller(db_path, fake, load_users(USERS)).poll_once())
     assert fake.sent == [(11, bot_poller.VOICE_REPLY), (11, bot_poller.TEXT_ONLY_REPLY)]
+    assert _bot_message_actions(db_path) == ["voice_note", "not_text"]
+
+
+def _bot_message_actions(path: Path) -> list[str]:
+    conn = db.connect(path)
+    try:
+        rows = conn.execute(
+            "SELECT json_extract(payload, '$.action'), json_extract(payload, '$.message_id') "
+            "FROM events WHERE type = 'bot_message' ORDER BY rowid"
+        ).fetchall()
+        ids = {r[0] for r in conn.execute("SELECT id FROM bot_messages")}
+    finally:
+        conn.close()
+    assert all(message_id in ids for _, message_id in rows)
+    return [action for action, _ in rows]
+
+
+def test_tamil_reply_writes_event_and_text_waits_for_b2(db_path: Path) -> None:
+    sent_at = datetime(2026, 12, 13, tzinfo=UTC)
+    batch = [
+        Update(1, 11, 11, "private", "இன்று என்ன சமையல்", sent_at),
+        Update(2, 11, 11, "private", "what is for dinner", sent_at),
+    ]
+    asyncio.run(Poller(db_path, Fake([batch]), load_users(USERS)).poll_once())
+    # The plain text message gets its event from B2 once intent picks the action.
+    assert _bot_message_actions(db_path) == ["not_english"]
+
+
+def test_httpx_request_logs_stay_off() -> None:
+    import logging
+
+    # A Bot API URL carries the token; httpx logs URLs at INFO.
+    assert logging.getLogger("httpx").getEffectiveLevel() >= logging.WARNING
+
+
+def test_version_matches_pyproject() -> None:
+    import tomllib
+
+    import app
+
+    data = tomllib.loads((Path(__file__).parent.parent / "pyproject.toml").read_text())
+    assert app.__version__ == data["project"]["version"]
 
 
 def test_run_backs_off_then_stops(db_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
