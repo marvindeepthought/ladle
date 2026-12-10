@@ -1,0 +1,12 @@
+{
+  "dishes": [
+    {"name_en": "Ravo Cakes", "name_ta": "ரவோ அடை", "slots": ["lunch", "dinner"], "main_items": ["flour", "oil"], "repeat_gap_days": 3, "needs_side": "chutney"},
+    {"name_en": "Lunu Rotti", "name_ta": "லுனு ரொட்டி", "slots": ["lunch", "dinner"], "main_items": ["flour"], "repeat_gap_days": 3, "needs_side": "curry"},
+    {"name_en": "Sera Mash", "name_ta": "சேரா மசியல்", "slots": ["lunch", "dinner"], "main_items": ["flour", "lentils"], "repeat_gap_days": 3},
+    {"name_en": "Pelu Chutney", "name_ta": "பேலு துவையல்", "slots": ["lunch", "dinner"], "main_items": ["oil"], "repeat_gap_days": 3, "side": true, "side_kind": "chutney"},
+    {"name_en": "Amba Chutney", "name_ta": "அம்பா துவையல்", "slots": ["lunch", "dinner"], "main_items": ["lentils"], "repeat_gap_days": 3, "side": true, "side_kind": "chutney"},
+    {"name_en": "Glow Chutney", "name_ta": "ஒளி துவையல்", "slots": ["lunch", "dinner"], "main_items": ["glowroot"], "repeat_gap_days": 3, "side": true, "side_kind": "chutney"},
+    {"name_en": "Dorai Poriyal", "name_ta": "டோரை பொரியல்", "slots": ["lunch", "dinner"], "main_items": ["oil"], "repeat_gap_days": 3, "side": true, "side_kind": "veg"},
+    {"name_en": "Kova Curry", "name_ta": "கோவா கறி", "slots": ["dinner"], "main_items": ["lentils"], "repeat_gap_days": 3, "side": true, "side_kind": "curry"}
+  ]
+}

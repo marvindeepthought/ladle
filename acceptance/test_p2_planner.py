@@ -9,8 +9,14 @@ Criteria (prd 12 "Week and planner" and "Bot", tech-design 16.4); each test name
     G9   a planner reason containing a URL, markup or a dish not in the plan -> stripped or
          replaced by a code reason.
 
-Interface contract: tech-design 6.4 (added on this issue's branch, commit b5aa35b), on top of
-6.3 (P1, merged) and 7.1 (F3, merged).
+    W17  meal composition (prd 5.2 rule 8): a main tagged needs_side: chutney planned with one
+         chutney side passes rule 8; with no side, a veg side, or a chutney plus a second side
+         it fails; a tagged main whose side kind has no candidate for the slot is not a
+         candidate; code fill gives a tagged main its side.
+
+Interface contract: tech-design 6.5 (added on this issue's branch; numbered 6.4 until the
+review round 1 fixes), on top of 6.3 (P1, merged) and 7.1 (F3, merged). W17 adds the
+"Sides" item of 6.5 and the needs_side / side_kind catalog fields of 4.1 (migration 006).
 
     app/planner.py
         plan_slots(ctx, slots, *, locked=(), call=None, swaps=()) -> PlanResult
@@ -103,13 +109,13 @@ def _import(name: str) -> ModuleType:
     try:
         return importlib.import_module(name)
     except ImportError as exc:
-        pytest.fail(f"P2: cannot import {name} (tech-design 6.4 interface): {exc!r}")
+        pytest.fail(f"P2: cannot import {name} (tech-design 6.5 interface): {exc!r}")
 
 
 def _need(module: ModuleType, *names: str) -> None:
     missing = [n for n in names if not hasattr(module, n)]
     if missing:
-        pytest.fail(f"P2: {module.__name__} lacks {missing} (tech-design 6.4 interface)")
+        pytest.fail(f"P2: {module.__name__} lacks {missing} (tech-design 6.5 interface)")
 
 
 # --- database and context ----------------------------------------------------------------
@@ -173,12 +179,11 @@ def _boot_app(db_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
             pass
 
 
-@pytest.fixture
-def env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Env]:
+def _make_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, catalog: Path) -> Env:
     db_path = tmp_path / "ladle.db"
     _boot_app(db_path, monkeypatch)
     result = subprocess.run(  # noqa: S603
-        [sys.executable, str(IMPORT_SCRIPT), str(CATALOG)],
+        [sys.executable, str(IMPORT_SCRIPT), str(catalog)],
         cwd=REPO_ROOT,
         env=dict(os.environ, **{DB_ENV: str(db_path)}),
         capture_output=True,
@@ -203,7 +208,12 @@ def env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Env]:
     planner = _import("app.planner")
     llm = _import("app.llm")
     _need(planner, "plan_slots", "store_plan", "clean_reason", "code_reason")
-    yield Env(db_path=db_path, ids=ids, rules=rules, planner=planner, llm=llm)
+    return Env(db_path=db_path, ids=ids, rules=rules, planner=planner, llm=llm)
+
+
+@pytest.fixture
+def env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Env]:
+    yield _make_env(tmp_path, monkeypatch, CATALOG)
 
 
 # --- fake model --------------------------------------------------------------------------
@@ -342,7 +352,7 @@ def test_W2_repeated_dish_gets_two_retries_then_code_fill(env: Env) -> None:
     )
     assert result.retries == 2, f"W2: PlanResult.retries should be 2, got {result.retries}"
     assert model.calls[0]["output_format"] is not None, (
-        "W2: the model answer is structured output (tech-design 6.4: output_format JSON schema)"
+        "W2: the model answer is structured output (tech-design 6.5: output_format JSON schema)"
     )
     for n, call in enumerate(model.calls[1:], start=1):
         roles = [m["role"] for m in call["messages"]]
@@ -728,3 +738,329 @@ def test_G9_bad_model_reasons_are_replaced_by_code_reasons(env: Env) -> None:
         assert stored[(d.isoformat(), s)] == sp.reason, "G9: meals.reason holds the kept reason"
         assert _event_slot(logged, d, s)["reason"] == sp.reason
     assert not any("example.com" in (r or "") or "<" in (r or "") for r in stored.values())
+
+
+# =========================================================================================
+# W17: meal composition (prd 5.2 rule 8): a tagged main gets exactly one side of its kind
+# =========================================================================================
+
+SIDES_CATALOG = Path(__file__).resolve().parent / "fixtures" / "p2" / "catalog_sides.json"
+OLD_DAY = date(2026, 11, 30)  # a Monday, well past every repeat gap before MON
+
+# fixtures/p2/catalog_sides.json (synthetic):
+#   mains:  Ravo Cakes (needs chutney), Lunu Rotti (needs curry), Sera Mash (untagged)
+#   sides:  Pelu Chutney, Amba Chutney, Glow Chutney (glowroot) - chutney;
+#           Dorai Poriyal - veg; Kova Curry - curry, dinner only
+
+
+@pytest.fixture
+def senv(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Env]:
+    """The P2 environment with the side-tagged catalog (needs_side / side_kind, migration 006)."""
+    yield _make_env(tmp_path, monkeypatch, SIDES_CATALOG)
+
+
+def _sides_ctx(
+    env: Env,
+    dishes: Sequence[str],
+    *,
+    pantry: Sequence[tuple[str, date]] = (),
+    history: Sequence[tuple[date, str, int, str]] = (),
+) -> Any:
+    """Like Env.ctx, but history carries a position: (date, slot, position, dish name)."""
+    ctx = env.ctx(dishes, pantry=pantry)
+    return replace(
+        ctx,
+        history=tuple(
+            env.rules.Meal(date=d, slot=s, position=p, dish_id=env.ids[n]) for d, s, p, n in history
+        ),
+    )
+
+
+def _composed(env: Env, day: date, slot: str, main: str, *sides: str) -> list[Any]:
+    meal = env.rules.Meal
+    return [meal(date=day, slot=slot, position=0, dish_id=env.ids[main])] + [
+        meal(date=day, slot=slot, position=k, dish_id=env.ids[s])
+        for k, s in enumerate(sides, start=1)
+    ]
+
+
+def _sides_of(result: Any, day: date, slot: str) -> list[int]:
+    return [
+        m.dish_id
+        for m in sorted(result.meals, key=lambda m: m.position)
+        if m.date == day and m.slot == slot and m.position > 0
+    ]
+
+
+def test_W17_load_context_reads_side_tags(senv: Env) -> None:
+    ctx = senv.ctx(["Ravo Cakes", "Sera Mash", "Pelu Chutney", "Dorai Poriyal"])
+    ravo = ctx.dishes[senv.ids["Ravo Cakes"]]
+    assert getattr(ravo, "needs_side", None) == "chutney", (
+        "W17: rules.Dish.needs_side must hold the catalog's needs_side (tech-design 6.5 Sides)"
+    )
+    assert getattr(ravo, "side_kind", "unset") is None
+    assert getattr(ctx.dishes[senv.ids["Sera Mash"]], "needs_side", "unset") is None
+    assert getattr(ctx.dishes[senv.ids["Pelu Chutney"]], "side_kind", None) == "chutney"
+    assert getattr(ctx.dishes[senv.ids["Dorai Poriyal"]], "side_kind", None) == "veg"
+
+
+def test_W17_tagged_main_with_one_side_of_its_kind_passes_rule_8(senv: Env) -> None:
+    ctx = senv.ctx(["Ravo Cakes", "Pelu Chutney"])
+    meals = _composed(senv, MON, "lunch", "Ravo Cakes", "Pelu Chutney")
+    assert senv.rules.check(meals, ctx) == [], (
+        "W17: a chutney-tagged main with one chutney side passes every rule"
+    )
+
+
+@pytest.mark.parametrize(
+    ("sides", "codes"),
+    [
+        ((), {"missing_side"}),
+        # tech-design 6.5 names missing_side "when it has no side of that kind" and wrong_side
+        # "when it has a side of another kind": a lone veg side fits both words, so either
+        # code is accepted; that it is exactly one rule 8 violation on the main is not open.
+        (("Dorai Poriyal",), {"missing_side", "wrong_side"}),
+        (("Pelu Chutney", "Amba Chutney"), {"wrong_side"}),
+        (("Pelu Chutney", "Dorai Poriyal"), {"wrong_side"}),
+    ],
+    ids=["no_side", "veg_side", "two_chutneys", "chutney_plus_veg"],
+)
+def test_W17_tagged_main_without_exactly_one_side_of_its_kind_fails_rule_8(
+    senv: Env, sides: tuple[str, ...], codes: set[str]
+) -> None:
+    ctx = senv.ctx(["Ravo Cakes", "Pelu Chutney", "Amba Chutney", "Dorai Poriyal"])
+    meals = _composed(senv, MON, "lunch", "Ravo Cakes", *sides)
+
+    violations = senv.rules.check(meals, ctx)
+
+    assert len(violations) == 1, (
+        f"W17: Ravo Cakes (needs chutney) with sides {sides} must break rule 8 once, on the"
+        f" main, and nothing else; got {violations}"
+    )
+    v = violations[0]
+    assert v.rule == 8 and v.code in codes, f"W17: expected rule 8 {sorted(codes)}, got {v}"
+    assert (v.date, v.slot, v.position, v.dish_id) == (
+        MON,
+        "lunch",
+        0,
+        senv.ids["Ravo Cakes"],
+    ), f"W17: the rule 8 violation is reported on the main; got {v}"
+
+
+def test_W17_untagged_main_keeps_up_to_two_sides(senv: Env) -> None:
+    ctx = senv.ctx(["Sera Mash", "Pelu Chutney", "Dorai Poriyal"])
+    rules = senv.rules
+    assert rules.check(_composed(senv, MON, "lunch", "Sera Mash"), ctx) == []
+    assert (
+        rules.check(
+            _composed(senv, MON, "lunch", "Sera Mash", "Pelu Chutney", "Dorai Poriyal"), ctx
+        )
+        == []
+    ), "W17: an untagged main keeps the older shape, up to 2 sides of any kind"
+
+
+def test_W17_tagged_main_is_a_candidate_only_when_its_side_kind_is(senv: Env) -> None:
+    ctx = senv.ctx(["Ravo Cakes", "Lunu Rotti", "Sera Mash", "Pelu Chutney", "Kova Curry"])
+    ids = senv.ids
+    lunch = senv.rules.candidates(ctx, MON, "lunch", [])
+    dinner = senv.rules.candidates(ctx, MON, "dinner", [])
+    assert ids["Lunu Rotti"] not in lunch, (
+        "W17: Lunu Rotti needs a curry side; the only curry side is dinner-only, so it is not"
+        " a lunch candidate"
+    )
+    assert ids["Ravo Cakes"] in lunch and ids["Sera Mash"] in lunch
+    assert ids["Lunu Rotti"] in dinner, "W17: at dinner its curry side is a candidate"
+
+
+@pytest.mark.parametrize("why", ["no_side_of_kind", "side_not_in_stock", "side_repeat_gap"])
+def test_W17_tagged_main_whose_side_has_no_candidate_is_not_a_candidate(
+    senv: Env, why: str
+) -> None:
+    if why == "no_side_of_kind":
+        ctx = _sides_ctx(senv, ["Ravo Cakes", "Sera Mash", "Dorai Poriyal"])
+    elif why == "side_not_in_stock":  # Glow Chutney needs glowroot; none in the pantry
+        ctx = _sides_ctx(senv, ["Ravo Cakes", "Sera Mash", "Glow Chutney"])
+    else:  # Pelu Chutney was a side on Sat: 1 cook day, under the side gap of 3
+        ctx = _sides_ctx(
+            senv,
+            ["Ravo Cakes", "Sera Mash", "Pelu Chutney"],
+            history=[(SAT_PREV, "dinner", 0, "Sera Mash"), (SAT_PREV, "dinner", 1, "Pelu Chutney")],
+        )
+        assert senv.ids["Pelu Chutney"] not in senv.rules.candidates(
+            ctx, MON, "lunch", [], side=True
+        )
+
+    mains = senv.rules.candidates(ctx, MON, "lunch", [])
+
+    assert senv.ids["Ravo Cakes"] not in mains, (
+        f"W17 ({why}): no chutney side is a side candidate for Mon lunch, so the"
+        " chutney-tagged main is not a candidate"
+    )
+
+
+def test_W17_code_fill_gives_a_tagged_main_its_side_ties_to_lower_id(senv: Env) -> None:
+    ctx = senv.ctx(["Ravo Cakes", "Pelu Chutney", "Amba Chutney", "Dorai Poriyal"])
+    ids = senv.ids
+    assert ids["Pelu Chutney"] < ids["Amba Chutney"]
+
+    result = senv.planner.plan_slots(ctx, [(MON, "lunch")])
+
+    assert _main(result, MON, "lunch") == ids["Ravo Cakes"]
+    assert _sides_of(result, MON, "lunch") == [ids["Pelu Chutney"]], (
+        "W17: code fill gives a tagged main exactly one side of its kind, the top-scoring one;"
+        " two never-cooked chutneys tie, so the lower id"
+    )
+    sp = _slot(result, MON, "lunch")
+    assert sp.chosen == (ids["Ravo Cakes"], ids["Pelu Chutney"]), sp.chosen
+    assert sp.filled_by_code is True
+    assert result.violations == [] and senv.rules.check(list(result.meals), ctx) == []
+
+
+def test_W17_code_fill_side_is_the_top_scoring_of_its_kind(senv: Env) -> None:
+    # Pelu Chutney (lower id) was cooked 2 weeks ago; Amba Chutney never was, so it ranks first.
+    ctx = _sides_ctx(
+        senv,
+        ["Ravo Cakes", "Sera Mash", "Pelu Chutney", "Amba Chutney"],
+        history=[(OLD_DAY, "lunch", 0, "Sera Mash"), (OLD_DAY, "lunch", 1, "Pelu Chutney")],
+    )
+    ids = senv.ids
+    # Make Ravo Cakes the only main so the test is about the side.
+    ctx = replace(ctx, dishes={i: d for i, d in ctx.dishes.items() if i != ids["Sera Mash"]})
+
+    result = senv.planner.plan_slots(ctx, [(MON, "lunch")])
+
+    assert _sides_of(result, MON, "lunch") == [ids["Amba Chutney"]], (
+        "W17: code fill picks the top-scoring side of the main's kind (never cooked ranks first)"
+    )
+    assert senv.rules.check(list(result.meals), ctx) == []
+
+
+def test_W17_code_fill_gives_an_untagged_main_no_side(senv: Env) -> None:
+    ctx = senv.ctx(["Sera Mash", "Pelu Chutney", "Dorai Poriyal"])
+
+    result = senv.planner.plan_slots(ctx, [(MON, "lunch")])
+
+    assert _main(result, MON, "lunch") == senv.ids["Sera Mash"]
+    assert _sides_of(result, MON, "lunch") == [], "W17: an untagged main gets no side"
+
+
+def _sides_answer(picks: Sequence[tuple[date, str, int, list[int], str]]) -> str:
+    return json.dumps(
+        {
+            "slots": [
+                {"date": d.isoformat(), "slot": s, "dish_id": i, "side_ids": sides, "reason": why}
+                for d, s, i, sides, why in picks
+            ]
+        }
+    )
+
+
+def test_W17_model_pick_with_its_side_is_kept_and_stored(senv: Env) -> None:
+    ctx = senv.ctx(["Ravo Cakes", "Sera Mash", "Pelu Chutney", "Amba Chutney", "Dorai Poriyal"])
+    ids = senv.ids
+    model = FakeModel(
+        _sides_answer([(MON, "lunch", ids["Ravo Cakes"], [ids["Amba Chutney"]], CLEAN_REASON)])
+    )
+
+    result = senv.planner.plan_slots(ctx, [(MON, "lunch")], call=model)
+
+    sent = json.dumps(model.calls[0]["messages"], ensure_ascii=False)
+    assert "needs_side" in sent and "side_kind" in sent, (
+        "W17: the model input shows needs_side and side_kind (tech-design 6.5 Sides)"
+    )
+    assert len(model.calls) == 1, "W17: a correct pairing passes; no retry"
+    sp = _slot(result, MON, "lunch")
+    assert sp.filled_by_code is False
+    assert _sides_of(result, MON, "lunch") == [ids["Amba Chutney"]], "W17: the model's side kept"
+
+    conn = senv.connect()
+    try:
+        version = senv.planner.store_plan(conn, result, job="week_plan")
+        conn.commit()
+        stored = conn.execute(
+            "SELECT position, dish_id FROM meals WHERE plan_version = ? ORDER BY position",
+            (version,),
+        ).fetchall()
+    finally:
+        conn.close()
+    assert stored == [(0, ids["Ravo Cakes"]), (1, ids["Amba Chutney"])], (
+        f"W17: the side is stored as position 1; got {stored}"
+    )
+
+
+@pytest.mark.parametrize("bad", ["no_side", "veg_side"])
+def test_W17_model_pick_without_its_side_fails_rule_8_then_code_fills_with_side(
+    senv: Env, bad: str
+) -> None:
+    ctx = senv.ctx(["Ravo Cakes", "Pelu Chutney", "Dorai Poriyal"])
+    ids = senv.ids
+    sides = [] if bad == "no_side" else [ids["Dorai Poriyal"]]
+    model = FakeModel(_sides_answer([(MON, "lunch", ids["Ravo Cakes"], sides, CLEAN_REASON)]))
+
+    result = senv.planner.plan_slots(ctx, [(MON, "lunch")], call=model)
+
+    assert len(model.calls) == 3, (
+        f"W17: a wrong pairing fails the slot like any rule (2 retries); got {len(model.calls)}"
+    )
+    sp = _slot(result, MON, "lunch")
+    assert set(sp.rule_failures) & {"missing_side", "wrong_side"}, (
+        f"W17: the slot's rule_failures carry the rule 8 code; got {sp.rule_failures}"
+    )
+    assert sp.filled_by_code is True
+    assert _main(result, MON, "lunch") == ids["Ravo Cakes"]
+    assert _sides_of(result, MON, "lunch") == [ids["Pelu Chutney"]], (
+        "W17: code fill gives the tagged main its chutney side"
+    )
+    assert result.violations == [] and senv.rules.check(list(result.meals), ctx) == []
+
+
+@pytest.mark.parametrize(
+    ("dish", "ok"),
+    [
+        ({"needs_side": "chutney"}, True),
+        ({"side": True, "side_kind": "veg"}, True),
+        ({"needs_side": None}, True),
+        ({"side": True, "needs_side": "chutney"}, False),
+        ({"side_kind": "veg"}, False),
+        ({"needs_side": "pickle"}, False),
+        ({"side": True, "side_kind": "sauce"}, False),
+    ],
+    ids=[
+        "main_tagged",
+        "side_tagged",
+        "main_null",
+        "needs_side_on_side",
+        "side_kind_on_main",
+        "bad_needs_side",
+        "bad_side_kind",
+    ],
+)
+def test_W17_catalog_check_accepts_side_tags(
+    tmp_path: Path, dish: dict[str, Any], ok: bool
+) -> None:
+    base = {
+        "name_en": "Test Dish",
+        "name_ta": "சோதனை",
+        "slots": ["lunch"],
+        "main_items": ["flour"],
+        "repeat_gap_days": 3,
+    }
+    path = tmp_path / "catalog.json"
+    path.write_text(json.dumps({"dishes": [dict(base, **dish)]}), encoding="utf-8")
+    result = subprocess.run(  # noqa: S603
+        [sys.executable, str(IMPORT_SCRIPT), "--check", str(path)],
+        cwd=REPO_ROOT,
+        capture_output=True,
+        text=True,
+        timeout=60,
+        check=False,
+    )
+    last = result.stdout.strip().splitlines()[-1] if result.stdout.strip() else ""
+    if ok:
+        assert result.returncode == 0 and last == "0 errors", (
+            f"W17: tech-design 4.1 accepts {dish}; got exit {result.returncode}, {last!r}"
+        )
+    else:
+        assert result.returncode != 0 and last != "0 errors", (
+            f"W17: tech-design 4.1 refuses {dish}; got exit {result.returncode}, {last!r}"
+        )
