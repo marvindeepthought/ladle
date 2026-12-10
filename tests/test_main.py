@@ -8,7 +8,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from app import db
-from app.main import ROUTE_ROLES, app
+from app.main import ROUTE_ROLES, app, require_kitchen
 
 
 def test_startup_without_db_path_fails(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -34,10 +34,70 @@ def test_healthz_body_is_plain_ok(tmp_path: Path, monkeypatch: pytest.MonkeyPatc
 
 
 def test_every_route_declares_roles() -> None:
-    """Default deny (tech-design 9): a route not in ROUTE_ROLES fails. K1 replaces this."""
+    """Default deny (tech-design 9): a route not in ROUTE_ROLES fails."""
     paths = {str(getattr(route, "path", "")) for route in app.routes}
     assert paths, "the app has no routes"
     assert paths <= set(ROUTE_ROLES), f"routes without a role: {sorted(paths - set(ROUTE_ROLES))}"
     assert all(ROUTE_ROLES[p] for p in paths), "a route declares an empty role set"
     public = {p for p in paths if "public" in ROUTE_ROLES[p]}
     assert public == {"/healthz"}, f"only /healthz may be public, found {sorted(public)}"
+
+
+def test_no_mounts() -> None:
+    """K1: app-wide dependencies (enforce_route_roles) don't run on mounted sub-apps, so a
+    mount would skip default deny. Whoever adds one (K2 static files) must cover it first."""
+    from starlette.routing import Mount
+
+    mounts = [str(getattr(r, "path", "")) for r in app.routes if isinstance(r, Mount)]
+    assert not mounts, f"mounts bypass the role check: {mounts}"
+
+
+def _dependency_calls(route: object) -> set[object]:
+    dependant = getattr(route, "dependant", None)
+    found: set[object] = set()
+    stack = list(getattr(dependant, "dependencies", []))
+    while stack:
+        dep = stack.pop()
+        found.add(dep.call)
+        stack.extend(dep.dependencies)
+    return found
+
+
+def test_route_roles_match_auth_dependencies() -> None:
+    """K1 (tech-design 9): a kitchen route depends on require_kitchen, and only kitchen
+    routes do; only /k/{secret} is `pairing`; no role outside the known set."""
+    known = {"public", "pairing", "kitchen"}
+    for route in app.routes:
+        path = str(getattr(route, "path", ""))
+        roles = ROUTE_ROLES[path]
+        assert roles <= known, f"{path}: unknown role in {sorted(roles)}"
+        has_kitchen_dep = require_kitchen in _dependency_calls(route)
+        assert has_kitchen_dep == ("kitchen" in roles), (
+            f"{path}: roles {sorted(roles)} but require_kitchen dependency is {has_kitchen_dep}"
+        )
+    pairing = {p for p, r in ROUTE_ROLES.items() if "pairing" in r}
+    assert pairing == {"/k/{secret}"}
+
+
+def test_access_log_redacts_pairing_secret() -> None:
+    """K1: the secret in /k/{secret} never reaches the access log."""
+    import logging
+
+    from app.main import RedactPairingPath
+
+    secret = "ab" * 32
+    record = logging.LogRecord(
+        "uvicorn.access",
+        logging.INFO,
+        __file__,
+        1,
+        '%s - "%s %s HTTP/%s" %d',
+        ("127.0.0.1:1", "GET", f"/k/{secret}", "1.1", 303),
+        None,
+    )
+    assert RedactPairingPath().filter(record)
+    assert secret not in record.getMessage()
+    assert "/k/[redacted]" in record.getMessage()
+    assert any(
+        isinstance(f, RedactPairingPath) for f in logging.getLogger("uvicorn.access").filters
+    )

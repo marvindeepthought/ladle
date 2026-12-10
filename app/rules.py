@@ -1,4 +1,4 @@
-"""The hard rules (prd 5.2, rules 1 to 7), as pure functions (P1, tech-design 6.2).
+"""The hard rules (prd 5.2, rules 1 to 7), as pure functions (P1, tech-design 6.3).
 
 Nothing here reads the clock, calls a model or writes anything. `load_context` is the only
 function that touches the database, and it only reads. The planner (P2) and the daily check

@@ -1,4 +1,4 @@
-"""The week planner. P1 ships the code-only plan (tech-design 6.2); P2 adds the model pick,
+"""The week planner. P1 ships the code-only plan (tech-design 6.3); P2 adds the model pick,
 retries and relaxations (prd 5.3) on top of it.
 """
 

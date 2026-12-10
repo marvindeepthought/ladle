@@ -1,0 +1,54 @@
+{
+  "_note": "Synthetic bills for I1 acceptance tests: invented stores and items, small rupee amounts. Not household data.",
+  "items": [
+    {"item": "duskpea", "category": "veg", "shelf_days": 4, "perishable": 1, "always_stocked": 0},
+    {"item": "emberleaf", "category": "veg", "shelf_days": null, "perishable": 1, "always_stocked": 0},
+    {"item": "quillgrain", "category": "staple", "shelf_days": 180, "perishable": 0, "always_stocked": 1}
+  ],
+  "bills": {
+    "within_rupees": {
+      "store": "Lantern Lane Greens",
+      "purchased_on": "2026-12-12",
+      "order_ref": null,
+      "total": 97.0,
+      "lines": [
+        {"raw_name": "DUSKPEA LOOSE", "qty": 0.5, "unit": "kg", "price": 40.0, "item": "duskpea", "category": "veg"},
+        {"raw_name": "EMBERLEAF BUNCH", "qty": 2, "unit": "bunch", "price": 30.0, "item": "emberleaf", "category": "veg"},
+        {"raw_name": "QUILLGRAIN 1KG", "qty": 1, "unit": "kg", "price": 25.5, "item": "quillgrain", "category": "staple"}
+      ]
+    },
+    "off_by_50": {
+      "store": "Lantern Lane Greens",
+      "purchased_on": "2026-12-12",
+      "order_ref": null,
+      "total": 145.5,
+      "lines": [
+        {"raw_name": "DUSKPEA LOOSE", "qty": 0.5, "unit": "kg", "price": 40.0, "item": "duskpea", "category": "veg"},
+        {"raw_name": "EMBERLEAF BUNCH", "qty": 2, "unit": "bunch", "price": 30.0, "item": "emberleaf", "category": "veg"},
+        {"raw_name": "QUILLGRAIN 1KG", "qty": 1, "unit": "kg", "price": 25.5, "item": "quillgrain", "category": "staple"}
+      ]
+    },
+    "within_share": {
+      "store": "Mosswick Online Grocer",
+      "purchased_on": "2026-12-11",
+      "order_ref": "T-ORD-0042",
+      "total": 500.0,
+      "lines": [
+        {"raw_name": "Duskpea 1 kg", "qty": 1, "unit": "kg", "price": 200.0, "item": "duskpea", "category": "veg"},
+        {"raw_name": "Emberleaf 3 bunch", "qty": 3, "unit": "bunch", "price": 150.0, "item": "emberleaf", "category": "veg"},
+        {"raw_name": "Quillgrain 5 kg", "qty": 5, "unit": "kg", "price": 145.0, "item": "quillgrain", "category": "staple"}
+      ]
+    },
+    "outside_share": {
+      "store": "Mosswick Online Grocer",
+      "purchased_on": "2026-12-11",
+      "order_ref": "T-ORD-0043",
+      "total": 500.0,
+      "lines": [
+        {"raw_name": "Duskpea 1 kg", "qty": 1, "unit": "kg", "price": 200.0, "item": "duskpea", "category": "veg"},
+        {"raw_name": "Emberleaf 3 bunch", "qty": 3, "unit": "bunch", "price": 150.0, "item": "emberleaf", "category": "veg"},
+        {"raw_name": "Quillgrain 5 kg", "qty": 5, "unit": "kg", "price": 144.0, "item": "quillgrain", "category": "staple"}
+      ]
+    }
+  }
+}
