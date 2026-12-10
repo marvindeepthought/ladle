@@ -75,7 +75,17 @@ Code = Annotated[
 IsoDate = Annotated[
     StrictStr, StringConstraints(pattern=r"^\d{4}-\d{2}-\d{2}$"), AfterValidator(_check_date)
 ]
-IsoTimestamp = Annotated[StrictStr, StringConstraints(max_length=40), AfterValidator(_check_ts)]
+# One shape only (V1): YYYY-MM-DDTHH:MM:SS[.fraction] then Z or +HH:MM. SQLite's datetime(),
+# which the analytics views use, reads exactly this; looser forms Python accepts (+0530, basic
+# format, hour only) would read as NULL there and drop out of the views unseen.
+IsoTimestamp = Annotated[
+    StrictStr,
+    StringConstraints(
+        max_length=40,
+        pattern=r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,6})?(Z|[+-]\d{2}:\d{2})$",
+    ),
+    AfterValidator(_check_ts),
+]
 Count = Annotated[StrictInt, Field(ge=0)]
 Id = Annotated[StrictInt, Field(ge=0)]
 Usd = Annotated[StrictInt | StrictFloat, Field(ge=0, allow_inf_nan=False)]
@@ -242,6 +252,9 @@ class BotPush(_Payload):
     kind: Literal["fallback", "alert", "told_cook_question", "mirror", "cost_weekly"]
     job_run_id: Id | None
     delivered: StrictBool
+    # prd 8.1 and 8.3 (V1): the recipient, one event per recipient, so unprompted messages
+    # can be counted per person. Optional: a push written without it counts under NULL.
+    user_role: UserRole | None = None
 
 
 PAYLOADS: dict[str, type[_Payload]] = {
