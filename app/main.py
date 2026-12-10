@@ -3,7 +3,7 @@
 Startup reads LADLE_DB_PATH, restores a backup into a fresh volume when LADLE_RESTORE is set
 (A3), and applies pending migrations before the app serves anything,
 so a fresh volume works. With TELEGRAM_BOT_TOKEN and BOT_USERS set it also starts the bot
-poller (B1). Later issues add the scheduler and the routes.
+poller (B1) and the alerts loop (A1). Later issues add the scheduler and the routes.
 
 FastAPI's /docs, /redoc and /openapi.json are switched off: every route is declared on
 purpose (tech-design 9, default deny), and the app is on a public host.
@@ -26,7 +26,7 @@ from typing import Any
 from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.responses import HTMLResponse, PlainTextResponse, RedirectResponse, Response
 
-from app import backup, db, events, kitchen_auth
+from app import alerts, backup, db, events, kitchen_auth
 from app.bot import poller as bot_poller
 from app.bot import telegram as bot_telegram
 
@@ -51,15 +51,18 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     client = bot_telegram.PTBClient(token)
     stop = asyncio.Event()
     task = asyncio.create_task(bot_poller.Poller(path, client, users).run(stop))
+    # Alerts every 15 minutes beside the poller until the scheduler exists (A1, 11.2).
+    alerts_task = asyncio.create_task(alerts.run_loop(path, client, users, stop))
     try:
         yield
     finally:
         stop.set()
         task.cancel()  # a long poll can hold for up to 50 s; don't wait it out
-        try:
-            await task
-        except asyncio.CancelledError:
-            pass
+        for running in (task, alerts_task):
+            try:
+                await running
+            except asyncio.CancelledError:
+                pass
         await client.aclose()
 
 
