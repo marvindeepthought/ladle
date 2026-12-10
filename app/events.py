@@ -31,7 +31,7 @@ import json
 import sqlite3
 import uuid
 from dataclasses import dataclass
-from datetime import UTC, date, datetime
+from datetime import date, datetime
 from typing import Annotated, Any, Literal
 
 from pydantic import (
@@ -46,6 +46,8 @@ from pydantic import (
     StringConstraints,
     ValidationError,
 )
+
+from app import clock
 
 
 class EventError(ValueError):
@@ -366,7 +368,7 @@ def insert(conn: sqlite3.Connection, event: Event) -> bool:
             event.app_version,
             None if online is None else int(online),
             event.device_ts,
-            datetime.now(UTC).isoformat(timespec="milliseconds"),
+            clock.now().isoformat(timespec="milliseconds"),
         ),
     )
     return cursor.rowcount == 1
