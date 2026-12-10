@@ -14,6 +14,7 @@ The file kind comes from its top-level key: {"dishes": [...]} or {"usual_haul": 
 from __future__ import annotations
 
 import argparse
+import sqlite3
 import sys
 from pathlib import Path
 
@@ -42,7 +43,7 @@ def main(argv: list[str] | None = None) -> int:
     try:
         db_path = db.db_path_from_env()
         parsed = seed.import_files(db_path, paths)
-    except (RuntimeError, OSError) as exc:
+    except (RuntimeError, OSError, sqlite3.Error) as exc:
         print(f"import failed: {exc}", file=sys.stderr)
         return 1
     if parsed.errors:
