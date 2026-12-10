@@ -9,13 +9,15 @@ purpose (tech-design 9, default deny), and the app is on a public host.
 
 from __future__ import annotations
 
+import json
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from typing import Any
 
-from fastapi import FastAPI
+from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.responses import PlainTextResponse
 
-from app import db
+from app import db, events
 
 
 @asynccontextmanager
@@ -32,7 +34,23 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
 # "public" means no auth on purpose: only /healthz, which returns no data (tech-design 8).
 ROUTE_ROLES: dict[str, frozenset[str]] = {
     "/healthz": frozenset({"public"}),
+    "/events": frozenset({"kitchen"}),
 }
+
+# A kitchen batch holds what piled up while offline (a heartbeat every few minutes, taps):
+# well under this. A bigger batch or body is refused rather than read.
+MAX_EVENTS_PER_BATCH = 500
+MAX_EVENTS_BODY_BYTES = 512 * 1024
+
+
+def require_kitchen() -> None:
+    """Kitchen auth for kitchen routes (tech-design 9). Denies every request until K1.
+
+    TODO(K1): check the kitchen cookie set by GET /k/{secret}. Until then no kitchen exists,
+    so default deny is the safe answer; tests override this dependency.
+    """
+    raise HTTPException(status_code=401, detail="kitchen not paired")
+
 
 app = FastAPI(
     title="Ladle",
@@ -47,3 +65,55 @@ app = FastAPI(
 def healthz() -> str:
     """Liveness for Fly and the uptime checker; no auth, no data in the body (tech-design 8)."""
     return "ok"
+
+
+@app.post("/events", dependencies=[Depends(require_kitchen)])
+async def post_events(request: Request) -> dict[str, int]:
+    """Store a kitchen batch (tech-design 5 and 8): all valid or 400 with nothing stored.
+
+    A repeated event_id (the kitchen resends after reconnecting) is counted as a duplicate
+    and stored once; it does not fail the batch.
+    """
+    declared = request.headers.get("content-length")
+    if declared is not None and declared.isdigit() and int(declared) > MAX_EVENTS_BODY_BYTES:
+        raise HTTPException(status_code=413, detail="batch too large")
+    body = bytearray()
+    async for chunk in request.stream():  # a body without Content-Length is still capped
+        body += chunk
+        if len(body) > MAX_EVENTS_BODY_BYTES:
+            raise HTTPException(status_code=413, detail="batch too large")
+    try:
+        data: Any = json.loads(body)
+    except ValueError:
+        raise HTTPException(status_code=400, detail="body: not JSON") from None
+    if (
+        not isinstance(data, dict)
+        or set(data) != {"events"}
+        or not isinstance(data["events"], list)
+    ):
+        raise HTTPException(status_code=400, detail='body: must be {"events": [...]}')
+    batch: list[Any] = data["events"]
+    if len(batch) > MAX_EVENTS_PER_BATCH:
+        raise HTTPException(status_code=413, detail="batch too large")
+
+    checked: list[events.Event] = []
+    for index, raw in enumerate(batch):
+        try:
+            checked.append(events.validate_kitchen(raw))
+        except events.EventError as exc:
+            raise HTTPException(status_code=400, detail=f"events[{index}]: {exc}") from None
+
+    stored = 0
+    conn = db.connect(request.app.state.db_path)
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        try:
+            for event in checked:
+                stored += events.insert(conn, event)
+            conn.execute("COMMIT")
+        except BaseException:
+            conn.execute("ROLLBACK")
+            raise
+    finally:
+        conn.close()
+    return {"stored": stored, "duplicates": len(checked) - stored}

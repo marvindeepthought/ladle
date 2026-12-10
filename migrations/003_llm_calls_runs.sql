@@ -1,4 +1,4 @@
--- 002_llm_calls_runs (F3): the model-call log and the runs it is charged to (tech-design 4, 7.1).
+-- 003_llm_calls_runs (F3): the model-call log and the runs it is charged to (tech-design 4, 7.1).
 -- llm_calls is append-only: one row per attempt, refused calls included (ok = 0, cost_usd = 0).
 -- Times are ISO 8601 UTC with an offset. Forward-only: never edit; add a new migration.
 
