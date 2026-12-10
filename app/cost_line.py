@@ -212,7 +212,9 @@ async def send_due(db_path: Path, client: TelegramClient, users: Mapping[int, Bo
                 "VALUES (?, ?, ?, 0, 0, 'sent')",
                 (RUN_KIND, stamp, stamp),
             )
-            run_id = int(cur.lastrowid or 0)
+            if cur.lastrowid is None:
+                raise RuntimeError("runs insert returned no id")
+            run_id = int(cur.lastrowid)
             for user, ok in results:
                 _push_event(conn, run_id, user, ok, now)
         except BaseException:
