@@ -19,7 +19,7 @@ Status: **Locked by Kirushanth, 8 Dec 2026** ("cost estimate is fine for now"); 
 | Tamil TTS | Sarvam Bulbul v3 | one-off | | | about ₹16 once |
 | Telegram Bot API | | | | free [unverified] | $0 |
 | Hosting | Fly.io | 1 machine + 1 GB volume | | | $2.34 [unverified] |
-| Backup bucket | Tigris [choice] | under 1 GB | | | about $0.05 [guess] |
+| Backup bucket | Tigris (🆕 approved and created 10 Dec) | 🆕 about 0.6 GB [guess] | | | 🆕 about $0, inside the 5 GB free tier (tech-design 14; free tier under Fly billing **unverified**) |
 
 Output now includes an allowance for thinking tokens [guess]: Sonnet 5.5 thinks before answering and thinking is billed as output at $10 per million (claude-api reference; to measure in the spike). Attempts are expected values, not the maximum. Worst case per call (output at max_tokens, tech-design 7) is what `llm.py` checks against the caps.
 
