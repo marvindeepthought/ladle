@@ -242,6 +242,9 @@ class BotPush(_Payload):
     kind: Literal["fallback", "alert", "told_cook_question", "mirror", "cost_weekly"]
     job_run_id: Id | None
     delivered: StrictBool
+    # prd 8.1 and 8.3 (V1): the recipient, one event per recipient, so unprompted messages
+    # can be counted per person. Optional: a push written without it counts under NULL.
+    user_role: UserRole | None = None
 
 
 PAYLOADS: dict[str, type[_Payload]] = {
