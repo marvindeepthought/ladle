@@ -143,3 +143,29 @@ def test_cli_failure_prints_type_not_data(
     assert backup.main(["backup"]) == 1
     err = capsys.readouterr().err
     assert "FileNotFoundError" in err
+
+
+@pytest.mark.parametrize("suffix", ["-wal", "-shm", "-journal"])
+def test_restore_refuses_leftover_wal_or_journal(tmp_path: Path, suffix: str) -> None:
+    """A WAL left by a deleted database would be replayed onto the restored file."""
+    (tmp_path / "s").mkdir()
+    store = backup.DirStore(tmp_path / "s")
+    with clock.frozen(datetime(2026, 12, 12, 3, 0, tzinfo=IST)):
+        backup.backup(_db(tmp_path / "src.db"), store)
+    fresh = tmp_path / "fresh"
+    fresh.mkdir()
+    (fresh / f"ladle.db{suffix}").write_bytes(b"old")
+    with pytest.raises(backup.RestoreError):
+        backup.restore(store, fresh / "ladle.db")
+    assert sorted(p.name for p in fresh.iterdir()) == [f"ladle.db{suffix}"]
+
+
+def test_restore_handles_odd_characters_in_the_path(tmp_path: Path) -> None:
+    (tmp_path / "s").mkdir()
+    store = backup.DirStore(tmp_path / "s")
+    with clock.frozen(datetime(2026, 12, 12, 3, 0, tzinfo=IST)):
+        backup.backup(_db(tmp_path / "src.db"), store)
+    fresh = tmp_path / "a ?#% dir"
+    fresh.mkdir()
+    backup.restore(store, fresh / "ladle.db")
+    assert (fresh / "ladle.db").is_file()

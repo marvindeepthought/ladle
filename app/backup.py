@@ -42,11 +42,13 @@ from app import clock, db, jobs
 
 DIR_ENV = "LADLE_BACKUP_DIR"
 RESTORE_ENV = "LADLE_RESTORE"
+# Names as `fly storage create` sets them on the app [guess, unverified: docs host blocked].
 BUCKET_ENV = ("BUCKET_NAME", "AWS_ENDPOINT_URL_S3", "AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY")
 
 DB_MEMBER = "ladle.db"
 MEDIA_DIR = "media"
 KEEP_DAYS = 30
+_SIDE_FILES = ("-wal", "-shm", "-journal")
 
 KEY_RE = re.compile(r"^ladle-(\d{4})-(\d{2})-(\d{2})\.tar\.gz$")
 # A name DirStore will write: no path separators, no leading dot (its temporary files).
@@ -274,7 +276,7 @@ def _prune(store: Store, today: date) -> None:
 def _check_member(info: tarfile.TarInfo, seen: set[str]) -> None:
     name = info.name
     parts = PurePosixPath(name).parts
-    if not name or name.startswith("/") or "\\" in name or ".." in parts or "." in parts:
+    if not name or name.startswith("/") or "\\" in name or ".." in parts:
         raise RestoreError("the archive holds an unsafe path")
     if name in seen:
         raise RestoreError("the archive holds a path twice")
@@ -294,7 +296,9 @@ def _check_member(info: tarfile.TarInfo, seen: set[str]) -> None:
 
 def _check_restored_db(path: Path) -> None:
     try:
-        with contextlib.closing(sqlite3.connect(f"file:{path}?mode=ro", uri=True)) as conn:
+        with contextlib.closing(
+            sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro", uri=True)
+        ) as conn:
             if not _integrity_ok(conn):
                 raise RestoreError("the restored database failed PRAGMA integrity_check")
             row = conn.execute(
@@ -313,6 +317,12 @@ def restore(store: Store, db_path: Path, key: str | None = None) -> str:
     media_target = target_dir / MEDIA_DIR
     if db_path.exists() or db_path.is_symlink():
         raise RestoreError("a database already exists at the target; restore never overwrites")
+    # A leftover WAL or journal from a deleted database would be replayed onto the restored
+    # file the first time SQLite opens it, silently replacing the restored data.
+    for suffix in _SIDE_FILES:
+        side = db_path.with_name(db_path.name + suffix)
+        if side.exists() or side.is_symlink():
+            raise RestoreError(f"a {suffix} file is at the target; remove it before restoring")
     if not target_dir.is_dir():
         raise RestoreError("the target directory does not exist")
     if media_target.is_symlink() or media_target.exists():
@@ -349,12 +359,12 @@ def restore(store: Store, db_path: Path, key: str | None = None) -> str:
 
         # Every check passed: move media first, the database last, so a database file only
         # appears once its media is in place.
+        if db_path.exists():
+            raise RestoreError("a database appeared at the target during the restore")
         if (out / MEDIA_DIR).is_dir():
             if media_target.is_dir():
                 media_target.rmdir()
             os.replace(out / MEDIA_DIR, media_target)
-        if db_path.exists():
-            raise RestoreError("a database appeared at the target during the restore")
         os.replace(out / DB_MEMBER, db_path)
     finally:
         shutil.rmtree(staging, ignore_errors=True)
