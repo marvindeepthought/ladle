@@ -308,6 +308,19 @@ def _newest_heartbeat(conn: sqlite3.Connection) -> tuple[datetime, int] | None:
     return at, int(row[1] or 0)
 
 
+def kitchen_offline(conn: sqlite3.Connection, now_utc: datetime) -> bool:
+    """The `kitchen_offline` raise condition (11.2); /healthz answers 503 on it (11.3).
+
+    True when the IST time is 10:00 to 21:00, a heartbeat was ever stored, and the newest one
+    by `server_ts` is 2 hours old or more. Read only.
+    """
+    newest = _newest_heartbeat(conn)
+    if newest is None:
+        return False
+    in_window = KITCHEN_WINDOW[0] <= now_utc.astimezone(clock.IST).time() <= KITCHEN_WINDOW[1]
+    return in_window and now_utc - newest[0] >= KITCHEN_OFFLINE_AFTER
+
+
 def _kitchen(conn: sqlite3.Connection, now_utc: datetime, now_ist: datetime) -> None:
     newest = _newest_heartbeat(conn)
     if newest is None:
@@ -315,10 +328,9 @@ def _kitchen(conn: sqlite3.Connection, now_utc: datetime, now_ist: datetime) -> 
         clear_alert(conn, KITCHEN_STALE)
         return
     at, cache_age_s = newest
-    old = now_utc - at >= KITCHEN_OFFLINE_AFTER
-    if not old:
+    if now_utc - at < KITCHEN_OFFLINE_AFTER:
         clear_alert(conn, KITCHEN_OFFLINE)
-    elif KITCHEN_WINDOW[0] <= now_ist.time() <= KITCHEN_WINDOW[1]:
+    elif kitchen_offline(conn, now_utc):
         raise_alert(conn, KITCHEN_OFFLINE, _FIXED_MESSAGES[KITCHEN_OFFLINE])
     _set(conn, KITCHEN_STALE, cache_age_s > KITCHEN_STALE_S, _FIXED_MESSAGES[KITCHEN_STALE])
 
