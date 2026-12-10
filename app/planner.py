@@ -908,6 +908,8 @@ def context_from_case(data: Mapping[str, Any]) -> tuple[Context, date, tuple[Mea
             repeat_gap_days=int(d.get("repeat_gap_days", rules.DEFAULT_GAP)),
             active=bool(d.get("active", True)),
             name_ta=str(d.get("name_ta", "")),
+            needs_side=d.get("needs_side") if isinstance(d.get("needs_side"), str) else None,
+            side_kind=d.get("side_kind") if isinstance(d.get("side_kind"), str) else None,
         )
     items = {
         str(i["item"]): rules.Item(
