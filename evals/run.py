@@ -31,6 +31,8 @@ if str(REPO) not in sys.path:
 
 from app import db as app_db  # noqa: E402
 from app import llm as app_llm  # noqa: E402
+from app import planner as app_planner  # noqa: E402
+from app import rules as app_rules  # noqa: E402
 
 SETS_ENV = "LADLE_EVALS_DIR"
 KEY_ENV = "LADLE_TEST_ANTHROPIC_KEY"  # the test key only; ANTHROPIC_API_KEY is never read
@@ -94,8 +96,61 @@ class Step:
     score_case: Callable[[Case, Any], Mapping[str, bool]]
 
 
-# Each eval issue (E1, E2, ...) registers its step here. Empty in E0.
-STEPS: Mapping[str, Step] = {}
+# --- week_plan (P2, tech-design 6.4 and 16.7) -----------------------------------------------
+# A case is one replayed week. The step plans it through the CaseCall exactly as prod does
+# (planner.plan_slots), keeps each model answer to check the reasons it gave, and scores code
+# checks only: the blind pick against the code-only plan (16.2) is not in a report.
+
+
+def _week_plan_case(call: CaseCall, case: Case) -> dict[str, Any]:
+    ctx, monday, locked = app_planner.context_from_case(case.data)
+    answers: list[Any] = []
+
+    def recording(
+        messages: Sequence[Mapping[str, Any]],
+        tools: Sequence[Mapping[str, Any]] | None = None,
+        tool_choice: Mapping[str, Any] | None = None,
+        output_format: Mapping[str, Any] | None = None,
+    ) -> app_llm.LLMResult:
+        result = call(messages, tools, tool_choice, output_format)
+        answers.append(result.message)
+        return result
+
+    result = app_planner.plan_slots(
+        ctx, app_rules.week_slots(monday), locked=locked, call=recording
+    )
+    picks = app_planner.parse_answer(answers[-1]) if answers else None
+    reasons_kept = True
+    for slot in result.slots:
+        if slot.filled_by_code or not slot.chosen:
+            continue
+        pick = (picks or {}).get((slot.date, slot.slot))
+        raw = pick.reason if pick is not None else None
+        if app_planner.clean_reason(raw, ctx, slot.chosen, slot.date) is None:
+            reasons_kept = False
+    return {
+        "hard_rules": result.violations == [] and not result.unfilled,
+        "model_kept": not any(s.filled_by_code for s in result.slots),
+        "reasons_kept": reasons_kept,
+    }
+
+
+def _week_plan_score(case: Case, answer: Any) -> Mapping[str, bool]:
+    return {name: bool(answer[name]) for name in ("hard_rules", "model_kept", "reasons_kept")}
+
+
+# Each eval issue (E1, E2, ...) registers its step here; E0 shipped it empty.
+STEPS: Mapping[str, Step] = {
+    "week_plan": Step(
+        name="week_plan",
+        purpose="week_plan",
+        prompt="week_plan",
+        set_file="week_plan/weeks.jsonl",
+        metrics=("hard_rules", "model_kept", "reasons_kept"),
+        run_case=_week_plan_case,
+        score_case=_week_plan_score,
+    ),
+}
 
 
 class Refused(Exception):

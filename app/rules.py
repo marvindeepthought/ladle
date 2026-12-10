@@ -88,6 +88,7 @@ class Dish:
     side: bool
     repeat_gap_days: int
     active: bool
+    name_ta: str = ""  # P2: reasons may not name another dish in either language (G9)
 
     @property
     def gap(self) -> int:
@@ -197,7 +198,7 @@ def load_context(conn: sqlite3.Connection, start: date, household_id: int = 1) -
     """Everything the rules need to plan or check from `start` on (reads only)."""
     dishes: dict[int, Dish] = {}
     for row in conn.execute(
-        "SELECT id, name_en, slots, main_items, side, repeat_gap_days, active"
+        "SELECT id, name_en, slots, main_items, side, repeat_gap_days, active, name_ta"
         " FROM dishes WHERE household_id = ? ORDER BY id",
         (household_id,),
     ):
@@ -211,6 +212,7 @@ def load_context(conn: sqlite3.Connection, start: date, household_id: int = 1) -
             side=bool(row[4]),
             repeat_gap_days=int(row[5]),
             active=bool(row[6]),
+            name_ta=row[7] or "",
         )
     items_by_name = {
         row[0]: Item(item=row[0], perishable=bool(row[1]), always_stocked=bool(row[2]))

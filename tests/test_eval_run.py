@@ -41,8 +41,15 @@ def test_real_bars_file_top_level_keys(run: ModuleType) -> None:
     assert "set" not in keys and "line_f1" not in keys
 
 
-def test_e0_ships_an_empty_registry(run: ModuleType) -> None:
-    assert dict(run.STEPS) == {}
+def test_registry_holds_only_registered_steps(run: ModuleType) -> None:
+    # E0 shipped it empty; P2 added week_plan (tech-design 6.4, 16.7).
+    assert set(run.STEPS) == {"week_plan"}
+    step = run.STEPS["week_plan"]
+    assert (step.purpose, step.prompt, step.set_file) == (
+        "week_plan",
+        "week_plan",
+        "week_plan/weeks.jsonl",
+    )
 
 
 @pytest.mark.parametrize(
@@ -166,3 +173,94 @@ def test_cap_caught_by_the_step_still_stops_the_run(
     report = next((tmp_path / "out").glob("*.json")).read_text(encoding="utf-8")
     assert '"stopped": "cap"' in report
     assert '"not_run_case_ids": [\n    "a",\n    "b"\n  ]' in report
+
+
+def _week_case(case_id: str, held_out: bool) -> dict:
+    dishes = [
+        {
+            "id": i,
+            "name_en": f"Dish {i}",
+            "name_ta": f"t{i}",
+            "slots": ["lunch", "dinner"],
+            "main_items": ["rice"],
+            "repeat_gap_days": 3,
+        }
+        for i in range(1, 9)
+    ]
+    return {
+        "id": case_id,
+        "held_out": held_out,
+        "monday": "2026-12-14",
+        "catalog": {"dishes": dishes},
+        "items": [{"item": "rice", "perishable": False, "always_stocked": True}],
+        "pantry": [],
+        "notes": [],
+        "history": [],
+        "locked": [],
+    }
+
+
+class _WeekClient:
+    """A fake SDK client answering every week-plan request with the same plan."""
+
+    def __init__(self, reason: str) -> None:
+        import datetime as dt
+        import json
+
+        monday = dt.date(2026, 12, 14)
+        order = [1, 2, 3, 4, 5, 6, 7, 8, 1, 2, 3, 4]
+        slots = [
+            (monday + dt.timedelta(days=i // 2), ("lunch", "dinner")[i % 2]) for i in range(12)
+        ]
+        text = json.dumps(
+            {
+                "slots": [
+                    {
+                        "date": d.isoformat(),
+                        "slot": s,
+                        "dish_id": dish,
+                        "side_ids": [],
+                        "reason": reason,
+                    }
+                    for (d, s), dish in zip(slots, order, strict=True)
+                ]
+            }
+        )
+        from types import SimpleNamespace as NS
+
+        def create(**request: object) -> NS:
+            return NS(
+                stop_reason="end_turn",
+                usage=NS(input_tokens=1000, output_tokens=300),
+                content=[NS(type="text", text=text)],
+            )
+
+        self.messages = NS(count_tokens=lambda **r: NS(input_tokens=1000), create=create)
+
+
+@pytest.mark.parametrize(("reason", "kept"), [("Light today.", 1), ("See www.example.com", 0)])
+def test_week_plan_step_scores_code_checks(
+    run: ModuleType, tmp_path: Path, reason: str, kept: int
+) -> None:
+    import json
+
+    sets = tmp_path / "sets"
+    (sets / "week_plan").mkdir(parents=True)
+    lines = [json.dumps(_week_case("w1", False)), json.dumps(_week_case("w2", True))]
+    (sets / "week_plan" / "weeks.jsonl").write_text(
+        "\n".join([*lines, json.dumps({"complete": True})]) + "\n", encoding="utf-8"
+    )
+    out = tmp_path / "out"
+    code = run.main(
+        ["--step", "week_plan", "--sets-dir", str(sets), "--out", str(out)],
+        client=_WeekClient(reason),
+    )
+    assert code == 0
+    (report_path,) = out.glob("eval-*.json")
+    report = json.loads(report_path.read_text(encoding="utf-8"))
+    assert report["case_ids"] == ["w1"] and report["errors"] == {}
+    scores = report["scores"]
+    assert scores["hard_rules"]["all"]["passed"] == 1
+    assert scores["model_kept"]["all"]["passed"] == 1
+    assert scores["reasons_kept"]["all"]["passed"] == kept
+    assert "example.com" not in report_path.read_text(encoding="utf-8")
