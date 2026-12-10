@@ -81,7 +81,7 @@ Every criterion in the issue is a test in `acceptance/`, written by the test aut
 | P3 | Week plan job and usual haul | W11; Sunday 21:00, no bill, empty pantry → plan from the usual haul (W10, plan part) | P2, B3, F5 | code only |
 | P4 | Daily check job | W3 | P2, F5 | code + daily-check set |
 | P5 | Fallback messages and anti-bloat | W12, W13, W15; W10 message part | P3, P4, B1 | code only |
-| B4 | Read actions, slash commands, cap fallback, loop guard | B6; /list and admin summary return the fixture's expected text; 51st model call in an hour → no call, commands work, one alert (G10) | B2, S1, A1 | code only |
+| B4 | Read actions, slash commands, cap fallback, loop guard | B6; /list and admin summary return the fixture's expected text; 🆕 spend shows both groupings and labelled sources, and "show the Blinkit orders" lists purchases and opens one (left by S1, tech-design 4.2); 51st model call in an hour → no call, commands work, one alert (G10) | B2, S1, A1 | code only |
 | B5 | Swap flow (named and preference) | B3, W5; B2 extended to swap_meal | B3, P1, P2, K2 | code + swap-by-preference set |
 | B8 | skip_meal / unskip_meal | B13; B2 extended | B3, P2 | code only |
 | B9 | Notes, plan_now and bill actions through the bot | B2 extended to add_note, cancel_note, plan_now, correct_bill_line, bill_save_anyway, bill_discard | B3, P6, P3, I1 | code only |

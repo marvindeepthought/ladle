@@ -75,6 +75,16 @@ def _sources(conn: sqlite3.Connection, month: str, source: str | None) -> list[s
     return sorted(str(r[0]) for r in rows)
 
 
+def _grand_total(conn: sqlite3.Connection, month: str, source: str | None) -> float:
+    where, params = _where(month, source)
+    (amount,) = conn.execute(
+        "SELECT COALESCE(SUM(COALESCE(l.price, 0)), 0) FROM purchase_lines l "  # noqa: S608
+        f"JOIN purchases p ON p.id = l.purchase_id WHERE {where}",
+        params,
+    ).fetchone()
+    return round(float(amount), 2)
+
+
 def _money(amount: float) -> str:
     return f"₹{amount:.2f}"
 
@@ -93,7 +103,7 @@ def _block(conn: sqlite3.Connection, month: str, group_by: str, source: str | No
         return [header, NO_BILLS]
     lines = [header]
     lines += [f"{name}  {_money(amount)}" for name, amount in totals.items()]
-    lines.append(f"Total  {_money(round(sum(totals.values()), 2))}")
+    lines.append(f"Total  {_money(_grand_total(conn, month, source))}")
     lines.append("Sources: " + ", ".join(_sources(conn, month, source)))
     return lines
 

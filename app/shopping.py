@@ -39,14 +39,61 @@ def _staples(conn: sqlite3.Connection) -> set[str]:
     return {r[0] for r in conn.execute("SELECT item FROM items WHERE always_stocked = 1")}
 
 
-def _stock(conn: sqlite3.Connection) -> dict[str, list[tuple[str | None, str | None]]]:
-    """item -> [(bought_on, expires_on)] of every in-stock pantry row."""
+def add_cook_days(day: date, n: int) -> date:
+    """The `n`th cook day (Monday to Saturday) after `day` (same as P1's rules.add_cook_days)."""
+    while n > 0:
+        day += timedelta(days=1)
+        if day.weekday() != 6:
+            n -= 1
+    return day
+
+
+def _use_soon(conn: sqlite3.Connection, today: date) -> dict[str, list[str]]:
+    """item -> [effective_from] of each uncancelled use_soon note (prd 5.2 rule 7)."""
+    day = today.isoformat()
+    notes: dict[str, list[str]] = defaultdict(list)
+    for payload, effective in conn.execute(
+        "SELECT payload, effective_from FROM notes WHERE type = 'use_soon'"
+    ):
+        data = _payload(payload)
+        cancelled = data.get("cancelled_on")
+        if effective is None or (isinstance(cancelled, str) and cancelled[:10] <= day):
+            continue
+        item = data.get("item")
+        if isinstance(item, str) and item:
+            notes[item].append(effective[:10])
+    return notes
+
+
+def _stock(
+    conn: sqlite3.Connection, today: date, staples: set[str]
+) -> dict[str, list[tuple[str | None, str | None]]]:
+    """item -> [(bought_on, effective expiry)] of every in-stock pantry row.
+
+    The effective expiry is `expires_on`, moved earlier by a use_soon note on a tracked item
+    for rows bought on or before the note's effective_from: min(expires_on, 2 cook days after
+    effective_from). The same definition as P1 (tech-design 6.2, rule 7).
+    """
+    use_soon = _use_soon(conn, today)
     stock: dict[str, list[tuple[str | None, str | None]]] = defaultdict(list)
     for item, bought, expires in conn.execute(
         "SELECT item, bought_on, expires_on FROM pantry_items WHERE status = 'in_stock'"
     ):
+        if item not in staples:
+            for effective in use_soon.get(item, []):
+                if bought is not None and bought[:10] <= effective:
+                    soon = add_cook_days(date.fromisoformat(effective), 2).isoformat()
+                    expires = soon if expires is None else min(expires[:10], soon)
         stock[item].append((bought, expires))
     return stock
+
+
+def _payload(text: str) -> dict[str, object]:
+    try:
+        data = json.loads(text)
+    except ValueError:
+        return {}
+    return data if isinstance(data, dict) else {}
 
 
 def _in_stock(rows: list[tuple[str | None, str | None]], on: date) -> bool:
@@ -68,8 +115,8 @@ def _planned_needs(conn: sqlite3.Connection, today: date) -> dict[str, set[date]
         except ValueError:
             continue
         for item in items if isinstance(items, list) else []:
-            if isinstance(item, str) and item.strip():
-                needs[item.strip()].add(date.fromisoformat(day[:10]))
+            if isinstance(item, str) and item:
+                needs[item].add(date.fromisoformat(day[:10]))
     return needs
 
 
@@ -84,18 +131,13 @@ def _open_out_notes(conn: sqlite3.Connection, today: date) -> dict[str, list[str
             continue
         if expires is not None and expires[:10] < day:
             continue
-        try:
-            data = json.loads(payload)
-        except ValueError:
-            continue
-        if not isinstance(data, dict):
-            continue
+        data = _payload(payload)
         cancelled = data.get("cancelled_on")
         if isinstance(cancelled, str) and cancelled[:10] <= day:
             continue
         item = data.get("item")
-        if isinstance(item, str) and item.strip():
-            notes[item.strip()].append(effective[:10] if effective else None)
+        if isinstance(item, str) and item:
+            notes[item].append(effective[:10] if effective else None)
     return notes
 
 
@@ -113,9 +155,9 @@ def shopping_list(conn: sqlite3.Connection, today: date | None = None) -> Shoppi
     if today is None:
         today = clock.now_ist().date()
     staples = _staples(conn)
-    stock = _stock(conn)
+    stock = _stock(conn, today, staples)
     haul = {
-        item.strip(): (float(qty), str(unit))
+        item: (float(qty), str(unit))
         for item, qty, unit in conn.execute("SELECT item, qty, unit FROM usual_haul")
     }
     reasons: dict[str, set[str]] = defaultdict(set)

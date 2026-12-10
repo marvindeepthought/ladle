@@ -74,3 +74,50 @@ def test_bad_note_payload_is_skipped(conn: sqlite3.Connection) -> None:
         [("[]",), ('{"item": 3}',), ('{"item": ""}',)],
     )
     assert shopping.shopping_reply(conn, today=date(2026, 12, 14)) == shopping.NOTHING
+
+
+def test_add_cook_days_skips_sunday() -> None:
+    assert shopping.add_cook_days(date(2026, 12, 11), 2) == date(2026, 12, 14)  # Fri -> Mon
+    assert shopping.add_cook_days(date(2026, 12, 14), 2) == date(2026, 12, 16)  # Mon -> Wed
+
+
+def _plan_tomato_on(conn: sqlite3.Connection, day: str) -> None:
+    conn.execute(
+        "INSERT INTO dishes (id, name_en, name_ta, slots, main_items)"
+        " VALUES (1, 'Dish 1', 'D1', '[\"lunch\"]', '[\"tomato\"]')"
+    )
+    conn.execute("INSERT INTO plans (version, created_at, job) VALUES (1, '2026-12-13', 'test')")
+    conn.execute(
+        "INSERT INTO meals (date, slot, dish_id, plan_version) VALUES (?, 'lunch', 1, 1)", (day,)
+    )
+    conn.execute(
+        "INSERT INTO pantry_items (item, bought_on, expires_on, status)"
+        " VALUES ('tomato', '2026-12-08', '2026-12-30', 'in_stock')"
+    )
+
+
+def test_use_soon_note_moves_expiry_earlier(conn: sqlite3.Connection) -> None:
+    _plan_tomato_on(conn, "2026-12-18")
+    conn.execute(
+        "INSERT INTO notes (text, type, payload, effective_from, created_by_role)"
+        " VALUES ('x', 'use_soon', '{\"item\": \"tomato\"}', '2026-12-14', 'k')"
+    )
+    # Mon 14 Dec + 2 cook days = Wed 16 Dec, before the Fri 18 Dec meal.
+    result = shopping.shopping_list(conn, today=date(2026, 12, 14))
+    assert [e.item for e in result.veg_shop] == ["tomato"]
+
+
+def test_cancelled_or_staple_use_soon_changes_nothing(conn: sqlite3.Connection) -> None:
+    _plan_tomato_on(conn, "2026-12-18")
+    conn.execute(
+        "INSERT INTO notes (text, type, payload, effective_from, created_by_role)"
+        ' VALUES (\'x\', \'use_soon\', \'{"item": "tomato", "cancelled_on": "2026-12-14"}\','
+        " '2026-12-14', 'k')"
+    )
+    assert shopping.shopping_reply(conn, today=date(2026, 12, 14)) == shopping.NOTHING
+    conn.execute("INSERT INTO items (item, always_stocked) VALUES ('tomato', 1)")
+    conn.execute(
+        "INSERT INTO notes (text, type, payload, effective_from, created_by_role)"
+        " VALUES ('x', 'use_soon', '{\"item\": \"tomato\"}', '2026-12-14', 'k')"
+    )
+    assert shopping.shopping_reply(conn, today=date(2026, 12, 14)) == shopping.NOTHING
