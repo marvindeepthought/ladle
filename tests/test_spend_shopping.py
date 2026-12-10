@@ -1,0 +1,76 @@
+"""Builder unit tests for S1 edge cases beyond acceptance (tech-design 4.2)."""
+
+from __future__ import annotations
+
+import sqlite3
+from collections.abc import Iterator
+from datetime import date, datetime
+from pathlib import Path
+
+import pytest
+
+from app import clock, db, shopping, spend
+
+
+@pytest.fixture
+def conn(tmp_path: Path) -> Iterator[sqlite3.Connection]:
+    path = tmp_path / "t.db"
+    db.migrate(path)
+    c = sqlite3.connect(path)
+    try:
+        yield c
+    finally:
+        c.close()
+
+
+def test_bad_month_is_refused(conn: sqlite3.Connection) -> None:
+    for month in ("2026-13", "2026-1", "Dec 2026", "2026-12-01"):
+        with pytest.raises(ValueError):
+            spend.spend_totals(conn, month, "category")
+
+
+def test_january_reply_shows_december_of_last_year(conn: sqlite3.Connection) -> None:
+    with clock.frozen(datetime.fromisoformat("2027-01-05T10:00:00+05:30")):
+        text = spend.spend_reply(conn)
+    assert "Spend Jan 2027 by category" in text
+    assert "Spend Dec 2026 by category" in text
+
+
+def test_null_price_line_counts_as_zero(conn: sqlite3.Connection) -> None:
+    conn.execute(
+        "INSERT INTO purchases (id, source, store, purchased_on, total, state)"
+        " VALUES (1, 'veg_bill', 'Store A', '2026-12-02', 10, 'applied')"
+    )
+    conn.executemany(
+        "INSERT INTO purchase_lines (purchase_id, raw_name, price, category)"
+        " VALUES (1, ?, ?, 'veg')",
+        [("a", 10.0), ("b", None)],
+    )
+    assert spend.spend_totals(conn, "2026-12", "category") == {"veg": 10.0}
+
+
+def test_haul_qty_shown_for_plan_only_entry(conn: sqlite3.Connection) -> None:
+    conn.execute(
+        "INSERT INTO dishes (id, name_en, name_ta, slots, main_items)"
+        " VALUES (1, 'Dish 1', 'D1', '[\"lunch\"]', '[\"okra\"]')"
+    )
+    conn.execute("INSERT INTO plans (version, created_at, job) VALUES (1, '2026-12-13', 'test')")
+    conn.execute(
+        "INSERT INTO meals (date, slot, dish_id, plan_version) VALUES ('2026-12-17', 'lunch', 1, 1)"
+    )
+    conn.execute("INSERT INTO usual_haul (item, qty, unit) VALUES ('okra', 0.25, 'kg')")
+    conn.execute(
+        "INSERT INTO pantry_items (item, bought_on, expires_on, status)"
+        " VALUES ('okra', '2026-12-13', '2026-12-15', 'in_stock')"
+    )
+    result = shopping.shopping_list(conn, today=date(2026, 12, 14))
+    assert result.veg_shop == [shopping.ShoppingEntry("okra", ("plan",), 0.25, "kg")]
+    assert "- okra 0.25 kg" in shopping.shopping_reply(conn, today=date(2026, 12, 14))
+
+
+def test_bad_note_payload_is_skipped(conn: sqlite3.Connection) -> None:
+    conn.executemany(
+        "INSERT INTO notes (text, type, payload, created_by_role) VALUES ('x', 'item_out', ?, 'k')",
+        [("[]",), ('{"item": 3}',), ('{"item": ""}',)],
+    )
+    assert shopping.shopping_reply(conn, today=date(2026, 12, 14)) == shopping.NOTHING
