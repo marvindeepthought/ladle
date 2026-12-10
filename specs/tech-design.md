@@ -335,6 +335,49 @@ The contract the B1 tests are written against. The poller is the only way an upd
   8. The offset (`bot_offset.last_update_id`) is saved after each update, including dropped ones and ones whose handler raised (logged by type only), so one bad update can't jam the queue.
 - **Startup.** `app.main` starts the poller as a background task only when both `TELEGRAM_BOT_TOKEN` and `BOT_USERS` are set, and stops it on shutdown. With either unset (CI, local, before go-live) no poller runs. Not built here: the single-machine lease row (section 1); `fly.toml` runs one machine until then.
 
+### 8.2 🆕 Bot intent: choose_action (B2, issue #26)
+
+🆕 The contract the B2 tests are written against. It follows section 1 ("Words to actions"): one tool, `choose_action`, strict schema, `tool_choice` `auto`; `bot/intent.py` makes the call, `bot/actions.py` validates. Later bot issues add handlers (B3 proposals, B4 read replies and the loop guard, B5 swap, B8, B9, B6); B2 decides the action and records it.
+
+- **Names.** `app.bot.intent`: `Intent`, `Choice`, `HandlerResult`, `TOOL`, the reply texts below. `app.bot.actions`: `ACTIONS`, `validate`, `Rejected`, `day_phrase`. Prompt `app/prompts/bot_intent.md`; purpose `bot_intent`; run kind `bot_message` (cap $0.05, section 7.1).
+- **Actions** (`ACTIONS`, prd 5.7 with each pair split, plus three with no change). Fields not listed for an action must be not set (`""`, `0` or null; Tool below). Required fields must be set; "optional" fields may be not set.
+
+| Action | Kind | Fields |
+| --- | --- | --- |
+| show_plan | read | from_date, to_date |
+| show_shopping_list, show_notes, admin_summary | read | none |
+| show_spend | read | month (`YYYY-MM`), group_by (`category` or `store`), source (optional) |
+| swap_meal | write | date, slot, dish (optional), preference (optional) |
+| skip_day, unskip_day | write | date, reason (optional) |
+| skip_meal, unskip_meal | write | date, slot, reason (optional) |
+| set_meal_status | write | date, slot, status (`changed` or `skipped`), actual_dish (optional) |
+| add_note | write | note_type (`exclude_item`, `exclude_dish`, `item_out`, `item_bought`, `use_soon`, `event`, `other`), item, dish, date, qty, price (all optional, but `exclude_dish` needs dish; `exclude_item`, `item_out`, `use_soon` need item; `item_bought` needs item, qty and price; `event` needs date) |
+| cancel_note | write | note_id |
+| told_cook | write | date, answer (`yes` or `no`) |
+| correct_bill_line | write | bill_id, line (1 or more), field (`item`, `qty` or `price`), value |
+| plan_now | write | none |
+| bill_save_anyway, bill_discard | write | bill_id |
+| help, out_of_scope | none | none |
+| unclear | none | question |
+
+- **Tool.** `TOOL` is one client tool, `choose_action`, `strict: true`. Its input is one flat object: `action` (enum of the names above) and every field above as a required property, `additionalProperties: false`. No unions and no optional properties: the API allows at most 16 union-typed and 24 optional parameters in strict schemas per request (structured-outputs docs, "Schema complexity limits", read 10 Dec), and this tool has 23 fields. So "not set" is `""` for text and enums (each enum lists `""`) and `0` for numbers; `validate` reads `""`, `0` and null alike as not set. Text fields are strings, numbers are integers (`note_id`, `bill_id`, `line`) or numbers (`qty`, `price`). Slot is `lunch` or `dinner`; dates are ISO `YYYY-MM-DD` strings; dish and actual_dish are the catalog's English name. Enum values and the action name are compared lower-cased (strict mode doesn't guarantee enum casing). The call is `LLM.call(purpose="bot_intent", run_id=..., prompt="bot_intent", messages=[one user message], tools=[TOOL], tool_choice={"type": "auto"})`, exactly one call per message (G7 included).
+- **Context** (the one user message; every block's text has `&`, `<` and `>` escaped, so household text can't close a block): `<today>` (date and weekday in IST of the message's `sent_at`, or of `clock.now()` when it has none), `<plan>` (meals from the window start to today + 7: date, weekday, slot, English dish names, status), `<dishes>` (active dishes: English and Tamil names), `<open_notes>` (id, type, text of notes open today, wave3-shared-terms rule), `<earlier_turns>` (only when a question is pending, below: the last user message and the bot's question), `<message>` (the text as the poller cut it). Roles only (k, w), never names or IDs.
+- **Date window.** Today is the IST date of `sent_at` (late messages, B12). Cook days are Monday to Saturday. The window start is the 7th cook day before today. swap_meal, skip_meal, unskip_meal, skip_day and unskip_day take today to today + 7, not a Sunday. set_meal_status and told_cook take window start to today, not a Sunday. show_plan takes window start to today + 7, with from_date ≤ to_date. add_note's date, when set, takes today to today + 7. show_spend's month is this month or one of the 11 before it.
+- **References.** dish and actual_dish must match an active dish's English name (trimmed, case-insensitive) and are returned as its id. note_id must be an open note shown in the context. bill_id must be a purchase with `deleted = 0`; line must be one of its lines. A string field other than `question` is at most 200 characters after trimming (the question is cleaned and cut in step 4 instead), and empty counts as null.
+- **Validation.** `validate(conn, raw: dict, *, today: date) -> Choice` raises `Rejected(reason)` with reason one of `unknown_action`, `bad_fields` (an extra key or a set field the action doesn't take, a missing required field, a wrong type or enum value), `date_window`, `unknown_ref`. Validation never writes.
+- **Reading the reply.** Thinking and text blocks are ignored. No `tool_use` block, `stop_reason` `max_tokens` or `refusal` (even with a tool_use block), or a tool other than `choose_action` → rejected as `no_tool_call`, `max_tokens`, `refusal` or `unknown_action`. Only the first `choose_action` block is the choice.
+- **Two actions (G6).** When the reply holds a second `choose_action` block and the first is valid: if the second validates too, the follow-up is `And <phrase> too?`, written by code from its fields (for example skip_day → `skip <day>`, unskip_day → `unskip <day>`, skip_meal → `skip <day> <slot>`, swap_meal → `change <day> <slot>`); otherwise it is `ONE_AT_A_TIME`. `day_phrase(d, today)` is `today`, `tomorrow`, the weekday name (`Friday`) for today + 2 to today + 6, else `Fri 18 Dec`. A third block or more is ignored.
+- **What happens** (`await Intent(db_path, llm, client, *, handlers=None).on_text(incoming)`, plugged into `Poller(on_text=...)`; `llm` may be None when no model key is set):
+  1. `start_run("bot_message")`, build the context, make the one call (in a worker thread, so the poller's loop isn't blocked).
+  2. `CapExceeded` (including `SpendLimitReached`) or `llm` None → reply `MODEL_DOWN`, action `model_unavailable`. `LLMError` → reply `MODEL_DOWN`, action `model_error`. No retry beyond `llm.py`'s own.
+  3. Rejected → one clarifying question, written by code: `CLARIFY_DATE` for `date_window`, `CLARIFY_REF` for `unknown_ref`, `CLARIFY` for the rest. Nothing else runs, nothing changes, and the reason is logged (`log.info`, the reason code only).
+  4. `unclear` → the model's question (control characters removed, cut to 200 characters; sent as plain text, no parse mode). `help` → `CAPABILITIES`. `out_of_scope` → `CANT_YET` then `CAPABILITIES` in one message.
+  5. Any other valid action → the handler registered for it, `await handler(incoming, choice)`, which may return `HandlerResult(rules_refused: bool = False)`. No handler yet → `NOT_YET`. B2 itself never changes a meal, day, note or bill.
+  6. The follow-up (G6), if any, is sent after the handler.
+  7. The `bot_message` event is written last, in its own transaction, also when the handler raised (then it re-raises for the poller to log): `message_id` = `incoming.bot_message_id`, `user_role`, `action` (the valid action; for a rejection, the action the model named if it is in `ACTIONS`, else `invalid`; `unclear` when there was no usable tool call; `model_unavailable`, `model_error`), `model_ok` (a `choose_action` call naming a known action came back), `fields_ok` (it validated), `clarify_turn`, `cost_usd` (this message's model spend), `rules_refused` (from the handler), `device_role` `household`. `end_run` with `ok`, `rejected`, `cap` or `error` (`error` also when a handler or a send raised).
+- **Clarify turns.** A question is pending for a role after a rejection, an `unclear` answer or a follow-up, for 30 minutes [guess], in memory only (lost on restart; known limit). `clarify_turn` counts that role's consecutive rejected or unclear messages (0 for any other result). On the 3rd in a row the bot sends `CAPABILITIES` instead of a question and the count starts again (prd 4.2: after two unclear turns it lists what it can do).
+- **Not here.** Proposals, Confirm and staleness (B3), read replies, the admin-only check, the 50-an-hour loop guard and saying "model down" only once (B4), swap candidates (B5), notes and bills (B9), the typed told_cook answer (B6), and bill ids in the context (B9). Until those land, their actions reach `NOT_YET`.
+
 ## 9. Auth, privacy and security
 
 - No user accounts (as the brief says): the kitchen has a secret link (long random value in Fly secrets) that sets an HttpOnly, Secure, SameSite=Lax cookie. Rotating it logs the kitchen out; that is the revoke.
