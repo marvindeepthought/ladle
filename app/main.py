@@ -26,7 +26,8 @@ from typing import Any
 from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.responses import HTMLResponse, PlainTextResponse, RedirectResponse, Response
 
-from app import backup, db, events, kitchen_auth
+from app import backup, db, events, kitchen_auth, llm
+from app.bot import intent as bot_intent
 from app.bot import poller as bot_poller
 from app.bot import telegram as bot_telegram
 
@@ -49,8 +50,13 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         return
     users = bot_poller.load_users(users_raw)
     client = bot_telegram.PTBClient(token)
+    # Intent (B2, tech-design 8.2) needs the model key; without it every message gets the
+    # "can't read messages" reply and slash commands (B4) still work.
+    model = llm.LLM(path, llm.make_client()) if os.environ.get("ANTHROPIC_API_KEY") else None
+    intent = bot_intent.Intent(path, model, client)
     stop = asyncio.Event()
-    task = asyncio.create_task(bot_poller.Poller(path, client, users).run(stop))
+    poller = bot_poller.Poller(path, client, users, on_text=intent.on_text)
+    task = asyncio.create_task(poller.run(stop))
     try:
         yield
     finally:
