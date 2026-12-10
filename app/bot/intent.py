@@ -335,6 +335,8 @@ class Intent:
             raise Rejected("unknown_action")
         first = getattr(mine[0], "input", None)
         named = first.get("action") if isinstance(first, dict) else None
+        if isinstance(named, str):
+            named = named.strip().lower()  # as validate reads it (enum casing isn't guaranteed)
         if isinstance(named, str) and named in ACTIONS:
             outcome.action, outcome.model_ok = named, True
         else:

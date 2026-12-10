@@ -411,3 +411,15 @@ def test_handler_error_ends_the_run_as_error(db_path: Path) -> None:
         run(bot, "skip tomorrow")
     with sqlite3.connect(db_path) as conn:
         assert conn.execute("SELECT outcome FROM runs").fetchall() == [("error",)]
+    assert [e["action"] for e in events(db_path)] == ["skip_day"]
+
+
+def test_action_name_casing_is_recorded_as_validated(db_path: Path) -> None:
+    async def ok(_: Incoming, __: Any) -> None:
+        return None
+
+    model = FakeModel(reply(raw(" Skip_Day ", date="2026-12-16")))
+    bot, _ = make(db_path, model, handlers={"skip_day": ok})
+    run(bot, "skip tomorrow")
+    e = events(db_path)[0]
+    assert (e["action"], e["model_ok"], e["fields_ok"]) == ("skip_day", True, True)
