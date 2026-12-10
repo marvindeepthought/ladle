@@ -143,13 +143,10 @@ def make(db_path: Path, model: FakeModel, **kw: Any) -> tuple[Intent, FakeTelegr
 # --------------------------------------------------------------------------- tool and validation
 
 
-def test_tool_fields_are_nullable_and_dates_have_format() -> None:
+def test_tool_enums_allow_empty_for_not_set() -> None:
     props = intent.TOOL["input_schema"]["properties"]
-    for name in FIELD_TYPES:
-        types = [opt["type"] for opt in props[name]["anyOf"]]
-        assert types[1] == "null"
-    assert props["date"]["anyOf"][0]["format"] == "date"
-    assert props["slot"]["anyOf"][0]["enum"] == ["lunch", "dinner"]
+    assert props["slot"]["enum"] == ["", "lunch", "dinner"]
+    assert props["note_id"] == {"type": "integer"}
 
 
 def test_window_start_skips_sundays() -> None:
@@ -372,3 +369,45 @@ def test_startup_wires_intent_into_the_poller(
         pass
     on_text = seen["on_text"]
     assert isinstance(on_text.__self__, Intent) and on_text.__self__.llm is None
+
+
+# --------------------------------------------------------------------------- review round 1
+
+
+def test_tool_stays_inside_strict_schema_limits() -> None:
+    """API limits for strict schemas: at most 16 union-typed and 24 optional parameters, and
+    20 strict tools per request (structured-outputs docs, read 10 Dec 2026). Past them, every
+    real call is a 400 that CI can't see, since the model is faked."""
+    schema = intent.TOOL["input_schema"]
+    props = schema["properties"]
+    unions = [n for n, p in props.items() if "anyOf" in p or isinstance(p.get("type"), list)]
+    optional = set(props) - set(schema["required"])
+    assert len(unions) <= 16 and len(optional) <= 24
+    assert unions == [] and optional == set()
+    for p in props.values():
+        assert "format" not in p and "minimum" not in p and "maxLength" not in p
+
+
+def test_unset_fields_from_the_model_are_empty_strings_and_zeros(db_path: Path) -> None:
+    """What the strict schema really returns: "" and 0 for fields the action doesn't take."""
+    unset = {n: (0 if t != "string" else "") for n, t in FIELD_TYPES.items()}
+    payload = {"action": "skip_meal", **unset, "date": "2026-12-16", "slot": "Lunch"}
+    with sqlite3.connect(db_path) as conn:
+        choice = validate(conn, payload, today=TODAY)
+        assert dict(choice.fields) == {"date": date(2026, 12, 16), "slot": "lunch"}
+        assert validate(conn, {**payload, "action": "Skip_Meal"}, today=TODAY).action == "skip_meal"
+        with pytest.raises(Rejected) as caught:
+            validate(conn, {**payload, "note_id": 3}, today=TODAY)
+        assert caught.value.reason == "bad_fields"
+
+
+def test_handler_error_ends_the_run_as_error(db_path: Path) -> None:
+    async def boom(_: Incoming, __: Any) -> None:
+        raise RuntimeError("synthetic")
+
+    model = FakeModel(reply(raw("skip_day", date="2026-12-16")))
+    bot, _ = make(db_path, model, handlers={"skip_day": boom})
+    with pytest.raises(RuntimeError):
+        run(bot, "skip tomorrow")
+    with sqlite3.connect(db_path) as conn:
+        assert conn.execute("SELECT outcome FROM runs").fetchall() == [("error",)]

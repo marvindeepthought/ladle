@@ -242,7 +242,7 @@ def _string(value: Any, *, capped: bool = True) -> str | None:
 
 
 def _clean(name: str, value: Any) -> Any:
-    """Type-check one non-null field; returns None for an empty string."""
+    """Type-check one non-null field; returns None for "" or 0 (the schema's "not set")."""
     kind = FIELD_TYPES[name]
     if kind == "string":
         # The clarify question is cleaned and cut by intent.py instead (8.2 step 4).
@@ -250,11 +250,11 @@ def _clean(name: str, value: Any) -> Any:
     if kind == "integer":
         if type(value) is not int:
             raise Rejected("bad_fields")
-        return int(value)
+        return None if value == 0 else int(value)  # 0 is "not set" (no nullable unions)
     # number
     if type(value) not in (int, float) or value != value or value in (float("inf"), -float("inf")):
         raise Rejected("bad_fields")
-    return float(value)
+    return None if value == 0 else float(value)  # 0 is "not set" (no nullable unions)
 
 
 def _parse_date(value: str) -> date:
@@ -302,6 +302,8 @@ def validate(conn: sqlite3.Connection, raw: Any, *, today: date) -> Choice:
     if not isinstance(raw, Mapping):
         raise Rejected("unknown_action")
     name = raw.get("action")
+    if isinstance(name, str):
+        name = name.strip().lower()  # strict mode doesn't guarantee enum casing (docs)
     if not isinstance(name, str) or name not in ACTIONS:
         raise Rejected("unknown_action")
     spec = ACTIONS[name]
@@ -313,17 +315,20 @@ def validate(conn: sqlite3.Connection, raw: Any, *, today: date) -> Choice:
         value = raw[key]
         if value is None:
             continue
+        cleaned = _clean(key, value)  # "" and 0 mean "not set", like null
+        if cleaned is None:
+            continue
         if key not in spec.fields:
             raise Rejected("bad_fields")  # a field this action doesn't take
-        cleaned = _clean(key, value)
-        if cleaned is not None:
-            values[key] = cleaned
+        values[key] = cleaned
     for key in spec.required:
         if key not in values:
             raise Rejected("bad_fields")
     for key, allowed in ENUMS.items():
-        if key in values and values[key] not in allowed:
-            raise Rejected("bad_fields")
+        if key in values:
+            values[key] = values[key].lower()  # strict mode doesn't guarantee enum casing
+            if values[key] not in allowed:
+                raise Rejected("bad_fields")
     if name == "add_note":
         for key in NOTE_NEEDS.get(values["note_type"], ()):
             if key not in values:

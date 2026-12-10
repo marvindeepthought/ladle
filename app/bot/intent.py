@@ -71,20 +71,23 @@ _CLARIFY_BY_REASON = {"date_window": CLARIFY_DATE, "unknown_ref": CLARIFY_REF}
 
 
 def _property(name: str) -> dict[str, Any]:
+    """One field of the strict schema. No unions and no optional fields: the API allows at most
+    16 union-typed and 24 optional parameters per request (structured-outputs docs, "Schema
+    complexity limits", read 10 Dec 2026), and this tool has 23 fields. So "not set" is the
+    empty string for text and enums, and 0 for numbers; `validate` reads both as null."""
     kind = FIELD_TYPES[name]
-    base: dict[str, Any] = {"type": kind}
+    prop: dict[str, Any] = {"type": kind}
     if name in actions.ENUMS:
-        base["enum"] = list(actions.ENUMS[name])
-    elif name in actions.DATE_FIELDS:
-        base["format"] = "date"
-    return {"anyOf": [base, {"type": "null"}]}
+        prop["enum"] = ["", *actions.ENUMS[name]]
+    return prop
 
 
 TOOL: dict[str, Any] = {
     "name": TOOL_NAME,
     "description": (
-        "Record the one action the household message asks for, with its fields. Set every "
-        "field the action does not take to null."
+        "Record an action the household message asks for, with its fields (call it a second "
+        "time only for a second, different request). Fields the action does not take are "
+        '"" (text) or 0 (numbers). Dates are YYYY-MM-DD.'
     ),
     "strict": True,
     "input_schema": {
@@ -227,6 +230,9 @@ class Intent:
                 return
             run_id = self.llm.start_run(RUN_KIND)
             await self._decide(self.llm, incoming, today, pending, run_id, outcome)
+        except BaseException:
+            outcome.run_outcome = "error"
+            raise
         finally:
             if run_id is not None and self.llm is not None:
                 outcome.cost_usd = self._run_spent(run_id)
