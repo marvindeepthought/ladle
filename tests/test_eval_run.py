@@ -41,8 +41,15 @@ def test_real_bars_file_top_level_keys(run: ModuleType) -> None:
     assert "set" not in keys and "line_f1" not in keys
 
 
-def test_e0_ships_an_empty_registry(run: ModuleType) -> None:
-    assert dict(run.STEPS) == {}
+def test_registry_holds_only_registered_steps(run: ModuleType) -> None:
+    # E0 shipped it empty; I2 added item_normalization (tech-design 16.7).
+    assert set(run.STEPS) == {"item_normalization"}
+    step = run.STEPS["item_normalization"]
+    assert (step.purpose, step.prompt, step.set_file) == (
+        "normalization",
+        "normalize_items",
+        "normalization/names.jsonl",
+    )
 
 
 @pytest.mark.parametrize(
