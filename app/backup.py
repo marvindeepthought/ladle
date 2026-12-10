@@ -123,7 +123,7 @@ class BucketStore:
     @classmethod
     def from_settings(cls, bucket: str, endpoint: str, key_id: str, secret: str) -> BucketStore:
         try:
-            import boto3  # type: ignore[import-not-found,unused-ignore]
+            import boto3  # type: ignore[import-untyped,import-not-found,unused-ignore]
         except ImportError as exc:
             raise BackupConfigError(
                 "the bucket settings are set but boto3 is not installed"
