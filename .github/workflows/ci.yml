@@ -29,7 +29,7 @@ jobs:
       - name: Lint and format
         run: ruff check . && ruff format --check .
       - name: Types
-        run: mypy app harness
+        run: mypy app harness evals/run.py
       - name: Acceptance guard
         if: github.event_name == 'pull_request'
         env:
