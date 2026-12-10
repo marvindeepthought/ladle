@@ -42,13 +42,19 @@ def test_real_bars_file_top_level_keys(run: ModuleType) -> None:
 
 
 def test_registry_holds_only_registered_steps(run: ModuleType) -> None:
-    # E0 shipped it empty; P2 added week_plan (tech-design 6.5, 16.7).
-    assert set(run.STEPS) == {"week_plan"}
+    # E0 shipped it empty; I2 added item_normalization, P2 week_plan (tech-design 16.7, 6.5).
+    assert set(run.STEPS) == {"item_normalization", "week_plan"}
     step = run.STEPS["week_plan"]
     assert (step.purpose, step.prompt, step.set_file) == (
         "week_plan",
         "week_plan",
         "week_plan/weeks.jsonl",
+    )
+    step = run.STEPS["item_normalization"]
+    assert (step.purpose, step.prompt, step.set_file) == (
+        "normalization",
+        "normalize_items",
+        "normalization/names.jsonl",
     )
 
 

@@ -19,6 +19,7 @@ import re
 import secrets
 import subprocess
 import sys
+import weakref
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -31,6 +32,7 @@ if str(REPO) not in sys.path:
 
 from app import db as app_db  # noqa: E402
 from app import llm as app_llm  # noqa: E402
+from app import normalize as app_normalize  # noqa: E402
 from app import planner as app_planner  # noqa: E402
 from app import rules as app_rules  # noqa: E402
 
@@ -141,17 +143,103 @@ def _week_plan_score(case: Case, answer: Any) -> Mapping[str, bool]:
     return {name: bool(answer[name]) for name in ("hard_rules", "model_kept", "reasons_true")}
 
 
-# Each eval issue (E1, E2, ...) registers its step here; E0 shipped it empty.
+WEEK_PLAN = Step(
+    name="week_plan",
+    purpose="week_plan",
+    prompt="week_plan",
+    set_file="week_plan/weeks.jsonl",
+    metrics=("hard_rules", "model_kept", "reasons_true"),
+    run_case=_week_plan_case,
+    score_case=_week_plan_score,
+)
+
+# --- item_normalization (I2, tech-design 16.7) ----------------------------------------------------
+# A case is one raw name; the model is asked one bill's names at a time (as in prod), so the
+# answer for a batch is kept per run (per CaseCall) and reused by the bill's other cases.
+# Only names whose held_out equals the case's are sent, so held-out names reach the model only
+# in a --held-out run. A failed batch is kept too, so its other cases fail without a new call.
+_NORMALIZATION_ANSWERS: weakref.WeakKeyDictionary[CaseCall, dict[Any, Any]] = (
+    weakref.WeakKeyDictionary()
+)
+
+
+def _str_list(value: Any, field: str) -> list[str]:
+    if not isinstance(value, list) or not all(isinstance(v, str) for v in value):
+        raise ValueError(f"case field {field} must be a list of strings")
+    return list(value)
+
+
+def _normalization_case(call: CaseCall, case: Case) -> dict[str, Any]:
+    data = case.data
+    raw = data.get("raw_name")
+    if not isinstance(raw, str) or not raw.strip():
+        raise ValueError("case field raw_name must be a non-empty string")
+    items = _str_list(data.get("items"), "items")
+    bill = data.get("bill_names")
+    if not isinstance(bill, list):
+        raise ValueError("case field bill_names must be a list")
+    names: list[str] = []
+    for entry in bill:
+        if not isinstance(entry, dict) or not isinstance(entry.get("raw_name"), str):
+            raise ValueError("bill_names entries need raw_name and held_out")
+        if not isinstance(entry.get("held_out"), bool):
+            raise ValueError("bill_names entries need raw_name and held_out")
+        if entry["held_out"] == case.held_out:
+            names.append(entry["raw_name"])
+    if raw not in names:
+        names.append(raw)
+
+    fuzzy = app_normalize.fuzzy_match(raw, items)
+    fuzzy_item = fuzzy[0] if fuzzy else None
+    if fuzzy_item is not None:
+        return {"answer": fuzzy_item, "fuzzy": fuzzy_item}
+
+    # Only the bill's names fuzzy can't place go to the model, de-duplicated by key, as in prod.
+    pending: dict[str, str] = {}
+    for name in names:
+        if app_normalize.fuzzy_match(name, items) is None:
+            pending.setdefault(app_normalize.name_key(name), name)
+    keys = list(pending)
+    position = keys.index(app_normalize.name_key(raw))
+    start = position - position % app_normalize.BATCH_MAX
+    batch = keys[start : start + app_normalize.BATCH_MAX]
+    cache = _NORMALIZATION_ANSWERS.setdefault(call, {})
+    cache_key = (tuple(batch), tuple(items))
+    if cache_key not in cache:
+        try:
+            cache[cache_key] = app_normalize.suggest_items(call, [pending[k] for k in batch], items)
+        except app_llm.CapExceeded:
+            raise  # stops the run; never cached
+        except Exception as exc:
+            cache[cache_key] = exc
+    answers = cache[cache_key]
+    if isinstance(answers, Exception):
+        raise answers
+    return {"answer": answers[batch.index(app_normalize.name_key(raw))], "fuzzy": None}
+
+
+def _normalization_score(case: Case, output: Any) -> Mapping[str, bool]:
+    expected = case.data.get("expected")
+    if expected is not None and not isinstance(expected, str):
+        raise ValueError("case field expected must be a string or null")
+    return {"top1": output["answer"] == expected, "fuzzy_top1": output["fuzzy"] == expected}
+
+
+ITEM_NORMALIZATION = Step(
+    name="item_normalization",
+    purpose=app_normalize.PURPOSE,
+    prompt=app_normalize.PROMPT,
+    set_file="normalization/names.jsonl",
+    metrics=("top1", "fuzzy_top1"),
+    run_case=_normalization_case,
+    score_case=_normalization_score,
+)
+
+# Each eval issue registers its step here (E0 shipped it empty; I2 adds
+# item_normalization, P2 adds week_plan).
 STEPS: Mapping[str, Step] = {
-    "week_plan": Step(
-        name="week_plan",
-        purpose="week_plan",
-        prompt="week_plan",
-        set_file="week_plan/weeks.jsonl",
-        metrics=("hard_rules", "model_kept", "reasons_true"),
-        run_case=_week_plan_case,
-        score_case=_week_plan_score,
-    ),
+    ITEM_NORMALIZATION.name: ITEM_NORMALIZATION,
+    WEEK_PLAN.name: WEEK_PLAN,
 }
 
 
