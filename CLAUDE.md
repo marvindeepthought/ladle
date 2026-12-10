@@ -4,7 +4,7 @@ Ladle plans lunch and dinner for one home in India, shows the cook today's meal 
 
 ## Current state
 
-H0 (setup) merged 9 Dec: repo files, public specs, tooling and CI; `app/` is an empty package. Gates A to D passed; Gate E: #1 to #9 marked `ready` (9 Dec). Wave 1 (guards) in progress: H1, H7, H8, H9, H10; every build issue waits for them. 🆕 H8 (secret scan) merged in PR 62. H10 (monthly hardening check: `.github/workflows/hardening.yml`, `harness/hardening_check.py`) merged in PR 66. H1 (acceptance guard) merged in PR 64. 🆕 H9 personal-data check (`harness/pii_check.py`, CI step on PRs) merged in PR 63. 🆕 H7 (no-network test plugin, `harness/no_network.py`, loaded by the root `conftest.py`) is in this PR, the last of wave 1. Update this section in every PR.
+H0 (setup) merged 9 Dec: repo files, public specs, tooling and CI; `app/` was an empty package until F1. Gates A to D passed; Gate E: #1 to #9 marked `ready` (9 Dec). Wave 1 (guards): H1, H7, H8, H9, H10; every build issue waited for them. 🆕 H8 (secret scan) merged in PR 62. H10 (monthly hardening check: `.github/workflows/hardening.yml`, `harness/hardening_check.py`) merged in PR 66. H1 (acceptance guard) merged in PR 64. 🆕 H9 personal-data check (`harness/pii_check.py`, CI step on PRs) merged in PR 63. H7 (no-network test plugin, `harness/no_network.py`, loaded by the root `conftest.py`) merged in PR 65; wave 1 is done. 🆕 Wave 2 (F1 to F5, E0) started on Kirushanth's ask (9 Dec). F1 (app skeleton: `app/main.py`, `app/db.py` migration runner, `migrations/001_init.sql`, `Dockerfile` installing only the hashed `requirements.lock`, `fly.toml`) is in this PR; its live `fly deploy` waits for his Fly app, volume and deploy token. Update this section in every PR.
 
 ## Read first
 
@@ -45,6 +45,9 @@ Each command is run once in the setup PR and kept exact; anything not built yet 
 - Lint and format: `ruff check . && ruff format --check .`
 - Types: `mypy app harness`
 - Unit and acceptance, no network, everything faked: `pytest -q --ignore=acceptance/e2e`
+- 🆕 Run the app locally (F1): `mkdir -p data && LADLE_DB_PATH=data/ladle.db uvicorn app.main:app --port 8080`, then `GET /healthz`. `LADLE_DB_PATH` is required; startup applies pending `migrations/NNN_name.sql` (forward-only: never edit an applied file, add a new one).
+- 🆕 Deploy (F1; Kirushanth's step, needs his Fly app, volume and token; before go-live only): `fly deploy` reads `fly.toml` and `Dockerfile`. Agents never run it.
+- 🆕 Runtime dependency lock (F1): after changing a runtime pin in `pyproject.toml` (and `requirements.in`), regenerate with the command in the header of `requirements.in` (the lock is pure generated output, so regenerating keeps nothing hand-written in it); `tests/test_build_files.py` fails if they disagree.
 - Kitchen E2E: `pytest acceptance/e2e -q` with Playwright (not built yet; issue K2 adds Playwright, the exact flags and a path-filtered CI job)
 - Hardening check (H10; runs monthly and on demand in `.github/workflows/hardening.yml`, not on PRs): `GITHUB_TOKEN=... python harness/hardening_check.py --repo marvindeepthought/ladle --dry-run` (prints results, opens no issue)
 - Acceptance guard: `python harness/acceptance_guard.py` (defaults to `origin/main..HEAD`; CI passes `--base` and `--head` from the PR, pull requests only; exit 1 names each commit that touches `acceptance/` without `Ladle-Role: test-author`)

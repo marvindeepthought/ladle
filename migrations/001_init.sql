@@ -1,0 +1,4 @@
+-- 001_init (F1): the baseline. It creates no tables of its own: the runner in app/db.py
+-- records it in schema_migrations, which proves a fresh volume migrates at startup.
+-- F4 adds the tables of tech-design 4 as 002_*.sql. Migrations are forward-only
+-- (tech-design 11): never edit an applied file; add a new one.
