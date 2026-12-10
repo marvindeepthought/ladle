@@ -244,7 +244,8 @@ def backup(db_path: Path, store: Store) -> str:
     """Back up the database and media to `store` once per IST date; return today's key."""
     today = clock.now_ist().date()
     key = key_for(today)
-    if key not in store.keys():
+    existing = store.keys()
+    if key not in existing:
         with tempfile.TemporaryDirectory(prefix="ladle-backup-") as tmp:
             snap = Path(tmp) / DB_MEMBER
             _snapshot(Path(db_path), snap)
@@ -258,16 +259,16 @@ def backup(db_path: Path, store: Store) -> str:
                 for path, arcname in _media_files(Path(db_path).parent / MEDIA_DIR):
                     _add_file(tar, path, arcname)
             store.put(key, archive)
-    _prune(store, today)
+    _prune(store, today, existing)
     return key
 
 
-def _prune(store: Store, today: date) -> None:
+def _prune(store: Store, today: date, keys: list[str]) -> None:
     cutoff = today - timedelta(days=KEEP_DAYS)
-    for key in store.keys():
-        day = _key_date(key)
+    for old in keys:
+        day = _key_date(old)
         if day is not None and day <= cutoff:
-            store.delete(key)
+            store.delete(old)
 
 
 # --- restore -----------------------------------------------------------------------------

@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import contextlib
+import os
 import sqlite3
+import sys
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
@@ -84,7 +86,7 @@ def test_bucket_settings_without_boto3_is_a_config_error(
     for name in backup.BUCKET_ENV:
         monkeypatch.setenv(name, "fake-" + name.lower())
     monkeypatch.delenv(backup.DIR_ENV, raising=False)
-    monkeypatch.setitem(__import__("sys").modules, "boto3", None)
+    monkeypatch.setitem(sys.modules, "boto3", None)
     with pytest.raises(backup.BackupConfigError) as err:
         backup.store_from_env()
     assert "fake-" not in str(err.value)
@@ -169,3 +171,44 @@ def test_restore_handles_odd_characters_in_the_path(tmp_path: Path) -> None:
     fresh.mkdir()
     backup.restore(store, fresh / "ladle.db")
     assert (fresh / "ladle.db").is_file()
+
+
+def test_replayed_backup_never_touches_the_real_store(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A far-future replay of `backup` must not prune real backups (round-2 review)."""
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location(
+        "replay_under_test", Path(__file__).resolve().parents[1] / "scripts" / "replay.py"
+    )
+    assert spec is not None and spec.loader is not None
+    replay = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(replay)
+
+    real = tmp_path / "real"
+    real.mkdir()
+    keys = ["ladle-2026-12-08.tar.gz", "ladle-2026-12-09.tar.gz", "ladle-2026-12-10.tar.gz"]
+    for key in keys:
+        (real / key).write_bytes(b"real backup")
+    monkeypatch.setenv(backup.DIR_ENV, str(real))
+    data = tmp_path / "data"
+    data.mkdir()
+    out = tmp_path / "copy.db"
+    code = replay.main(
+        [
+            "--clock",
+            "2027-03-01T03:00:00+05:30",
+            "--data",
+            str(data),
+            "--job",
+            "backup",
+            "--out",
+            str(out),
+        ]
+    )
+    assert code == 0
+    assert sorted(p.name for p in real.iterdir()) == keys
+    assert os.environ[backup.DIR_ENV] == str(real)
+    made = list(tmp_path.glob("copy-backups-*/*"))
+    assert [p.name for p in made] == ["ladle-2027-03-01.tar.gz"]
