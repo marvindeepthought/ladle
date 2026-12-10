@@ -175,7 +175,7 @@ def test_unknown_payload_field_rejected(event_type: str) -> None:
         ("meal_shown", "date", "2026-02-30"),
         ("day_skipped", "reason", "went to see a friend"),  # free text, not a code
         ("bot_message", "user_role", "Kirushanth"),  # roles only, never names
-        ("capture_run", "account_label", "Someone@Example.com"),
+        ("capture_run", "account_label", "Blinkit A"),  # labels only, never a login
         ("client_error", "message", "x" * 301),
         ("told_cook_answered", "via", "sms"),
     ],
