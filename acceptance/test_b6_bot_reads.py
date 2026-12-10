@@ -672,7 +672,8 @@ def _seed_admin(env: Env, bot: Bot) -> None:
         (ist(2026, 12, 15, 9, 0), 0.12),
     ]
     for when, usd in spend:
-        bot.model.messages.outcomes.append(plain(output_tokens=round(usd / OUT_PRICE)))
+        # In front of any replies the test queued for later messages, so this call takes it.
+        bot.model.messages.outcomes.insert(0, plain(output_tokens=round(usd / OUT_PRICE)))
         with clock.frozen(when):
             run_id = llm.start_run("test", cap_usd=50.0)
             llm.call(
