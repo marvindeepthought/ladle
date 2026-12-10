@@ -110,6 +110,32 @@ Schema choices made in F4 (`migrations/003_data_model.sql`): booleans are INTEGE
 - Stricter than the list above, set in the F4 build: a field the format doesn't name is an error (so a typo such as `repeat_gap` can't silently fall back to a default); a file holding both keys, or a second usual-haul file in one run, is an error; `name_en` (compared after trimming outer spaces, case-sensitive like the database key) is unique within a file, and when two catalog files in one run share a name the later file wins; an `item` repeated in the usual-haul file is an error; a `qty` of Infinity or NaN is invalid. Problem lines never print a field's value. `photo_path` is stored as given: the issue that serves photos must resolve it inside one fixed photo directory and refuse anything else.
 - The import is an admin step run by Kirushanth, not a household or kitchen action, so it logs no product event (prd 8.1 has no type for it).
 
+### 4.2 Spend and shopping list (S1) 🆕
+
+Two read-only modules answer prd 4.4 (spend) and prd 5.8 (shopping list). They write nothing and log no event: the bot's `bot_message` event (B4) records the ask. Each returns a plain-text reply (no Telegram markup; item and store names come from bills, so B4 sends replies as plain text) and the data behind it, so B4's `bot/replies.py` and `/list` / `/spend` only call them. Both read the date through `app.clock` (`now_ist()`), never the system clock.
+
+**Spend (`app/spend.py`).**
+
+- Counted purchases: `deleted = 0` and `state IN ('valid', 'applied')` (a bill that passed its check, or one applied later by save-anyway or the 24 h rule; prd 4.3). `stored`, `extracted` and `invalid` purchases are not counted. A purchase belongs to the month of `purchased_on` (`YYYY-MM-DD`); one with no `purchased_on` is in no month.
+- Amounts are sums of `purchase_lines.price` (the line amount, the same figure I1 sums against the total), so totals by category and by store both add up to the same lines (S1). A line's group is `purchase_lines.category`, or `other` when it is empty; a store's group is `purchases.store`, or `unknown` when it is empty.
+- `spend_totals(conn, month, group_by, source=None) -> dict[str, float]`: `month` is `YYYY-MM`; `group_by` is `category` or `store` (anything else: `ValueError`); `source` keeps only purchases with that `purchases.source`. Values are rounded to 2 decimals, ordered by amount, largest first, then by name. An empty month returns `{}`.
+- `spend_reply(conn, month=None, group_by="category", source=None) -> str`: with no `month`, this month and last month (IST), this month first; with a `month`, only that month. Each month is a block: a header line `Spend <Mon YYYY> by <category|store>` (plus ` (<source>)` when filtered), one line per group `<name>  ₹<amount>` with 2 decimals and no thousands separator, a `Total  ₹<amount>` line, and a `Sources: <sources, comma-separated, sorted>` line naming the distinct `purchases.source` values counted. A month with no counted line shows the header and then `No bills yet` instead of the group, total and sources lines.
+- Listing one store's purchases and opening a purchase's lines ("show the Blinkit orders", prd 4.4) is left to B4.
+
+**Shopping list (`app/shopping.py`).**
+
+- Staple: an item whose `items.always_stocked = 1`. Tracked: every other item, including a name not in `items` (it is listed rather than silently dropped).
+- In stock for a date `d`: a `pantry_items` row for the item with `status = 'in_stock'` and `expires_on` NULL or on or after `d`. Any other status (used, out, ...) is not stock. (Agreed with I1 and P1, which write and read the same rows.)
+- Window: today (IST) and the next 6 days. Planned need: every `meals` row in the window whose `status` is not `skipped`, all positions (main and sides); its dish's `main_items` are needed on that meal's date.
+- An open `item_out` note: `notes.type = 'item_out'`, `payload.item` names the item, `effective_from` NULL or on or before today, `expires_on` NULL or on or after today, and no `payload.cancelled_on` on or before today (P6 writes that key when a note is cancelled; P1 reads notes the same way). A noted item stays out until a pantry row for it with `status = 'in_stock'` has `bought_on` on or after the note's `effective_from` (a note with no `effective_from` is never cleared this way).
+- The list holds, each item once:
+  1. every tracked item needed by the plan that is not in stock on the date of each meal that needs it (missing, or expiring before that meal): reason `plan`;
+  2. every tracked usual-haul item not in stock today: reason `usual_haul`, with the haul's qty and unit;
+  3. every item, staple or tracked, named by an open `item_out` note: reason `marked_out`.
+  Staples appear only through rule 3, so a plan or the usual haul never lists one (prd 5.2 rule 2, 5.8).
+- `shopping_list(conn, today=None) -> ShoppingList`: `today` is a `date` (default: today in IST). `ShoppingList` has `veg_shop` and `quick_commerce`, each a list of `ShoppingEntry(item, reasons, qty, unit)` sorted by item name; `reasons` is a sorted tuple of the reason codes above, `qty` and `unit` come from the usual haul or are `None`. Tracked items go to `veg_shop` (only vegetables and fruits are tracked, prd 5.2), staples to `quick_commerce` [choice, prd 5.8].
+- `shopping_reply(conn, today=None) -> str`: a `Shopping list` line, then a `Veg shop` block and a `Quick commerce` block, each a header and one line per entry, `- <item>`, plus ` <qty> <unit>` when the haul gives them (qty without a trailing `.0`) and ` (marked out)` for reason `marked_out`; a block with no entries is left out. An empty list is the single line `Nothing to buy`. The list is never pushed on its own (prd 5.8).
+
 ## 5. Event store and analytics
 
 - `events` table as above. One JSON schema per event type in `app/events.py` (20 types, PRD 8.1).
