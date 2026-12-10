@@ -519,13 +519,19 @@ def test_I3_model_failure_leaves_names_unmatched(env: Env, failure: str) -> None
     assert env.aliases() == aliases_before
 
 
-def test_I3_no_model_without_llm_or_catalog(env: Env, empty_env: Env) -> None:
+def test_I3_no_model_without_llm(env: Env) -> None:
     norm = normalize()
     without = norm.normalize_names(env.conn, [UNKNOWN_RAW])
     assert _sources(without) == [(UNKNOWN_RAW, None, "none")], (
         "I3: without llm, an unmatched name is 'none'"
     )
 
+
+def test_I3_no_model_with_empty_catalog(empty_env: Env) -> None:
+    # Own test, not combined with `env`: both fixtures share pytest's tmp_path, so using
+    # them together would point empty_env at the DB env already seeded with items.
+    assert empty_env.conn.execute("SELECT COUNT(*) FROM items").fetchone()[0] == 0
+    norm = normalize()
     client = FakeModel(known=[UNKNOWN_RAW], suggest={UNKNOWN_RAW: "curd"})
     llm = empty_env.llm(client)
     matches = norm.normalize_names(
