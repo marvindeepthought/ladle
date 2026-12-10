@@ -119,6 +119,7 @@ def main(argv: list[str] | None = None) -> int:
             parsed = seed.import_files(out, seeds)
             if parsed.errors:  # checked above; a file changed underneath us
                 print(f"replay: {len(parsed.errors)} errors in seed files", file=sys.stderr)
+                print(out)
                 return 1
     except (OSError, RuntimeError, sqlite3.Error) as exc:
         print(f"replay: preparing the copy failed: {type(exc).__name__}", file=sys.stderr)
