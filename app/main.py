@@ -19,14 +19,23 @@ import asyncio
 import json
 import logging
 import os
+import secrets
+import sqlite3
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from pathlib import Path
 from typing import Any
 
 from fastapi import Depends, FastAPI, HTTPException, Request
-from fastapi.responses import HTMLResponse, PlainTextResponse, RedirectResponse, Response
+from fastapi.responses import (
+    FileResponse,
+    HTMLResponse,
+    PlainTextResponse,
+    RedirectResponse,
+    Response,
+)
 
-from app import alerts, backup, db, events, kitchen_auth, llm
+from app import __version__, alerts, backup, db, events, kitchen, kitchen_auth, llm
 from app.bot import intent as bot_intent
 from app.bot import poller as bot_poller
 from app.bot import telegram as bot_telegram
@@ -50,7 +59,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         return
     users = bot_poller.load_users(users_raw)
     client = bot_telegram.PTBClient(token)
-    # Intent (B2, tech-design 8.2) needs the model key; without it every message gets the
+    # Intent (B2, tech-design 8.3) needs the model key; without it every message gets the
     # "can't read messages" reply and slash commands (B4) still work.
     model = llm.LLM(path, llm.make_client()) if os.environ.get("ANTHROPIC_API_KEY") else None
     intent = bot_intent.Intent(path, model, client)
@@ -83,6 +92,8 @@ ROUTE_ROLES: dict[str, frozenset[str]] = {
     "/k/{secret}": frozenset({"pairing"}),
     "/kitchen": frozenset({"kitchen"}),
     "/kitchen/week.json": frozenset({"kitchen"}),
+    "/kitchen/photo/{dish_id}": frozenset({"kitchen"}),
+    "/kitchen/audio/{dish_id}": frozenset({"kitchen"}),
     "/events": frozenset({"kitchen"}),
 }
 
@@ -106,11 +117,19 @@ SETUP_PAGE = (
 )
 
 
-# What a paired screen gets until K2 builds the page.
-KITCHEN_PLACEHOLDER = (
-    '<!doctype html><html lang="en"><head><meta charset="utf-8">'
-    "<title>Ladle</title></head><body></body></html>"
+# The kitchen page (K2, tech-design 8.3): one HTML file with inline CSS and script, so the
+# kitchen needs no static mount (mounts skip the role check). Each answer gets a fresh nonce.
+KITCHEN_TEMPLATE = (Path(__file__).parent / "templates" / "kitchen.html").read_text(
+    encoding="utf-8"
 )
+KITCHEN_CSP = (
+    "default-src 'self'; script-src 'nonce-{nonce}'; style-src 'nonce-{nonce}'; "
+    "img-src 'self'; media-src 'self'; connect-src 'self'; object-src 'none'; "
+    "base-uri 'none'; frame-ancestors 'none'; form-action 'none'"
+)
+
+# Photos and clips change rarely; the page asks again within the hour.
+MEDIA_CACHE_CONTROL = "private, max-age=3600"
 
 
 class RedactPairingPath(logging.Filter):
@@ -216,15 +235,67 @@ def pair_kitchen(secret: str) -> Response:
 
 
 @app.get("/kitchen", response_class=HTMLResponse, dependencies=[Depends(require_kitchen)])
-def kitchen_page() -> str:
-    """The kitchen screen. TODO(K2): K2 builds the page; K1 only puts auth in front of it."""
-    return KITCHEN_PLACEHOLDER
+def kitchen_page() -> Response:
+    """The kitchen screen (prd 4.1, tech-design 8.3). The script picks the slot on the device."""
+    nonce = secrets.token_urlsafe(18)
+    html = KITCHEN_TEMPLATE.replace("__NONCE__", nonce).replace("__APP_VERSION__", __version__)
+    return HTMLResponse(
+        html,
+        headers={
+            "Cache-Control": "no-store",
+            "Content-Security-Policy": KITCHEN_CSP.format(nonce=nonce),
+            "Referrer-Policy": "no-referrer",
+            "X-Content-Type-Options": "nosniff",
+        },
+    )
+
+
+def _kitchen_conn(request: Request) -> sqlite3.Connection:
+    conn = db.connect(request.app.state.db_path)
+    conn.row_factory = sqlite3.Row
+    return conn
 
 
 @app.get("/kitchen/week.json", dependencies=[Depends(require_kitchen)])
-def kitchen_week() -> dict[str, Any]:
-    """The week for the kitchen (tech-design 8). TODO(K2): K2 fills it from `meals`."""
-    return {"version": 0, "days": []}
+def kitchen_week(request: Request) -> Response:
+    """This week for the kitchen: yesterday to 7 days ahead (tech-design 8, 8.3)."""
+    conn = _kitchen_conn(request)
+    try:
+        body = kitchen.week(conn)
+    finally:
+        conn.close()
+    return Response(
+        json.dumps(body, ensure_ascii=False),
+        media_type="application/json",
+        headers={"Cache-Control": "no-store"},
+    )
+
+
+def _media(request: Request, dish_id: int, kind: kitchen.Kind) -> Response:
+    conn = _kitchen_conn(request)
+    try:
+        path = kitchen.media_file(conn, dish_id, kind)
+    finally:
+        conn.close()
+    if path is None:
+        return PlainTextResponse("not found", status_code=404)
+    return FileResponse(
+        path,
+        media_type=kitchen.media_type(path, kind),
+        headers={"Cache-Control": MEDIA_CACHE_CONTROL, "X-Content-Type-Options": "nosniff"},
+    )
+
+
+@app.get("/kitchen/photo/{dish_id}", dependencies=[Depends(require_kitchen)])
+def kitchen_photo(request: Request, dish_id: int) -> Response:
+    """A dish's photo, only for a dish shown this week; 404 when missing (tech-design 8.3)."""
+    return _media(request, dish_id, "photo")
+
+
+@app.get("/kitchen/audio/{dish_id}", dependencies=[Depends(require_kitchen)])
+def kitchen_audio(request: Request, dish_id: int) -> Response:
+    """A dish's chosen clip, only for a dish shown this week; 404 when missing (8.3)."""
+    return _media(request, dish_id, "audio")
 
 
 @app.post("/events", dependencies=[Depends(require_kitchen)])
