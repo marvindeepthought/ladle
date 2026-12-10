@@ -10,8 +10,9 @@
     ... list
         One line per clip: `<clip id> <dish id> <provider> <voice> chosen|- ok|missing`.
 
-Exit 2 on bad usage (an unknown provider, a bad voice, an unknown dish), before anything is
-written or called. Clips go under LADLE_MEDIA_DIR, else `media` next to the database.
+Exit 2 on bad usage: an unknown provider or a bad voice is refused before the database is
+opened; an unknown dish id after migrations are applied but before any clip is made.
+Clips go under LADLE_MEDIA_DIR, else `media` next to the database.
 Nothing printed names a dish.
 """
 
@@ -120,7 +121,8 @@ def main(argv: list[str] | None = None, provider: tts.TTSProvider | None = None)
                 clip_id = args.clip
                 tts.choose_clip(conn, clip_id)
         except (ValueError, OSError, sqlite3.Error) as exc:
-            print(f"make_clips: {args.command} failed: {exc}", file=sys.stderr)
+            detail = str(exc) if isinstance(exc, ValueError) else type(exc).__name__
+            print(f"make_clips: {args.command} failed: {detail}", file=sys.stderr)
             return 1
         print(clip_id)
         return 0

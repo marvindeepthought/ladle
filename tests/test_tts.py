@@ -121,3 +121,22 @@ def test_kitchen_serves_the_made_clip(conn: sqlite3.Connection, tmp_path: Path) 
     path = conn.execute("SELECT path FROM audio_clips WHERE dish_id = 1").fetchone()[0]
     found = kitchen.resolve_in(media, "audio", path)
     assert found is not None and found.read_bytes() == b"ID3-synthetic"
+
+
+def test_new_clip_is_chosen_when_the_chosen_file_is_gone(
+    conn: sqlite3.Connection, tmp_path: Path
+) -> None:
+    media = tmp_path / "media"
+    tts.make_clips(conn, media, Fake(), ["v1"], dish_ids=[1])
+    (media / "audio" / "1" / "fake-v1.mp3").unlink()
+    tts.make_clips(conn, media, Fake(), ["v2"], dish_ids=[1])
+    chosen = [(r[3], r[5]) for r in _clips(conn)]
+    assert chosen == [("v1", 0), ("v2", 1)]
+
+
+def test_recording_provider_name_is_reserved(conn: sqlite3.Connection, tmp_path: Path) -> None:
+    fake = Fake()
+    fake.name = "recording"
+    with pytest.raises(ValueError):
+        tts.make_clips(conn, tmp_path, fake, ["household"])
+    assert fake.calls == []

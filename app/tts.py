@@ -95,6 +95,8 @@ def check_voice(voice: str) -> str:
 
 def _check_provider(provider: TTSProvider) -> None:
     check_voice(provider.name)  # the provider name is part of the file name too
+    if provider.name == RECORDING_PROVIDER:  # reserved for household recordings
+        raise ValueError(f"provider name {RECORDING_PROVIDER!r} is reserved")
     if provider.extension not in AUDIO_EXTENSIONS:
         raise ValueError(f"provider extension must be one of {sorted(AUDIO_EXTENSIONS)}")
 
@@ -143,11 +145,12 @@ def _dishes(conn: sqlite3.Connection, dish_ids: Sequence[int] | None) -> list[tu
     return sorted(found.items())
 
 
-def _has_chosen(conn: sqlite3.Connection, dish_id: int) -> bool:
-    row = conn.execute(
-        "SELECT 1 FROM audio_clips WHERE dish_id = ? AND chosen = 1 LIMIT 1", (dish_id,)
-    ).fetchone()
-    return row is not None
+def _has_playable_chosen(conn: sqlite3.Connection, media_dir: Path, dish_id: int) -> bool:
+    """A chosen clip whose file is gone plays nothing, so it does not count as chosen."""
+    rows = conn.execute(
+        "SELECT path FROM audio_clips WHERE dish_id = ? AND chosen = 1", (dish_id,)
+    ).fetchall()
+    return any(kitchen.resolve_in(media_dir, "audio", r[0]) is not None for r in rows)
 
 
 def make_clips(
@@ -209,7 +212,11 @@ def make_clips(
                             "UPDATE audio_clips SET path = ? WHERE id = ?", (relative, row[0])
                         )
                     else:
-                        chosen = 0 if _has_chosen(conn, dish_id) else 1
+                        chosen = 0 if _has_playable_chosen(conn, media_dir, dish_id) else 1
+                        if chosen:
+                            conn.execute(
+                                "UPDATE audio_clips SET chosen = 0 WHERE dish_id = ?", (dish_id,)
+                            )
                         conn.execute(
                             "INSERT INTO audio_clips (dish_id, provider, voice, path, chosen)"
                             " VALUES (?, ?, ?, ?, ?)",
