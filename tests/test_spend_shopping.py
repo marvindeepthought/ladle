@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pytest
 
-from app import clock, db, shopping, spend
+from app import clock, db, rules, shopping, spend
 
 
 @pytest.fixture
@@ -77,8 +77,9 @@ def test_bad_note_payload_is_skipped(conn: sqlite3.Connection) -> None:
 
 
 def test_add_cook_days_skips_sunday() -> None:
-    assert shopping.add_cook_days(date(2026, 12, 11), 2) == date(2026, 12, 14)  # Fri -> Mon
-    assert shopping.add_cook_days(date(2026, 12, 14), 2) == date(2026, 12, 16)  # Mon -> Wed
+    # The shopping list uses P1's rules.add_cook_days (one definition).
+    assert rules.add_cook_days(date(2026, 12, 11), 2) == date(2026, 12, 14)  # Fri -> Mon
+    assert rules.add_cook_days(date(2026, 12, 14), 2) == date(2026, 12, 16)  # Mon -> Wed
 
 
 def _plan_tomato_on(conn: sqlite3.Connection, day: str) -> None:
