@@ -225,8 +225,11 @@ def healthz(request: Request) -> Response:
     if request.headers.get(PROBE_HEADER) == FLY_PROBE:
         return PlainTextResponse("ok")
     try:
-        conn = db.connect(request.app.state.db_path)
+        # Read only: a missing file must stay missing (A3's restore refuses an existing one).
+        uri = f"{Path(request.app.state.db_path).resolve().as_uri()}?mode=ro"
+        conn = sqlite3.connect(uri, uri=True)
         try:
+            conn.execute("PRAGMA busy_timeout = 5000")
             offline = alerts.kitchen_offline(conn, clock.now())
         finally:
             conn.close()
