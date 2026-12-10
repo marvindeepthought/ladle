@@ -1,0 +1,9 @@
+{
+  "usual_haul": [
+    {"item": "moonbean", "qty": 1, "unit": "kg"},
+    {"item": "glimmer onion", "qty": 2.5, "unit": "kg"},
+    {"item": "starfruit", "qty": 6, "unit": "pcs"},
+    {"item": "cloudleaf", "qty": 2, "unit": "bunch"},
+    {"item": "dosa batter", "qty": 0.5, "unit": "kg"}
+  ]
+}

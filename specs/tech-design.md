@@ -95,6 +95,21 @@ Every household-data table has `household_id INTEGER NOT NULL DEFAULT 1`. Access
 
 Meal history comes from `plans` plus `meal_swapped` and `meal_status_set` events. The server writes those events in the same transaction as the change, so history can't be lost.
 
+🆕 Which issue creates which table (agreed between the parallel wave 2 threads, 10 Dec): `events` is F2's, `llm_calls` and `runs` are F3's, and F4 creates every other table above. Each is its own migration file; whichever PR merges later renumbers its file to the next free number (the runner refuses gaps).
+
+🆕 Schema choices made in F4 (`migrations/003_data_model.sql`): booleans are INTEGER 0/1 and JSON columns are checked with `json_valid`; `meals` is keyed by (household_id, date, slot, position), position 0 the main and 1 to 2 the sides, `status` one of planned, changed, skipped, and `row_version` NOT NULL starting at 1; `proposals.id` is text of at least 16 characters and `outcome` is NULL (open) or one of the prd 8.1 outcomes; `days` is keyed by (household_id, date); `alerts` gets an `id` and at most one open alert per kind; `bot_offset` is one row (id = 1). The append-only tables F4 owns (`plans`, `capture_runs`, `bot_messages`, `fallback_notices`) refuse UPDATE and DELETE with a trigger, so each row is written once, complete (a fallback notice row is written when the message is sent). `bot_messages.llm_call_id` and `fallback_notices.run_id` name F3's tables without a foreign key, so the migrations apply in either merge order. `household_id` is on every table except `alerts`, `bot_offset` and `fallback_notices`, which hold system state.
+
+### 🆕 4.1 Seed import (F4)
+
+`scripts/import_catalog.py` loads the dish catalog and the usual-haul list from JSON files kept in private project files (the real ones never enter the repo; fixtures are synthetic).
+
+- **Catalog file:** a UTF-8 JSON object `{"dishes": [ ... ]}`. Each dish needs `name_en` (non-empty text, unique in the file), `name_ta` (non-empty text), `slots` (non-empty list of `lunch` and/or `dinner`), `main_items` (non-empty list of non-empty item names) and `repeat_gap_days` (whole number, 1 or more). Optional: `side` (true/false, default false), `photo_path` (text or null), `active` (true/false, default true).
+- **Usual-haul file:** a UTF-8 JSON object `{"usual_haul": [ ... ]}`. Each entry needs `item` (non-empty text), `qty` (number above 0) and `unit` (non-empty text).
+- **`--check <file> [<file> ...]`:** validates only; needs no database and writes nothing. The file kind comes from its top-level key. Prints one line per problem naming the file, the entry number (from 1), the dish name if it has one, and the field that is missing or invalid; the last line is `<n> errors`. Exit 0 only when there are 0 errors.
+- **Import:** `LADLE_DB_PATH=... python scripts/import_catalog.py <file> [<file> ...]` applies pending migrations, validates every file first (any problem: exit 1, nothing written), then writes all files in one transaction. Dishes are matched by `name_en`: a new name is inserted, a known one updated; dishes missing from the file are left as they are (dishes are never deleted; set `active` to false instead). The usual haul is replaced as a whole. Running the same import twice leaves the same rows.
+- 🆕 Stricter than the list above, set in the F4 build: a field the format doesn't name is an error (so a typo such as `repeat_gap` can't silently fall back to a default); a file holding both keys, or a second usual-haul file in one run, is an error; `name_en` (compared after trimming outer spaces, case-sensitive like the database key) is unique within a file, and when two catalog files in one run share a name the later file wins; an `item` repeated in the usual-haul file is an error; a `qty` of Infinity or NaN is invalid. Problem lines never print a field's value. `photo_path` is stored as given: the issue that serves photos must resolve it inside one fixed photo directory and refuse anything else.
+- The import is an admin step run by Kirushanth, not a household or kitchen action, so it logs no product event (prd 8.1 has no type for it).
+
 ## 5. Event store and analytics
 
 - `events` table as above. One JSON schema per event type in `app/events.py` (20 types, PRD 8.1).
