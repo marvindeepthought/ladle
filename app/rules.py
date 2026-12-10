@@ -89,6 +89,8 @@ class Dish:
     repeat_gap_days: int
     active: bool
     name_ta: str = ""  # P2: reasons may not name another dish in either language (G9)
+    needs_side: str | None = None  # P2, rule 8: the side kind a main needs (veg, curry, chutney)
+    side_kind: str | None = None  # P2, rule 8: a side's kind
 
     @property
     def gap(self) -> int:
@@ -198,7 +200,8 @@ def load_context(conn: sqlite3.Connection, start: date, household_id: int = 1) -
     """Everything the rules need to plan or check from `start` on (reads only)."""
     dishes: dict[int, Dish] = {}
     for row in conn.execute(
-        "SELECT id, name_en, slots, main_items, side, repeat_gap_days, active, name_ta"
+        "SELECT id, name_en, slots, main_items, side, repeat_gap_days, active, name_ta,"
+        " needs_side, side_kind"
         " FROM dishes WHERE household_id = ? ORDER BY id",
         (household_id,),
     ):
@@ -213,6 +216,8 @@ def load_context(conn: sqlite3.Connection, start: date, household_id: int = 1) -
             repeat_gap_days=int(row[5]),
             active=bool(row[6]),
             name_ta=row[7] or "",
+            needs_side=row[8],
+            side_kind=row[9],
         )
     items_by_name = {
         row[0]: Item(item=row[0], perishable=bool(row[1]), always_stocked=bool(row[2]))
@@ -449,6 +454,38 @@ def check(meals: Sequence[Meal], ctx: Context) -> list[Violation]:
                 Violation(3, "repeat_gap", meal.date, meal.slot, meal.position, meal.dish_id)
             )
     out.extend(_perishable_violations(meals, ctx))
+    out.extend(_composition_violations(meals, ctx))
+    return out
+
+
+# --- rule 8 (meal composition, P2) ----------------------------------------------------------
+
+MAX_SIDES = 2  # prd 3: an untagged main takes up to 2 sides
+
+
+def _composition_violations(meals: Sequence[Meal], ctx: Context) -> list[Violation]:
+    """Rule 8: a main with `needs_side` has exactly one side, of that kind; an untagged main
+    has at most 2 sides. One violation per slot, on the main."""
+    by_slot: dict[tuple[date, str], list[Meal]] = {}
+    for m in meals:
+        by_slot.setdefault((m.date, m.slot), []).append(m)
+    out: list[Violation] = []
+    for (day, slot), group in sorted(by_slot.items(), key=lambda kv: _order(kv[1][0])):
+        main = next((m for m in group if m.position == 0), None)
+        dish = ctx.dishes.get(main.dish_id) if main is not None else None
+        if main is None or dish is None:
+            continue
+        sides = [ctx.dishes.get(m.dish_id) for m in group if m.position > 0]
+        code = None
+        if dish.needs_side is not None:
+            if not sides:
+                code = "missing_side"
+            elif len(sides) != 1 or sides[0] is None or sides[0].side_kind != dish.needs_side:
+                code = "wrong_side"
+        elif len(sides) > MAX_SIDES:
+            code = "wrong_side"
+        if code is not None:
+            out.append(Violation(8, code, day, slot, 0, main.dish_id))
     return out
 
 
@@ -507,10 +544,12 @@ def _perishable_violations(meals: Sequence[Meal], ctx: Context) -> list[Violatio
 def candidates(
     ctx: Context, day: date, slot: str, meals: Sequence[Meal], *, side: bool = False
 ) -> list[int]:
-    """Dish ids (ascending) passing rules 1, 2, 3, 5 and 6 for (day, slot), given `meals`."""
+    """Dish ids (ascending) passing rules 1, 2, 3, 5 and 6 for (day, slot), given `meals`;
+    a main tagged `needs_side` also needs a side candidate of its kind (rule 8)."""
     position = 1 if side else 0
     chosen = (*ctx.history, *meals)
     out: list[int] = []
+    side_kinds: set[str | None] | None = None  # kinds with a side candidate (rule 8)
     for dish_id in sorted(ctx.dishes):
         dish = ctx.dishes[dish_id]
         if dish.side != side:
@@ -523,6 +562,13 @@ def candidates(
             for m in chosen
         ):
             continue
+        if not side and dish.needs_side is not None:
+            if side_kinds is None:
+                side_kinds = {
+                    ctx.dishes[s].side_kind for s in candidates(ctx, day, slot, meals, side=True)
+                }
+            if dish.needs_side not in side_kinds:
+                continue
         out.append(dish_id)
     return out
 

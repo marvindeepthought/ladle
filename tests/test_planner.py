@@ -297,3 +297,54 @@ def test_plan_week_needs_a_run_id_with_llm(tmp_path: Path) -> None:
     client = llm.LLM(path, SimpleNamespace(messages=_Messages("{}")), now=lambda: NOW)
     with pytest.raises(ValueError, match="run_id"):
         planner.plan_week(_ctx(DISHES), MON, llm=client)
+
+
+# --- rule 8 (meal composition) ------------------------------------------------------------
+
+
+def _tagged(i: int, kind: str | None, *, side: bool = False, items=("rice",)) -> Dish:
+    base = _dish(i, items=items, side=side)
+    if side:
+        return Dish(**{**base.__dict__, "side_kind": kind})
+    return Dish(**{**base.__dict__, "needs_side": kind})
+
+
+def test_untagged_main_with_three_sides_breaks_rule_8() -> None:
+    ctx = _ctx(
+        [
+            _dish(1),
+            _tagged(11, "veg", side=True),
+            _tagged(12, "veg", side=True),
+            _tagged(13, "curry", side=True),
+        ]
+    )
+    meals = [Meal(MON, "lunch", 0, 1)] + [Meal(MON, "lunch", p, 10 + p) for p in (1, 2, 3)]
+    (v,) = rules.check(meals, ctx)
+    assert (v.rule, v.code, v.position, v.dish_id) == (8, "wrong_side", 0, 1)
+
+
+def test_staple_relaxation_still_pairs_a_tagged_main() -> None:
+    # The only main was cooked Saturday (1 cook day): only the staple step lets it in, and
+    # it still gets its chutney side.
+    ctx = _ctx(
+        [_tagged(1, "chutney"), _tagged(11, "chutney", side=True)],
+        history=[Meal(MON - timedelta(days=2), "dinner", 0, 1)],
+    )
+    result = planner.plan_slots(ctx, [(MON, "lunch")])
+    (slot,) = result.slots
+    assert slot.relaxations == ("drop_rule_4", "shorten_gap", "staple_dish")
+    assert slot.chosen == (1, 11) and result.violations == []
+
+
+def test_migration_006_refuses_an_unknown_side_kind(tmp_path: Path) -> None:
+    path = tmp_path / "ladle.db"
+    db.migrate(path)
+    c = sqlite3.connect(path)
+    try:
+        with pytest.raises(sqlite3.IntegrityError):
+            c.execute(
+                "INSERT INTO dishes (name_en, name_ta, slots, main_items, repeat_gap_days,"
+                " needs_side) VALUES ('x', 'y', '[\"lunch\"]', '[\"rice\"]', 3, 'pickle')"
+            )
+    finally:
+        c.close()

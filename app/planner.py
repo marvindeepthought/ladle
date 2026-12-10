@@ -59,7 +59,7 @@ def code_plan(ctx: Context, monday: date, locked: Sequence[Meal] = ()) -> CodePl
 # --- P2: model pick, retries, code fill, relaxations (prd 5.3, tech-design 6.5) -------------
 
 MAX_RETRIES = 2  # prd 5.3 step 3 [choice]
-MAX_SIDES = 2  # prd 3: a main plus up to 2 sides
+MAX_SIDES = rules.MAX_SIDES
 REASON_MAX = 200
 RELAXED_REASON = "No dish passed every rule; rules relaxed."
 RELAXATIONS = ("drop_rule_4", "shorten_gap", "staple_dish")  # prd 5.3 step 5, in order
@@ -293,12 +293,17 @@ def _feedback(failing: dict[SlotKey, list[str]], keys: Sequence[SlotKey]) -> str
 
 def _dish_entry(ctx: Context, dish_id: int, score: float) -> dict[str, Any]:
     dish = ctx.dishes[dish_id]
-    return {
+    entry: dict[str, Any] = {
         "id": dish_id,
         "name": dish.name_en,
         "main_items": list(dish.main_items),
         "score": score,
     }
+    if dish.side:
+        entry["side_kind"] = dish.side_kind
+    else:
+        entry["needs_side"] = dish.needs_side
+    return entry
 
 
 def _model_input(
@@ -397,13 +402,13 @@ def _shortened(ctx: Context) -> Context:
 
 
 def _staples_only(ctx: Context) -> Context:
-    """Only all-staple mains, with no repeat gap (the last relaxation)."""
+    """Only all-staple mains, with no repeat gap (the last relaxation); sides unchanged."""
     return replace(
         ctx,
         dishes={
-            i: replace(d, repeat_gap_days=0)
+            i: d if d.side else replace(d, repeat_gap_days=0)
             for i, d in ctx.dishes.items()
-            if not d.side and d.main_items and all(rules.is_staple(ctx, x) for x in d.main_items)
+            if d.side or (d.main_items and all(rules.is_staple(ctx, x) for x in d.main_items))
         },
     )
 
@@ -468,7 +473,18 @@ def _code_fill(
             options,
             key=lambda d: (_uses(ctx, d, due), rules.score(ctx, d, day, others), -d),
         )
-        out.meals.append(Meal(date=day, slot=slot, position=0, dish_id=best))
+        main = Meal(date=day, slot=slot, position=0, dish_id=best)
+        out.meals.append(main)
+        kind = ctx.dishes[best].needs_side
+        if kind is not None:  # rule 8: the paired side, top score, ties to the lower id
+            sides = [
+                s
+                for s in rules.candidates(ctx, day, slot, [*others, main], side=True)
+                if ctx.dishes[s].side_kind == kind
+            ]
+            if sides:
+                side = max(sides, key=lambda s: (rules.score(ctx, s, day, others), -s))
+                out.meals.append(Meal(date=day, slot=slot, position=1, dish_id=side))
     return out
 
 
@@ -665,7 +681,9 @@ def plan_slots(
 
     fixed = [*locked, *(m for k in keys if k in accepted for m in _pick_meals(k, accepted[k]))]
     fill = _code_fill(ctx, [k for k in keys if k not in accepted], fixed, _plan_range(keys, locked))
-    filled = {(m.date, m.slot): m for m in fill.meals}
+    filled: dict[SlotKey, list[Meal]] = {}
+    for m in fill.meals:
+        filled.setdefault((m.date, m.slot), []).append(m)
 
     meals: list[Meal] = []
     plans: list[SlotPlan] = []
@@ -673,7 +691,7 @@ def plan_slots(
         if key in accepted:
             key_meals = _pick_meals(key, accepted[key])
         elif key in filled:
-            key_meals = [filled[key]]
+            key_meals = filled[key]
         else:
             key_meals = []
         meals.extend(key_meals)
