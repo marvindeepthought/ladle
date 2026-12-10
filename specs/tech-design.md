@@ -148,7 +148,7 @@ Shared rules for every view:
 | `v_cost_daily` | date, calls, cost_usd | `llm_calls` per IST date of `created_at`: every row (refused calls cost 0) and the sum of `cost_usd`. |
 | `v_cost_monthly` | month, calls, cost_usd | The same per IST month (`YYYY-MM`). |
 
-`bot_push` carries an optional `user_role` (k or w), one event per recipient, so unprompted messages can be counted per person (prd 8.3); a push without it shows `user_role` NULL. [pending Kirushanth's decision, 10 Dec]
+`bot_push` carries an optional `user_role` (k or w), one event per recipient, so unprompted messages can be counted per person (prd 8.3); a push without it shows `user_role` NULL. (Kirushanth, decision card, 10 Dec)
 
 Contract for the issue that builds `unskip_day` (prd 4.2): it writes `day_skipped` with reason `unskip`; any other reason leaves the day uncounted (prd 8.1 `day_skipped` row says so too).
 
