@@ -2,7 +2,7 @@ Public copy; the private original is in project files.
 
 # Ladle technical design (v1)
 
-Status: **Locked by Kirushanth, 7 Dec 2026** (tech-design part of Gate B), including section 16 (evals and guardrails). **Locked again 10 Dec 2026**: he reviewed the whole document as on `main` after PRs 70 to 74 (new since his last look: 4, 6.1, 7.1, 16.7), so every earlier 🆕 mark is cleared. **Locked again 10 Dec 2026 (wave 3a)**: he reviewed it as on `main` after K1, I1, B1, A3 and S1 (PRs 77 to 82; new since his last look: 4.2, 6.2 intake, 8.1, 9 kitchen pairing and auth, 11.1, and the Tigris lines in 10, 13, 14 and 15), so those 🆕 marks are cleared. The same review covered the text then in open PRs 80 (P1, 6.2 hard rules), 83 (V1, 5.1), 84 (I2, 7.2) and 85 (A3 follow-up); each clears its own 🆕 marks before it merges. Later changes get marked 🆕 until reviewed. Playbook stage 4. Builds `prd.md`.
+Status: **Locked by Kirushanth, 7 Dec 2026** (tech-design part of Gate B), including section 16 (evals and guardrails). **Locked again 10 Dec 2026**: he reviewed the whole document as on `main` after PRs 70 to 74 (new since his last look: 4, 6.1, 7.1, 16.7), so every earlier 🆕 mark is cleared. **Locked again 10 Dec 2026 (wave 3a)**: he reviewed it as on `main` after K1, I1, B1, A3 and S1 (PRs 78, 77, 79, 81 and 82; new since his last look: 4.2, 6.2 intake, 8.1, 9 kitchen pairing and auth, 11.1, and the Tigris lines in 10, 13, 14 and 15), so those 🆕 marks are cleared. The same review covered the text then in open PRs 80 (P1, hard rules, renumbered 6.3 on its branch), 83 (V1, 5.1), 84 (I2, 7.2) and 85 (A3 follow-up); each clears its own 🆕 marks before it merges. Later changes get marked 🆕 until reviewed. Playbook stage 4. Builds `prd.md`.
 
 ## 1. Architecture
 
