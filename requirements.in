@@ -9,4 +9,5 @@
 #   uv pip compile requirements.in --generate-hashes --python-version 3.12 \
 #     --python-platform x86_64-manylinux_2_28 --no-header --no-annotate -o requirements.lock
 fastapi==0.166.0
+pydantic==2.14.4
 uvicorn==0.56.0

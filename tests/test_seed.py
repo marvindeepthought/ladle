@@ -1,4 +1,4 @@
-"""Unit tests for F4: the 002 data-model migration's rules and app/seed.py.
+"""Unit tests for F4: the data-model migration's rules and app/seed.py.
 
 Temp files only, synthetic values, no network. The acceptance tests in
 acceptance/test_f4_data_model.py cover the criterion; these pin the details around it.

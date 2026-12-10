@@ -1,4 +1,4 @@
--- 002_data_model (F4): the tables of tech-design 4, except `events` (F2's migration) and
+-- 003_data_model (F4): the tables of tech-design 4, except `events` (F2's migration) and
 -- `llm_calls` and `runs` (F3's migration). Forward-only (tech-design 11): never edit this
 -- file once applied; add a new one. Columns refer to tables other issues create (an LLM call
 -- id, a run id) without a foreign key, so this file applies whichever of them merges first.
