@@ -132,7 +132,7 @@ class Note:
 
     def item(self) -> str | None:
         raw = self.payload.get("item")
-        return raw if isinstance(raw, str) else None
+        return raw if isinstance(raw, str) and raw else None
 
     def dish_id(self) -> int | None:
         raw = self.payload.get("dish_id")
@@ -156,6 +156,9 @@ class Context:
     notes: tuple[Note, ...]
     history: tuple[Meal, ...]
     next_shop: date
+    # The day notes are judged on for rule 7 (use_soon): load_context sets the plan's first
+    # day, the shopping list sets today. None judges each note on the day being checked.
+    as_of: date | None = None
 
 
 @dataclass(frozen=True)
@@ -266,6 +269,7 @@ def load_context(conn: sqlite3.Connection, start: date, household_id: int = 1) -
         notes=notes,
         history=history,
         next_shop=next_sunday_after(start),
+        as_of=start,
     )
 
 
@@ -285,17 +289,19 @@ def is_tracked_perishable(ctx: Context, item: str) -> bool:
 def effective_expiry(ctx: Context, row: PantryItem, on: date) -> date | None:
     """Rule 7: a use_soon note on a tracked item pulls its expiry to 2 cook days out.
 
-    The note counts on day `on` only while it is in effect: it has an `effective_from`, it is
-    not cancelled on or before `on`, and its `expires_on` is NULL or on or after `on` (prd 5.2
-    rule 7: it ends when the note expires). Only rows bought on or before the note's day move.
+    The note counts only while it is in effect on `ctx.as_of` (or on `on` when `as_of` is
+    None): it has an `effective_from` on or before that day, it is not cancelled on or before
+    it, and its `expires_on` is NULL or on or after it (prd 5.2 rule 7: it ends when the note
+    expires). Only rows bought on or before the note's `effective_from` move.
     """
+    judged = ctx.as_of if ctx.as_of is not None else on
     expiry = row.expires_on
     if is_staple(ctx, row.item):
         return expiry
     for note in ctx.notes:
         if note.type != "use_soon" or note.item() != row.item or note.effective_from is None:
             continue
-        if note.effective_from > on or not note.is_open(on):
+        if note.effective_from > judged or not note.is_open(judged):
             continue
         if row.bought_on is not None and row.bought_on > note.effective_from:
             continue
@@ -341,10 +347,16 @@ def stock_expiry(ctx: Context, item: str, d: date) -> date | None:
 
 
 def in_stock(ctx: Context, item: str, d: date) -> bool:
+    """Rule 2: a staple unless marked out; a tracked item with a usable pantry row."""
     if is_marked_out(ctx, item, d):
         return False
     if is_staple(ctx, item):
         return True
+    return has_stock_row(ctx, item, d)
+
+
+def has_stock_row(ctx: Context, item: str, d: date) -> bool:
+    """An `in_stock` pantry row for the item whose effective expiry is NULL or on/after d."""
     for row in ctx.pantry:
         if row.item == item and row.status == IN_STOCK:
             exp = effective_expiry(ctx, row, d)

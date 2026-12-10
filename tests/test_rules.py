@@ -151,3 +151,17 @@ def test_item_out_without_effective_from_stays_out_despite_rows() -> None:
     out = Note(1, "item_out", {"item": "rice"}, None, None)
     rice = PantryItem("rice", "in_stock", MON, None)
     assert not rules.in_stock(_ctx([_dish(1)], [RICE], [rice], [out]), "rice", MON)
+
+
+def test_as_of_judges_use_soon_on_one_day() -> None:
+    from dataclasses import replace
+
+    old = PantryItem("gourd", "in_stock", SUN, MON + timedelta(days=5))
+    note = Note(1, "use_soon", {"item": "gourd"}, MON, MON + timedelta(days=1))
+    ctx = _ctx([], [VEG], [old], [note])
+    fri = MON + timedelta(days=4)
+    # Judged per day, the note has expired by Friday, so the old expiry is back.
+    assert rules.has_stock_row(ctx, "gourd", fri)
+    # Judged as of Monday (plan start or today), the moved expiry (Wednesday) holds all week.
+    assert not rules.has_stock_row(replace(ctx, as_of=MON), "gourd", fri)
+    assert rules.has_stock_row(replace(ctx, as_of=MON), "gourd", MON + timedelta(days=2))
