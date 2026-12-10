@@ -238,7 +238,7 @@ Cut to 14 for a 26-hour build; now 20 with the bot and the bill events. Househol
 | client_error | kitchen | message (no personal data), load_ms | Quality |
 | bot_message | server | message_id, user_role (k or w), action, fields_ok, model_ok, clarify_turn, cost_usd | Intent, AI in the loop |
 | bot_proposal | server | proposal_id, action, row_version, outcome (confirmed, cancelled, expired, stale, late_declined); a dish refused by the rules is logged on bot_message as rules_refused, since no proposal is made | Intent, AI in the loop |
-| bot_push | server | kind (fallback, alert, told_cook_question, mirror, cost_weekly), job_run_id, delivered | Exposure |
+| bot_push | server | kind (fallback, alert, told_cook_question, mirror, cost_weekly), job_run_id, delivered, 🆕 user_role (k or w, optional; one event per recipient, so 8.3 can count per person) | Exposure |
 
 Household activity is bot_message per person per day; nothing more is tracked for two users. Known limit.
 

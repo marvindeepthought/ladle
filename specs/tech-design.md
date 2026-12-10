@@ -117,7 +117,44 @@ Schema choices made in F4 (`migrations/003_data_model.sql`): booleans are INTEGE
 - Kitchen events: `POST /events` batch, best effort; unknown type or missing field → 400; duplicate `event_id` → ignored. Events made offline are kept in memory and sent on reconnect; a reload while offline loses them (known limit, acceptable for heartbeat and taps).
 - Built in F2: `migrations/002_events.sql` creates `events` (plus `household_id`, section 4) with triggers that refuse UPDATE and DELETE, so append-only is enforced by the database. `app/events.py` holds one pydantic schema per type with unknown fields refused; text fields are short codes (lower case, no spaces) except `client_error.message` (300 chars) and the planner `reason` (300 chars), so free text can't slip into an event (PRD 8.6). Field shapes PRD 8.1 leaves open, chosen in F2: `note_added`/`note_cancelled` carry `parsed_type`; `plan_generated.slots` is a list of `{date, slot, candidates:[{dish_id, score}], chosen, reason, rule_failures, retries, relaxations, filled_by_code}`; `bot_message` has optional `rules_refused` (default false); `meal_status_set` has optional `actual_dish` (prd 4.2, 8.5); decimal numbers refuse infinity and NaN; `device_ts` needs a UTC offset; `event_id` is stored in canonical lower-case UUID form, so case can't dodge dedupe; `server_ts` is set by the server (UTC). Server code calls `events.record(conn, raw)` inside its own transaction; it never commits.
 - `POST /events` (F2): body `{"events": [...]}`, at most 500 events and 512 KB, counted while reading so a body without Content-Length is capped too (413 above); only `heartbeat`, `audio_play`, `meal_shown` and `client_error` with device_role `kitchen` (a kitchen can't forge `told_cook_answered`, the success signal); any invalid event → 400 naming its index and field, never the value, and nothing from the batch stored; reply `{stored, duplicates}`. Until K1 builds kitchen auth, `require_kitchen` in `app/main.py` answers 401 to every request.
-- Measures in PRD 8.3 are SQL views (`v_followed_days`, `v_swap_rate`, `v_kitchen_uptime`, `v_cost_daily`). Changing a definition is a new migration that replaces the view.
+- Measures in PRD 8.3 are SQL views (`v_followed_days`, `v_swap_rate`, `v_kitchen_uptime`, `v_cost_daily`). 🆕 V1 builds them all (5.1). Changing a definition is a new migration that replaces the view.
+
+### 5.1 🆕 Analytics views (V1, issue #24)
+
+`migrations/005_analytics_views.sql` creates one read-only SQL view per prd 8.3 measure. The views read `events` (and `llm_calls` for cost), so a dry run or a replay gets the same numbers from the same events. Definitions prd 8.3 leaves as [guess] are fixed here; changing one is a new migration that drops and recreates the view.
+
+Shared rules for every view:
+
+- **Time is IST** (fixed +05:30, as in 6.1). An event's IST time comes from `device_ts` for the two kitchen measures (`heartbeat`, `audio_play`: when it happened on the screen, offline events included) and from `server_ts` for everything else. `llm_calls` uses `created_at`.
+- **Weeks start on Monday.** `week_start` is that Monday's date (`YYYY-MM-DD`). A meal or a day belongs to the week of its own `date` field; any other event to the week of its IST time.
+- **Latest** means the event with the highest `server_ts`; ties go to the one stored later.
+- **Rates** are a REAL from 0 to 1, and NULL when the denominator is 0 (never 0/0 shown as 0).
+- **The calendar** (`v_calendar`: `date`, `week_start`, `cook_day` 0/1) is every date from the earliest to the latest of: the IST date of every event's `server_ts`, and the `date` field of every `told_cook_answered` and `day_skipped` event; but never past the IST date of the newest `server_ts`, so next week's plan adds no future days. No events, no rows. Cook days are Monday to Saturday.
+
+| View | Columns | Definition |
+| --- | --- | --- |
+| `v_counted_days` | date, week_start, skipped, slots_skipped, counted | One row per calendar cook day. `skipped` = 1 when the latest `day_skipped` for the date has a reason other than `unskip` (the bot's unskip_day writes `day_skipped` with reason `unskip`; prd 8.1 has no other event for it). `slots_skipped` = how many of lunch and dinner have a latest `meal_status_set` with status `skipped`. `counted` = 1 when not skipped and `slots_skipped` < 2. A cook day with no plan or no status still counts (missing data never flatters, prd 8.3). |
+| `v_followed_days` | date, week_start, counted, answer, followed | One row per calendar cook day. `answer` is the latest `told_cook_answered` answer for the date (NULL if none). `followed` = 1 when counted and answer is `no`; an unanswered counted day is not followed. |
+| `v_followed_share_weekly` | week_start, counted_days, followed_days, share | Per week with a calendar cook day: followed days / counted days, Monday to Saturday (the prd 8.4 measure). |
+| `v_screen_used` | date, week_start, counted, plays, used | One row per calendar cook day. `plays` = `audio_play` events with IST time in [09:00, 11:00) or [17:00, 19:00). `used` = 1 when counted and plays ≥ 1. |
+| `v_screen_used_weekly` | week_start, counted_days, used_days, share | Per week: used days / counted days. |
+| `v_swap_rate` | week_start, meals_planned, meals_swapped, rate | Per week: meals planned = distinct (date, slot) on cook days named in any `plan_generated` slot; meals swapped = distinct (date, slot) with at least one `meal_swapped`; rate = swapped / planned. A slot swapped twice is one swapped meal. |
+| `v_bot_understood` | week_start, messages, understood, rate | Every `bot_message` counts. One is **not understood** when the next `bot_message` from the same `user_role` with `clarify_turn` 0 (a rephrase, not an answer to the bot's question) arrives within 120 seconds and no `bot_proposal` with outcome `confirmed` is stored between the two. All others are understood. [guess definition, prd 8.3] |
+| `v_unprompted_weekly` | week_start, user_role, kind, pushes | Delivered `bot_push` events (`delivered` true) per week, recipient and kind. |
+| `v_unprompted_per_person_weekly` | week_start, user_role, pushes | The same without `told_cook_question` (the 8 PM question is outside the target of 3, prd 8.3). |
+| `v_proposal_outcomes_weekly` | week_start, outcome, n, share | Outcomes `confirmed`, `cancelled`, `expired`, `stale`, `late_declined` from the latest `bot_proposal` per `proposal_id`, plus `rejected` = `bot_message` with `rules_refused` true (no proposal is made for those, prd 8.1). Share = n / all outcomes that week. Only outcomes that occurred get a row. |
+| `v_kitchen_uptime` | date, cook_day, windows, windows_up, share | One row per calendar date. 52 windows of 15 minutes from 08:00 to 21:00 IST ([08:00, 08:15) to [20:45, 21:00)); a window is up when it holds at least one `heartbeat`, online or not (the screen was alive). Today's later windows count as down until they pass. |
+| `v_intake_corrections_weekly` | week_start, lines_extracted, lines_corrected, rate | Per purchase, its latest `intake_extracted`, skipped when `dupe` is true, in the week of that event. Lines extracted = sum of `lines`; lines corrected = distinct `line_id` in `line_corrected` for those purchases, whenever corrected. |
+| `v_cost_daily` | date, calls, cost_usd | `llm_calls` per IST date of `created_at`: every row (refused calls cost 0) and the sum of `cost_usd`. |
+| `v_cost_monthly` | month, calls, cost_usd | The same per IST month (`YYYY-MM`). |
+
+`bot_push` carries an optional `user_role` (k or w), one event per recipient, so unprompted messages can be counted per person (prd 8.3); a push without it shows `user_role` NULL. [pending Kirushanth's decision, 10 Dec]
+
+**Week-1 backfill** (prd 8.4): `scripts/backfill_told_cook.py` stores the hand-kept week-1 answers.
+
+- File (kept in private project files, never in the repo): a UTF-8 JSON object `{"told_cook": [{"date": "YYYY-MM-DD", "answer": "yes" | "no"}, ...]}`. Each date must be a cook day (Monday to Saturday), not after today in IST (`app.clock`), and appear once; no other fields.
+- `--check <file>`: validates only, no database. One line per problem naming the entry number (from 1) and the field, never its value; last line `<n> errors`; exit 0 only at 0 errors.
+- `LADLE_DB_PATH=... python scripts/backfill_told_cook.py <file>`: applies pending migrations, validates (any problem: exit 1, nothing written), then in one transaction, for each date whose `days.told_cook` differs from the answer: sets `days.told_cook` and records `told_cook_answered` with `via` `backfill`, `previous_answer` the old value, `device_role` `system`. A date already holding that answer is left alone, so running the same file twice writes nothing the second time. Prints counts only.
 
 ## 6. Jobs and pipelines
 
