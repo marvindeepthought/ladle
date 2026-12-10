@@ -10,3 +10,4 @@
 #     --python-platform x86_64-manylinux_2_28 --no-header --no-annotate -o requirements.lock
 fastapi==0.166.0
 uvicorn==0.56.0
+anthropic==2.19.0
