@@ -50,7 +50,7 @@ D clips         # a silent clip per dish, so D1 can play audio from the cache
 
 **Pair the kitchen device:** open `https://ladle-kitchen.fly.dev/k/<KITCHEN_SECRET>` once on it. The header shows a red **DRY RUN** label once the clock is set; if a screen ever shows it after go-live, the switch was left on.
 
-**Pick the fake dates.** The clock only moves forward, so pick `SUN0` = the first Sunday at least 2 days after the sitting, and `SUN1` = `SUN0` + 7. Below, `MON1` is `SUN0` + 1, `TUE1` `SUN0` + 2, and so on to `SAT1`. After every clock step, reload the kitchen screen while it is online (the offset is read at page load), and allow up to 5 minutes for the loops beside the poller (8 PM question, fallback notices, cost line) to notice the new time.
+**Pick the fake dates.** The clock only moves forward, so pick `SUN0` = the first Sunday at least 2 days after the sitting, and `SUN1` = `SUN0` + 7. Below, `MON1` is `SUN0` + 1, `TUE1` `SUN0` + 2, and so on to `SAT1`. After every clock step, reload the kitchen screen while it is online (the offset is read at page load), and allow up to 5 minutes for the loops beside the poller (8 PM question, fallback notices, cost line) to notice the new time. With A4, a jump runs each job's latest due slot once if the new time is inside its catch-up window and skips the slots jumped over (A4 thread, 11 Dec), so the steps land a few minutes before each job time and wait. A forced `D job ...` is an extra run beside the scheduler's, never a replacement: keep it at least a few minutes away from a scheduled slot.
 
 ## The sitting
 
