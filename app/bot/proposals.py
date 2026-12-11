@@ -237,6 +237,14 @@ B3_SPECS: tuple[ProposalSpec, ...] = (
 )
 
 
+def default_specs() -> tuple[ProposalSpec, ...]:
+    """Every registered write action: B3's three plus each later issue's module (imported here,
+    lazily, because those modules import this one)."""
+    from app.bot import meal_skip  # B8
+
+    return B3_SPECS + meal_skip.SPECS
+
+
 # ----------------------------------------------------------------------------- the framework
 
 
@@ -275,14 +283,14 @@ class Proposals:
         client: TelegramClient,
         users: Mapping[int, BotUser],
         *,
-        specs: tuple[ProposalSpec, ...] = B3_SPECS,
+        specs: tuple[ProposalSpec, ...] | None = None,
     ) -> None:
         self.db_path = Path(db_path)
         self.client = client
         self.users = dict(users)
         self.specs: dict[str, ProposalSpec] = {}
         self.prefixes: dict[str, PrefixHandler] = {}
-        for spec in specs:
+        for spec in specs if specs is not None else default_specs():
             self.register(spec)
 
     def register(self, spec: ProposalSpec) -> None:

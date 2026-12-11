@@ -136,7 +136,14 @@ def test_registering_an_action_twice_is_refused(db_path: Path) -> None:
     props = Proposals(db_path, FakeTelegram(), USERS)
     with pytest.raises(ValueError):
         props.register(bot_proposals.B3_SPECS[0])
-    assert set(props.handlers()) == {"skip_day", "unskip_day", "set_meal_status"}
+    # B8's skip_meal and unskip_meal come with the default specs (8.8).
+    assert set(props.handlers()) == {
+        "skip_day",
+        "unskip_day",
+        "set_meal_status",
+        "skip_meal",
+        "unskip_meal",
+    }
 
 
 def test_a_later_issue_adds_its_action_by_registering_a_spec(db_path: Path) -> None:
@@ -305,8 +312,16 @@ def test_startup_wires_proposals_into_intent_and_the_poller(
     intent = seen["on_text"].__self__
     # B4's read handlers sit beside B3's in the same map (wave 3c).
     # B6's told_cook proposal joins them, and its `t:` taps are routed ahead of c:/x: (8.7).
-    # I3 adds correct_bill_line.
-    writes = {"skip_day", "unskip_day", "set_meal_status", "told_cook", "correct_bill_line"}
+    # I3 adds correct_bill_line; B8's skip_meal and unskip_meal come with the default specs (8.8).
+    writes = {
+        "skip_day",
+        "unskip_day",
+        "set_meal_status",
+        "told_cook",
+        "correct_bill_line",
+        "skip_meal",
+        "unskip_meal",
+    }
     assert writes <= set(intent.handlers)
     assert set(intent.handlers) - writes == {
         "show_plan",
