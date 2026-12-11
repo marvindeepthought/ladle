@@ -127,6 +127,18 @@ def score_value(score: tuple[int, int, int]) -> float:
     return float(urgent * 1_000_000 + minus_left * 20_000 + min(since, 10_000))
 
 
+def _plan_inputs(result: PlanResult, run_id: int | None) -> dict[str, Any]:
+    """`plans.inputs` for a stored plan; `run_id` links it to its job run (P5, 6.9)."""
+    inputs: dict[str, Any] = {
+        "slots": len(result.slots),
+        "retries": result.retries,
+        "fallback": list(result.fallback),
+    }
+    if run_id is not None:
+        inputs["run_id"] = run_id
+    return inputs
+
+
 def run_outcome(result: PlanResult) -> str:
     """`runs.outcome` for the job that made the plan: P5 sends a notice for `fallback:`."""
     return "fallback:" + ",".join(result.fallback) if result.fallback else "ok"
@@ -787,9 +799,18 @@ def load_swaps(conn: sqlite3.Connection, since: date) -> list[Swap]:
 
 
 def store_plan(
-    conn: sqlite3.Connection, result: PlanResult, *, job: str, household_id: int = 1
+    conn: sqlite3.Connection,
+    result: PlanResult,
+    *,
+    job: str,
+    run_id: int | None = None,
+    household_id: int = 1,
 ) -> int:
-    """Insert the plan version, its meals and one `plan_generated` event; never commits."""
+    """Insert the plan version, its meals and one `plan_generated` event; never commits.
+
+    `run_id` (P5, tech-design 6.9) is saved as `plans.inputs["run_id"]`, so the fallback
+    notice can name the run's slots.
+    """
     for plan in result.slots:
         row = conn.execute(
             "SELECT 1 FROM meals WHERE household_id = ? AND date = ? AND slot = ? LIMIT 1",
@@ -800,11 +821,7 @@ def store_plan(
     version = new_plan_version(
         conn,
         job=job,
-        inputs={
-            "slots": len(result.slots),
-            "retries": result.retries,
-            "fallback": list(result.fallback),
-        },
+        inputs=_plan_inputs(result, run_id),
         household_id=household_id,
     )
     reasons = {(p.date, p.slot): p.reason for p in result.slots}
@@ -1080,17 +1097,21 @@ def replan_in(
 
 
 def store_replan(
-    conn: sqlite3.Connection, result: PlanResult, *, job: str, household_id: int = 1
+    conn: sqlite3.Connection,
+    result: PlanResult,
+    *,
+    job: str,
+    run_id: int | None = None,
+    household_id: int = 1,
 ) -> int:
-    """Rewrite each planned slot of `result` (6.6), one plans row and one plan_generated."""
+    """Rewrite each planned slot of `result` (6.6), one plans row and one plan_generated.
+
+    `run_id` is saved as `plans.inputs["run_id"]` (P5, 6.9), as in `store_plan`.
+    """
     version = new_plan_version(
         conn,
         job=job,
-        inputs={
-            "slots": len(result.slots),
-            "retries": result.retries,
-            "fallback": list(result.fallback),
-        },
+        inputs=_plan_inputs(result, run_id),
         household_id=household_id,
     )
     for plan in result.slots:

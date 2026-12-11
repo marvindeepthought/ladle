@@ -162,6 +162,16 @@ def run(db_path: Path, *, llm: app_llm.LLM | None = None) -> Outcome:
             version: int | None = None
             conn.execute("BEGIN IMMEDIATE")
             try:
+                if llm is None:
+                    # The runs row first, so the stored plan can name it (P5, 6.9); its
+                    # outcome is set below, before the same commit.
+                    stamp = clock.now().isoformat(timespec="seconds")
+                    cursor = conn.execute(
+                        "INSERT INTO runs (kind, started_at, ended_at, cap_usd, outcome)"
+                        " VALUES (?, ?, ?, 0, NULL)",
+                        (JOB_NAME, stamp, stamp),
+                    )
+                    run_id = cursor.lastrowid
                 if result is not None:
                     keep = set()
                     for slot in failing:
@@ -183,17 +193,11 @@ def run(db_path: Path, *, llm: app_llm.LLM | None = None) -> Outcome:
                         )
                     if keep:
                         result = _only(result, keep)
-                        version = planner.store_replan(conn, result, job=JOB_NAME)
+                        version = planner.store_replan(conn, result, job=JOB_NAME, run_id=run_id)
                         replanned = tuple(s for s in rules.SLOTS if s in keep)
                         outcome = planner.run_outcome(result)
                 if llm is None:
-                    stamp = clock.now().isoformat(timespec="seconds")
-                    cursor = conn.execute(
-                        "INSERT INTO runs (kind, started_at, ended_at, cap_usd, outcome)"
-                        " VALUES (?, ?, ?, 0, ?)",
-                        (JOB_NAME, stamp, stamp, outcome),
-                    )
-                    run_id = cursor.lastrowid
+                    conn.execute("UPDATE runs SET outcome = ? WHERE id = ?", (outcome, run_id))
                 conn.execute("COMMIT")
             except BaseException:
                 conn.execute("ROLLBACK")
