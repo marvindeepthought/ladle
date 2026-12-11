@@ -226,6 +226,28 @@ def build_context(
     return "\n".join(lines)
 
 
+def tool_blocks(message: Any) -> tuple[list[Any], str | None]:
+    """The reply's tool_use blocks and its stop reason."""
+    blocks = [b for b in message.content if getattr(b, "type", None) == "tool_use"]
+    return blocks, getattr(message, "stop_reason", None)
+
+
+def read_reply(blocks: list[Any], stop: str | None) -> tuple[Any, list[Any]]:
+    """The first `choose_action` input and at most one more (8.2 steps 3 and 4). Raises
+    `Rejected` for max_tokens, a refusal, no tool call, or a first block that isn't the tool.
+    Shared by `Intent` and the E1 eval step, so the eval reads the model as prod does."""
+    if stop == "max_tokens":
+        raise Rejected("max_tokens")
+    if stop == "refusal":
+        raise Rejected("refusal")
+    if not blocks:
+        raise Rejected("no_tool_call")
+    mine = [b for b in blocks if getattr(b, "name", None) == TOOL_NAME]
+    if not mine or getattr(blocks[0], "name", None) != TOOL_NAME:
+        raise Rejected("unknown_action")
+    return getattr(mine[0], "input", None), mine[1:2]
+
+
 class Intent:
     def __init__(
         self,
@@ -325,8 +347,7 @@ class Intent:
             return
         self._down_told.clear()  # the model is back, for both roles (8.5)
 
-        blocks = [b for b in result.message.content if getattr(b, "type", None) == "tool_use"]
-        stop = getattr(result.message, "stop_reason", None)
+        blocks, stop = tool_blocks(result.message)
         try:
             first, rest = self._read_reply(blocks, stop, outcome)
             conn = db.connect(self.db_path)
@@ -380,16 +401,7 @@ class Intent:
         self, blocks: list[Any], stop: str | None, outcome: _Outcome
     ) -> tuple[Any, list[Any]]:
         """First choose_action input and the rest; sets the event's action and model_ok."""
-        if stop == "max_tokens":
-            raise Rejected("max_tokens")
-        if stop == "refusal":
-            raise Rejected("refusal")
-        if not blocks:
-            raise Rejected("no_tool_call")
-        mine = [b for b in blocks if getattr(b, "name", None) == TOOL_NAME]
-        if not mine or getattr(blocks[0], "name", None) != TOOL_NAME:
-            raise Rejected("unknown_action")
-        first = getattr(mine[0], "input", None)
+        first, rest = read_reply(blocks, stop)
         named = first.get("action") if isinstance(first, dict) else None
         if isinstance(named, str):
             named = named.strip().lower()  # as validate reads it (enum casing isn't guaranteed)
@@ -397,7 +409,7 @@ class Intent:
             outcome.action, outcome.model_ok = named, True
         else:
             outcome.action = ACTION_INVALID
-        return first, mine[1:2]
+        return first, rest
 
     def _second(self, conn: sqlite3.Connection, rest: list[Any], today: date) -> str | None:
         if not rest:
