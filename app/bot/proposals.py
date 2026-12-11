@@ -68,13 +68,15 @@ def long_day(d: date) -> str:
 class ProposalSpec:
     """One write action's proposal (8.4 A spec). `check` returns a refusal or None; `render`
     returns (proposal text, done text); `apply` writes the change and its events, never
-    committing."""
+    committing. `recheck` (B5, 8.6), when set, runs inside the Confirm transaction after the
+    version check: a refusal makes the outcome `stale`, is sent, and is never re-proposed."""
 
     action: str
     kind: Kind
     check: Callable[[sqlite3.Connection, Fields], str | None]
     render: Callable[[sqlite3.Connection, Fields], tuple[str, str]]
     apply: Callable[[sqlite3.Connection, Fields, str], None]
+    recheck: Callable[[sqlite3.Connection, Fields], str | None] | None = None
 
 
 # ----------------------------------------------------------------------------- fields
@@ -458,6 +460,7 @@ class Proposals:
                 text = self._text(conn, spec, row.fields, row.late)
                 done = spec.render(conn, row.fields)[1]
                 passed = False
+                refusal: str | None = None
                 if clock.now() >= row.expires_at:
                     outcome = "expired"
                 elif not confirm:
@@ -466,6 +469,8 @@ class Proposals:
                     outcome, passed = "stale", True  # prd 5.7 rule 1, read at Confirm
                 elif touched(conn, spec.kind, row.fields)[1] != row.row_version:
                     outcome = "stale"
+                elif spec.recheck is not None and (refusal := spec.recheck(conn, row.fields)):
+                    outcome = "stale"  # a rule broken since the proposal (B5, 8.6)
                 else:
                     outcome = "confirmed"
                 if not self._decide(conn, row, outcome, "household"):
@@ -493,6 +498,8 @@ class Proposals:
             await self._edit(user, row.message_id, f"Not applied: {text}")
             if passed:
                 await self.client.send_message(user.chat_id, OUT_OF_WINDOW)
+            elif refusal is not None:
+                await self.client.send_message(user.chat_id, refusal)
             elif row.reproposed:
                 await self.client.send_message(user.chat_id, STALE_AGAIN)
             else:
