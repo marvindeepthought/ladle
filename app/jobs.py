@@ -15,7 +15,8 @@ from __future__ import annotations
 import importlib
 import logging
 import threading
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from pathlib import Path
 
 log = logging.getLogger(__name__)
@@ -27,7 +28,13 @@ JOBS: dict[str, Job] = {}
 # Modules that add entries to JOBS when imported; each job issue appends its own (P3 adds
 # the planner's module). `load_all` imports them, so the scheduler and the replay tool see
 # every job without importing the modules themselves.
-JOB_MODULES: tuple[str, ...] = ("app.backup", "app.intake", "app.alerts", "app.daily_check")
+JOB_MODULES: tuple[str, ...] = (
+    "app.backup",
+    "app.intake",
+    "app.alerts",
+    "app.daily_check",
+    "app.week_plan",
+)
 
 _locks: dict[str, threading.Lock] = {}
 _locks_guard = threading.Lock()
@@ -55,23 +62,33 @@ def load_all() -> None:
         importlib.import_module(module)
 
 
+@contextmanager
+def hold(name: str) -> Iterator[None]:
+    """Hold job kind `name`'s one-run-at-a-time lock; `JobBusy` at once if it is taken.
+
+    `run` uses it, and so does a caller that runs a job's body itself (P3's `plan_now`).
+    """
+    lock = _lock_for(name)
+    if not lock.acquire(blocking=False):
+        raise JobBusy(name)
+    try:
+        yield
+    finally:
+        lock.release()
+
+
 def run(name: str, db_path: Path) -> None:
     """Run job `name` on the database at `db_path`; raises what the job raises."""
     fn = JOBS.get(name)
     if fn is None:
         raise UnknownJob(name)
-    lock = _lock_for(name)
-    if not lock.acquire(blocking=False):
-        raise JobBusy(name)
-    try:
+    with hold(name):
         try:
             fn(db_path)
         except Exception as exc:
             _record(name, db_path, exc)
             raise
         _record(name, db_path, None)
-    finally:
-        lock.release()
 
 
 def _record(name: str, db_path: Path, error: Exception | None) -> None:

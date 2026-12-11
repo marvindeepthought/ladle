@@ -911,9 +911,14 @@ def write_slot(
     plan_version: int,
     reason: str | None = None,
     locked: bool = False,
+    create: bool = False,
     household_id: int = 1,
 ) -> None:
-    """Rewrite one stored slot in place; dropped positions become 'replaced' (6.6)."""
+    """Rewrite one stored slot in place; dropped positions become 'replaced' (6.6).
+
+    With `create` (P3's `store_week`, 6.8) an empty slot (no current row) is filled instead of
+    refused: its positions are inserted, or take a `replaced` row's key.
+    """
     positions = [m.position for m in meals]
     if not meals or 0 not in positions or len(set(positions)) != len(positions):
         raise ValueError("write_slot needs meals with a position 0 and no repeated position")
@@ -922,7 +927,7 @@ def write_slot(
     if any(not 0 <= p <= MAX_SIDES for p in positions):
         raise ValueError("write_slot position out of range")
     current = {int(r[0]) for r in _current_rows(conn, day, slot, household_id)}
-    if not current:
+    if not current and not create:
         raise ValueError(f"{day.isoformat()} {slot} has no stored meal to rewrite")
     key = (household_id, day.isoformat(), slot)
     for meal in sorted(meals, key=lambda m: m.position):
@@ -1099,6 +1104,47 @@ def store_replan(
             slot_meals,
             plan_version=version,
             reason=plan.reason,
+            household_id=household_id,
+        )
+    _record_plan(conn, result, job=job, version=version)
+    return version
+
+
+def store_week(
+    conn: sqlite3.Connection,
+    result: PlanResult,
+    *,
+    job: str,
+    run_id: int | None = None,
+    inputs: Mapping[str, Any] | None = None,
+    household_id: int = 1,
+) -> int:
+    """Store a week plan whose slots may be empty or already stored (P3, 6.8): one plans
+    row, `write_slot(create=True)` per planned slot, one plan_generated. Never commits."""
+    version = new_plan_version(
+        conn,
+        job=job,
+        inputs={
+            "slots": len(result.slots),
+            "retries": result.retries,
+            "fallback": list(result.fallback),
+            "run_id": run_id,
+            **dict(inputs or {}),
+        },
+        household_id=household_id,
+    )
+    for plan in result.slots:
+        if not plan.chosen:
+            continue  # unfilled: the slot keeps what it had (the run's `unfilled` code says so)
+        slot_meals = [m for m in result.meals if m.date == plan.date and m.slot == plan.slot]
+        write_slot(
+            conn,
+            plan.date,
+            plan.slot,
+            slot_meals,
+            plan_version=version,
+            reason=plan.reason,
+            create=True,
             household_id=household_id,
         )
     _record_plan(conn, result, job=job, version=version)
