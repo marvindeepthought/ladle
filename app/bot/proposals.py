@@ -53,7 +53,8 @@ _CALLBACK = re.compile(r"^([cx]):([A-Za-z0-9_-]{16,64})$")
 _WEEKDAYS = ("Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday")
 
 Fields = Mapping[str, Any]
-Kind = Literal["day", "meal"]
+# `none` (B6, 8.7): an action with no version check (prd 5.7 rule 2), so no touched row.
+Kind = Literal["day", "meal", "none"]
 # A callback handler for a registered prefix (8.4 Callback data): `async (user, data)`.
 PrefixHandler = Callable[[BotUser, str], Awaitable[object]]
 
@@ -110,8 +111,12 @@ def _event(conn: sqlite3.Connection, type_: str, payload: dict[str, Any], role: 
 # ----------------------------------------------------------------------------- touched rows
 
 
-def touched(conn: sqlite3.Connection, kind: Kind, fields: Fields) -> tuple[str, int]:
-    """(touched_row, version) for a proposal (8.4 Touched row and version)."""
+def touched(conn: sqlite3.Connection, kind: Kind, fields: Fields) -> tuple[str | None, int | None]:
+    """(touched_row, version) for a proposal (8.4 Touched row and version); kind `none` has
+    neither, so Confirm never finds it stale by version (notes, told-cook and bill actions,
+    prd 5.7 rule 2)."""
+    if kind == "none":
+        return None, None
     day: date = fields["date"]
     if kind == "day":
         (n,) = conn.execute(

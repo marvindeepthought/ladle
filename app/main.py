@@ -3,7 +3,8 @@
 Startup reads LADLE_DB_PATH, restores a backup into a fresh volume when LADLE_RESTORE is set
 (A3), and applies pending migrations before the app serves anything,
 so a fresh volume works. With TELEGRAM_BOT_TOKEN and BOT_USERS set it also starts the bot
-poller (B1), the alerts loop (A1) and the weekly cost line loop (B7). Later issues add the
+poller (B1), the alerts loop (A1), the weekly cost line loop (B7) and the 8 PM
+told-cook question loop (B6). Later issues add the
 scheduler and the routes.
 
 FastAPI's /docs, /redoc and /openapi.json are switched off: every route is declared on
@@ -48,12 +49,14 @@ from app import (
     kitchen_auth,
     llm,
 )
+from app.bot import bills as bot_bills
 from app.bot import intent as bot_intent
 from app.bot import poller as bot_poller
 from app.bot import proposals as bot_proposals
 from app.bot import replies as bot_replies
 from app.bot import swap as bot_swap
 from app.bot import telegram as bot_telegram
+from app.bot import told_cook as bot_told_cook
 
 log = logging.getLogger(__name__)
 
@@ -81,6 +84,16 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     model = llm.LLM(path, llm.make_client()) if os.environ.get("ANTHROPIC_API_KEY") else None
     # Proposals and Confirm (B3, tech-design 8.4): write actions become proposals, taps decide.
     proposals = bot_proposals.Proposals(path, client, users)
+    # The 8 PM told-cook question (B6, tech-design 8.7): its typed answer is a proposal, its
+    # Yes/No taps (`t:`) are routed ahead of Confirm and Cancel.
+    proposals.register(bot_told_cook.SPEC)
+    told_cook = bot_told_cook.ToldCook(path, client, users)
+    proposals.route(bot_told_cook.PREFIX, told_cook.on_callback)
+    # Bill photos and their buttons (I3, tech-design 6.7): `b:` taps routed like B6's `t:`;
+    # correct_bill_line is a proposal of kind `none`.
+    bills = bot_bills.Bills(path, model, client, users)
+    proposals.register(bills.correction_spec())
+    proposals.route(bot_bills.PREFIX, bills.on_callback)
     # Read replies and slash commands (B4, 8.5).
     holder: list[bot_poller.Poller] = []
     reads = bot_replies.Reads(path, client, dropped=lambda: holder[0].dropped if holder else 0)
@@ -98,8 +111,14 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         commands=reads,
     )
     stop = asyncio.Event()
+
     poller = bot_poller.Poller(
-        path, client, users, on_text=intent.on_text, on_callback=proposals.on_callback
+        path,
+        client,
+        users,
+        on_text=intent.on_text,
+        on_callback=proposals.on_callback,
+        on_photo=bills.on_photo,
     )
     holder.append(poller)
     task = asyncio.create_task(poller.run(stop))
@@ -109,6 +128,8 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     alerts_task = asyncio.create_task(alerts.run_loop(path, client, users, stop))
     # The Sunday 21:30 cost line, checked every 5 minutes (B7, tech-design 7.3).
     cost_task = asyncio.create_task(cost_line.run_loop(path, client, users, stop))
+    # The 20:00 IST told-cook question, checked every 5 minutes (B6, tech-design 8.7).
+    told_task = asyncio.create_task(told_cook.run_loop(stop))
     try:
         yield
     finally:
@@ -117,11 +138,16 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         alerts_task.cancel()  # don't wait out a Telegram send; the next start resends
         expiry_task.cancel()  # expiry is stateless; the next start catches up
         cost_task.cancel()
-        for running in (task, alerts_task, expiry_task, cost_task):
+        told_task.cancel()
+        for running in (task, alerts_task, expiry_task, cost_task, told_task):
             try:
                 await running
             except asyncio.CancelledError:
                 pass
+        try:  # let a bill being read finish its reply, briefly
+            await asyncio.wait_for(bills.drain(), timeout=10)
+        except TimeoutError:
+            pass
         await client.aclose()
 
 
