@@ -69,7 +69,10 @@ class ProposalSpec:
     """One write action's proposal (8.4 A spec). `check` returns a refusal or None; `render`
     returns (proposal text, done text); `apply` writes the change and its events, never
     committing. `recheck` (B5, 8.6), when set, runs inside the Confirm transaction after the
-    version check: a refusal makes the outcome `stale`, is sent, and is never re-proposed."""
+    version check: a refusal makes the outcome `stale`, is sent, and is never re-proposed.
+    `with_message` (B9, 8.9) stores the message's `bot_messages` id in the fields as
+    `message_id`, so render and apply can read the household's words. `after` (B9), when set,
+    is awaited with (fields, role) after a confirmed Confirm commits and its message is edited."""
 
     action: str
     kind: Kind
@@ -77,6 +80,8 @@ class ProposalSpec:
     render: Callable[[sqlite3.Connection, Fields], tuple[str, str]]
     apply: Callable[[sqlite3.Connection, Fields, str], None]
     recheck: Callable[[sqlite3.Connection, Fields], str | None] | None = None
+    with_message: bool = False
+    after: Callable[[Fields, str], Awaitable[None]] | None = None
 
 
 # ----------------------------------------------------------------------------- fields
@@ -240,9 +245,12 @@ B3_SPECS: tuple[ProposalSpec, ...] = (
 def default_specs() -> tuple[ProposalSpec, ...]:
     """Every registered write action: B3's three plus each later issue's module (imported here,
     lazily, because those modules import this one)."""
-    from app.bot import meal_skip  # B8
+    from app.bot import (
+        meal_skip,  # B8
+        note_actions,  # B9
+    )
 
-    return B3_SPECS + meal_skip.SPECS
+    return B3_SPECS + meal_skip.SPECS + note_actions.SPECS
 
 
 # ----------------------------------------------------------------------------- the framework
@@ -257,6 +265,8 @@ def _in_window_now(action: str, fields: Fields) -> bool:
         return True
     today = clock.now_ist().date()
     dates = [fields[k] for k in actions.DATE_FIELDS & set(fields)]
+    if not dates and not (actions.DATE_FIELDS & spec.required):
+        return True  # only an optional date has the window, and none is set (add_note, 8.9)
     if not dates or not all(isinstance(d, date) for d in dates):
         return False
     return all(actions.in_window(spec, d, today) for d in dates)
@@ -315,7 +325,10 @@ class Proposals:
     def _handler(self, action: str) -> Handler:
         async def handle(incoming: Incoming, choice: Choice) -> HandlerResult | None:
             late = incoming.sent_at is not None and clock.now() - incoming.sent_at > LATE_AFTER
-            await self.propose(incoming.user, choice.action, dict(choice.fields), late=late)
+            fields = dict(choice.fields)
+            if self.specs[action].with_message:
+                fields["message_id"] = incoming.bot_message_id  # B9, 8.9
+            await self.propose(incoming.user, choice.action, fields, late=late)
             return None
 
         return handle
@@ -489,6 +502,8 @@ class Proposals:
         if outcome == "confirmed":
             await self._edit(user, row.message_id, done)
             await self._mirror(user, f"{done} {MIRROR_SUFFIX}")
+            if spec.after is not None:
+                await spec.after(row.fields, row.role)
         elif outcome == "expired":
             await self._edit(user, row.message_id, f"Expired: {text}")
             await self.client.send_message(user.chat_id, EXPIRED_TAP)
