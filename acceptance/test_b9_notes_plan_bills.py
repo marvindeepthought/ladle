@@ -303,6 +303,10 @@ class Env:
     media_dir: Path
     dish_ids: dict[str, int]
     mods: dict[str, Any]
+    # Events the fixture seeds (bills 12 and 16 failed their check). The events table is
+    # append-only (F2) and events() reads it in rowid order, so these are always the first
+    # ones; change_events() looks only at what a test's own actions wrote after them.
+    setup_events: int = 0
 
     def __getattr__(self, name: str) -> Any:
         mods = self.__dict__.get("mods", {})
@@ -346,7 +350,8 @@ class Env:
         return out
 
     def change_events(self) -> list[dict[str, Any]]:
-        return [e for e in self.events() if e["type"] not in FRAMEWORK_EVENTS]
+        """Change events written after setup (seeded events left out; nothing else is)."""
+        return [e for e in self.events()[self.setup_events :] if e["type"] not in FRAMEWORK_EVENTS]
 
     def proposals(self) -> list[dict[str, Any]]:
         return self.rows("SELECT * FROM proposals ORDER BY created_at")
@@ -599,6 +604,8 @@ def env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Env:
             datetime(2026, 12, 12, 5, 0, tzinfo=UTC),
             "system",
         )
+    e.setup_events = len(e.events())
+    assert e.setup_events == 2, f"{TAG} setup: expected only the 2 seeded events"
     return e
 
 
