@@ -38,6 +38,7 @@ from fastapi.responses import (
 from app import __version__, alerts, backup, db, events, kitchen, kitchen_auth, llm
 from app.bot import intent as bot_intent
 from app.bot import poller as bot_poller
+from app.bot import proposals as bot_proposals
 from app.bot import telegram as bot_telegram
 
 
@@ -62,10 +63,16 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     # Intent (B2, tech-design 8.3) needs the model key; without it every message gets the
     # "can't read messages" reply and slash commands (B4) still work.
     model = llm.LLM(path, llm.make_client()) if os.environ.get("ANTHROPIC_API_KEY") else None
-    intent = bot_intent.Intent(path, model, client)
+    # Proposals and Confirm (B3, tech-design 8.4): write actions become proposals, taps decide.
+    proposals = bot_proposals.Proposals(path, client, users)
+    intent = bot_intent.Intent(path, model, client, handlers=proposals.handlers())
     stop = asyncio.Event()
-    poller = bot_poller.Poller(path, client, users, on_text=intent.on_text)
+    poller = bot_poller.Poller(
+        path, client, users, on_text=intent.on_text, on_callback=proposals.on_callback
+    )
     task = asyncio.create_task(poller.run(stop))
+    # Proposal expiry every 5 minutes beside the poller until the scheduler exists (B3, 6).
+    expiry_task = asyncio.create_task(proposals.run_loop(stop))
     # Alerts every 15 minutes beside the poller until the scheduler exists (A1, 11.2).
     alerts_task = asyncio.create_task(alerts.run_loop(path, client, users, stop))
     try:
@@ -74,7 +81,8 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         stop.set()
         task.cancel()  # a long poll can hold for up to 50 s; don't wait it out
         alerts_task.cancel()  # don't wait out a Telegram send; the next start resends
-        for running in (task, alerts_task):
+        expiry_task.cancel()  # expiry is stateless; the next start catches up
+        for running in (task, alerts_task, expiry_task):
             try:
                 await running
             except asyncio.CancelledError:

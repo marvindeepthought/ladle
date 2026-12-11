@@ -7,6 +7,7 @@ plain `Update` values. Tests pass a fake client; CI never reaches api.telegram.o
 from __future__ import annotations
 
 import logging
+from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Protocol
@@ -43,6 +44,15 @@ class TelegramClient(Protocol):
     async def send_message(self, chat_id: int, text: str) -> None: ...
 
     async def answer_callback(self, callback_id: str) -> None: ...
+
+    # B3 (tech-design 8.4): one row of inline buttons, each (label, callback_data); returns
+    # Telegram's message id. Plain text, no parse mode.
+    async def send_buttons(
+        self, chat_id: int, text: str, buttons: Sequence[tuple[str, str]]
+    ) -> int: ...
+
+    # B3: replace a message's text and drop its buttons.
+    async def edit_message(self, chat_id: int, message_id: int, text: str) -> None: ...
 
 
 def _utc(value: datetime | None) -> datetime | None:
@@ -116,6 +126,21 @@ class PTBClient:
     async def answer_callback(self, callback_id: str) -> None:
         await self._init()
         await self._bot.answer_callback_query(callback_id)
+
+    async def send_buttons(
+        self, chat_id: int, text: str, buttons: Sequence[tuple[str, str]]
+    ) -> int:
+        await self._init()
+        markup = telegram.InlineKeyboardMarkup(
+            [[telegram.InlineKeyboardButton(label, callback_data=data) for label, data in buttons]]
+        )
+        message = await self._bot.send_message(chat_id=chat_id, text=text, reply_markup=markup)
+        return int(message.message_id)
+
+    async def edit_message(self, chat_id: int, message_id: int, text: str) -> None:
+        await self._init()
+        # No reply_markup: Telegram drops the inline keyboard.
+        await self._bot.edit_message_text(text=text, chat_id=chat_id, message_id=message_id)
 
     async def aclose(self) -> None:
         if self._ready:
