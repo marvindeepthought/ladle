@@ -225,6 +225,13 @@ def is_plan_now(conn: sqlite3.Connection, run_id: int) -> bool:
     return row is not None
 
 
+def _stored_plan(conn: sqlite3.Connection, run_id: int) -> bool:
+    row = conn.execute(
+        "SELECT 1 FROM plans WHERE json_extract(inputs, '$.run_id') = ? LIMIT 1", (run_id,)
+    ).fetchone()
+    return row is not None
+
+
 def _previous_causes(conn: sqlite3.Connection, run_id: int, kind: str) -> set[Cause]:
     rows = conn.execute(
         "SELECT id, outcome FROM runs WHERE kind = ? AND id < ? AND ended_at IS NOT NULL "
@@ -232,7 +239,11 @@ def _previous_causes(conn: sqlite3.Connection, run_id: int, kind: str) -> set[Ca
         (kind, run_id),
     )
     for prev_id, outcome in rows:
-        if kind == "week_plan" and is_plan_now(conn, int(prev_id)):
+        if kind == "week_plan" and (
+            is_plan_now(conn, int(prev_id)) or (outcome == "ok" and not _stored_plan(conn, prev_id))
+        ):
+            # plan_now, or a run that stored nothing (plan_now or Sunday with nothing left to
+            # plan, which can't be told apart): it says nothing about the Sunday causes.
             continue
         return set(_causes_of(conn, int(prev_id), outcome))
     return set()

@@ -243,3 +243,26 @@ def test_clean_plan_now_does_not_clear_the_sunday_cause(db_path: Path) -> None:
     with app_clock.frozen(nxt + timedelta(minutes=2)):
         asyncio.run(notify.send_due(db_path, fake, USERS))
     assert fake.sends == []
+
+
+def test_run_that_stored_nothing_does_not_clear_the_sunday_cause(db_path: Path) -> None:
+    conn = db.connect(db_path)
+    try:
+        sunday = MON - timedelta(hours=12)
+        sun = _run(conn, "week_plan", "fallback:no_bill", sunday)
+        _plan(conn, sun, "week_plan", sunday)
+        conn.execute(
+            "INSERT INTO fallback_notices (run_id, reasons, sent_at) VALUES (?, '[]', 'x')",
+            (sun,),
+        )
+        _run(conn, "week_plan", "ok", MON + timedelta(days=1))  # plan_now, nothing left
+        nxt = sunday + timedelta(days=7)
+        nxt_run = _run(conn, "week_plan", "fallback:no_bill", nxt)
+        _plan(conn, nxt_run, "week_plan", nxt)
+        conn.commit()
+    finally:
+        conn.close()
+    fake = Fake()
+    with app_clock.frozen(nxt + timedelta(minutes=2)):
+        asyncio.run(notify.send_due(db_path, fake, USERS))
+    assert fake.sends == []
