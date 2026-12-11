@@ -608,11 +608,18 @@ def test_W11_open_slots_are_empty_or_replannable_slots_after_today(world: World)
         ([("valid", SHOP)], "bill"),
         ([("applied", SHOP)], "bill"),
         ([("invalid", SHOP), ("applied", SAT_BEFORE)], "bill"),
-        ([("applied", SHOP - timedelta(days=6))], "bill"),
-        ([("applied", SHOP - timedelta(days=7))], "none"),
+        # Window [shop - 1 day, shop + 6 days]: the Saturday before through the planned Sunday.
+        ([("applied", SHOP - timedelta(days=1))], "bill"),
+        ([("valid", SHOP - timedelta(days=1))], "bill"),
+        ([("applied", SHOP - timedelta(days=2))], "none"),
+        ([("applied", SHOP - timedelta(days=3))], "none"),  # last week's bill never counts
+        ([("applied", SHOP - timedelta(days=6))], "none"),
         ([("applied", SHOP + timedelta(days=6))], "bill"),
         ([("applied", SHOP + timedelta(days=7))], "none"),
-        ([("invalid", SHOP - timedelta(days=7))], "none"),
+        ([("invalid", SHOP - timedelta(days=3))], "none"),
+        ([("invalid", SHOP - timedelta(days=1))], "invalid"),
+        ([("invalid", SHOP + timedelta(days=7))], "none"),
+        ([("applied", SHOP - timedelta(days=3)), ("invalid", SHOP)], "invalid"),
     ],
 )
 def test_W10_shop_bill_by_state_and_window(
@@ -641,15 +648,58 @@ def test_W10_shop_bill_ignores_deleted_and_note_purchases(world: World) -> None:
     assert got == "none", f"W10: a deleted or note purchase is not a shop bill; got {got}"
 
 
+@pytest.mark.parametrize("state", ["applied", "invalid"])
+def test_W10_shop_bill_counts_only_photo_bills(world: World, state: str) -> None:
+    """Only `source = 'photo'` (the veg-shop bill sent to the bot, prd 4.3) is the shop's bill;
+    a captured quick-commerce order in the window is not, whatever its state."""
+    conn = world.connect()
+    try:
+        _add_purchase(conn, state=state, purchased_on=SHOP, source="capture")
+        conn.commit()
+        got = _rules_fn(world, "shop_bill")(conn, SHOP)
+        assert got == "none", (
+            f"W10: a captured order ({state}, dated the shop day) is not the shop's bill; got {got}"
+        )
+        _add_purchase(conn, state=state, purchased_on=SHOP)
+        conn.commit()
+        got = _rules_fn(world, "shop_bill")(conn, SHOP)
+    finally:
+        conn.close()
+    expected = "bill" if state == "applied" else "invalid"
+    assert got == expected, f"W10: a photo bill ({state}) on the shop day is {expected}; got {got}"
+
+
+def test_W10_captured_order_does_not_stop_the_assumed_haul(world: World) -> None:
+    conn = world.connect()
+    try:
+        _add_purchase(conn, state="applied", purchased_on=SHOP, source="capture")
+        conn.commit()
+    finally:
+        conn.close()
+
+    out = _run(world, SUN_9PM)
+
+    assert out.bill == "none", f"W10: a captured order is not the shop's bill; {out.bill!r}"
+    assert "no_bill" in _codes(out.outcome), f"W10: outcome {out.outcome!r}"
+    conn = world.connect()
+    try:
+        _job, inputs = _plan_row(conn, out.plan_version)
+    finally:
+        conn.close()
+    assert inputs.get("usual_haul") == SHOP.isoformat(), (
+        f"W10: with only a captured order the haul is assumed; plans.inputs {inputs}"
+    )
+
+
 def test_W10_shop_bill_dates_an_undated_purchase_by_its_upload_in_ist(world: World) -> None:
     conn = world.connect()
     try:
-        # Uploaded 2026-12-06 19:00 UTC = Mon 7 Dec 00:30 IST: inside [shop - 6, shop + 6].
+        # Uploaded 2026-12-11 19:00 UTC = Sat 12 Dec 00:30 IST: inside [shop - 1, shop + 6].
         inside = _add_purchase(conn, state="applied", purchased_on=None)
         _record(
             world,
             conn,
-            datetime(2026, 12, 6, 19, 0, tzinfo=UTC),
+            datetime(2026, 12, 11, 19, 0, tzinfo=UTC),
             "bill_uploaded",
             device_role="household",
             purchase_id=inside,
@@ -658,15 +708,15 @@ def test_W10_shop_bill_dates_an_undated_purchase_by_its_upload_in_ist(world: Wor
         conn.commit()
         assert _rules_fn(world, "shop_bill")(conn, SHOP) == "bill", (
             "W10: a purchase with no purchased_on is dated by the IST date of its earliest"
-            " bill_uploaded event (Mon 7 Dec IST, inside the window)"
+            " bill_uploaded event (Sat 12 Dec IST, inside the window)"
         )
         conn.execute("UPDATE purchases SET deleted = 1 WHERE id = ?", (inside,))
-        # Uploaded 2026-12-06 18:00 UTC = Sun 6 Dec 23:30 IST: outside the window.
+        # Uploaded 2026-12-11 18:00 UTC = Fri 11 Dec 23:30 IST: outside the window.
         outside = _add_purchase(conn, state="applied", purchased_on=None)
         _record(
             world,
             conn,
-            datetime(2026, 12, 6, 18, 0, tzinfo=UTC),
+            datetime(2026, 12, 11, 18, 0, tzinfo=UTC),
             "bill_uploaded",
             device_role="household",
             purchase_id=outside,
@@ -688,7 +738,7 @@ def test_W10_shop_bill_dates_an_undated_purchase_by_its_upload_in_ist(world: Wor
     finally:
         conn.close()
     assert got == "none", (
-        "W10: an upload on Sun 6 Dec IST is outside the window, and purchased_on dates a"
+        "W10: an upload on Fri 11 Dec IST is outside the window, and purchased_on dates a"
         f" purchase before any event does; got {got}"
     )
 
@@ -1209,7 +1259,7 @@ def test_W11_no_open_slot_writes_no_plan_and_calls_no_model(world: World) -> Non
     out = _plan_now(world, datetime(2026, 12, 13, 21, 30, tzinfo=IST), llm=llm)
 
     assert tuple(out.planned) == () and out.plan_version is None, f"W11: {out}"
-    assert out.outcome == "ok", f"W11: no slot stored -> ok; {out.outcome!r}"
+    assert out.outcome == "ok", f"W11: the run planned no slot -> ok; {out.outcome!r}"
     assert client.messages.created == [], "W11: no open slot means no model call"
     conn = world.connect()
     try:
@@ -1347,6 +1397,223 @@ def test_W10_note_added_during_the_model_call_is_honoured(world: World) -> None:
         "W10: a dish excluded by a note added during the model call must not be stored"
     )
     _assert_rules_pass(world, "W10 (note during call)")
+
+
+def test_W11_every_open_slot_stale_is_ok(world: World) -> None:
+    """Every open slot is taken by a person during the model call: the run planned no slot,
+    so the outcome is `ok` (a person's change needs no fallback message), even though the haul
+    was assumed (6.8 step 4)."""
+
+    def person_locks_the_week() -> None:
+        other = _other_conn(world)
+        try:
+            other.execute(
+                "INSERT INTO plans (version, created_at, job, inputs)"
+                " VALUES (900, '2026-12-13T05:00:00+00:00', 'swap', '{}')"
+            )
+            for d, s in WEEK_SLOTS:
+                _add_meal(other, d, s, world.ids["Amari Rice"], locked=1, plan_version=900)
+            other.commit()
+        finally:
+            other.close()
+
+    client = FakeClient(_answer(world, MODEL_WEEK_HAUL, WEEK_SLOTS), person_locks_the_week)
+    llm = world.llm.LLM(world.db_path, client)
+
+    out = _plan_now(world, SUN_10AM, llm=llm)
+
+    assert len(client.messages.created) >= 1, "setup: the model was called"
+    assert tuple(out.stale) == WEEK_SLOTS, f"W11: every slot is stale; {out.stale}"
+    assert tuple(out.planned) == (), f"W11: nothing planned; {out.planned}"
+    assert out.outcome == "ok", (
+        f"W11: every open slot went stale, so the run planned no slot -> ok; {out.outcome!r}"
+    )
+    conn = world.connect()
+    try:
+        meals = _meals(conn)
+        assert all(r["plan_version"] == 900 and r["row_version"] == 1 for r in meals.values()), (
+            f"W11: the person's meals survive; {meals}"
+        )
+        runs = _runs(conn)
+        assert len(runs) == 1 and runs[0]["outcome"] == "ok", f"W11: runs {runs}"
+    finally:
+        conn.close()
+
+
+def test_W10_every_slot_unfilled_is_a_fallback_not_ok(world: World) -> None:
+    """No active dish: every open slot comes back unfilled, so nothing is stored. The run still
+    planned the slots, so its outcome is a fallback naming `unfilled` (and `no_bill`, since the
+    haul was assumed), never `ok` (6.8 step 4: over the planned slots, stored or unfilled)."""
+    conn = world.connect()
+    try:
+        conn.execute("UPDATE dishes SET active = 0")
+        conn.commit()
+    finally:
+        conn.close()
+
+    out = _run(world, SUN_9PM)
+
+    assert tuple(out.planned) == (), f"W10: no slot can be stored; {out.planned}"
+    assert out.outcome != "ok", f"W10: an all-unfilled run is a fallback; {out.outcome!r}"
+    codes = _codes(out.outcome)
+    assert "unfilled" in codes and "no_bill" in codes, f"W10: outcome {out.outcome!r}"
+    assert codes == sorted(codes), f"W10: codes are sorted; {out.outcome!r}"
+    conn = world.connect()
+    try:
+        assert _count(conn, "SELECT COUNT(*) FROM meals") == 0, "W10: unfilled slots stay empty"
+        runs = _runs(conn)
+        assert len(runs) == 1 and runs[0]["outcome"] == out.outcome, f"W10: runs {runs}"
+    finally:
+        conn.close()
+
+
+@pytest.mark.parametrize("change", ["history_meal", "swap"])
+def test_W10_history_changed_during_the_model_call_remakes_the_plan_by_code(
+    world: World, change: str
+) -> None:
+    """The input state holds the meals from 4 weeks before start to the planned Sunday and the
+    meal_swapped count over that span (the history and swaps the plan reads). A change there
+    during the model call means the slots are re-made by code (6.8 steps 1 and 3)."""
+    conn = world.connect()
+    try:
+        _seed_plan_v1(conn)
+        conn.commit()
+    finally:
+        conn.close()
+
+    def history_changes() -> None:
+        other = _other_conn(world)
+        try:
+            if change == "history_meal":
+                # Sat 12 Dec dinner: 2 days before start, inside the span.
+                _add_meal(other, SAT_BEFORE, "dinner", world.ids["Hiri Plate"])
+            else:
+                at = datetime(2026, 12, 5, 13, 0, tzinfo=IST)  # Sat 5 Dec, inside the span
+                _record(
+                    world,
+                    other,
+                    at,
+                    "meal_swapped",
+                    device_role="household",
+                    date=date(2026, 12, 5).isoformat(),
+                    slot="lunch",
+                    from_dish=world.ids["Ivu Mash"],
+                    to_dish=world.ids["Hiri Plate"],
+                    offered_rank=1,
+                    via="bot",
+                )
+            other.commit()
+        finally:
+            other.close()
+
+    client = FakeClient(_answer(world, MODEL_WEEK_HAUL, WEEK_SLOTS), history_changes)
+    llm = world.llm.LLM(world.db_path, client)
+
+    out = _run(world, SUN_9PM, llm=llm)
+
+    assert len(client.messages.created) >= 1, "setup: the model was called"
+    assert tuple(out.planned) == WEEK_SLOTS, f"W10: {out.planned}"
+    conn = world.connect()
+    try:
+        meals = _meals(conn)
+        kept = [k for k in WEEK_SLOTS if meals[_key(*k)]["reason"] == CLEAN_REASON]
+    finally:
+        conn.close()
+    assert kept == [], (
+        f"W10: a {change} inside the span changed the input state during the model call, so"
+        " the slots are re-made by code, not stored from the model's picks; model reasons"
+        f" at {kept}"
+    )
+    _assert_rules_pass(world, f"W10 ({change} during call)")
+
+
+def test_W10_meal_outside_the_input_span_keeps_the_model_plan(world: World) -> None:
+    """A meal dated 6 weeks before start is outside the input state span (4 weeks before start
+    to the planned Sunday), so adding it during the call changes nothing: the model's plan is
+    stored."""
+    conn = world.connect()
+    try:
+        _seed_plan_v1(conn)
+        conn.commit()
+    finally:
+        conn.close()
+
+    def old_meal_added() -> None:
+        other = _other_conn(world)
+        try:
+            _add_meal(other, MON - timedelta(weeks=6), "lunch", world.ids["Hiri Plate"])
+            other.commit()
+        finally:
+            other.close()
+
+    client = FakeClient(_answer(world, MODEL_WEEK_HAUL, WEEK_SLOTS), old_meal_added)
+    llm = world.llm.LLM(world.db_path, client)
+
+    out = _run(world, SUN_9PM, llm=llm)
+
+    assert out.outcome == "fallback:no_bill", f"W10: the model's week is kept; {out.outcome!r}"
+    conn = world.connect()
+    try:
+        by_slot = _dishes_by_slot(conn, world)
+    finally:
+        conn.close()
+    assert [by_slot[k] for k in WEEK_SLOTS] == list(MODEL_WEEK_HAUL), (
+        f"W10: a change outside the input span does not remake the plan; {by_slot}"
+    )
+
+
+def test_W11_plan_now_failure_raises_and_records_job_failed(world: World) -> None:
+    """plan_now records a failure as jobs.run does (A1's `job_failed:week_plan`, 11.2) and
+    raises it to B9; the next plan_now that ends without one clears the alert."""
+
+    def break_meals_insert() -> None:
+        other = _other_conn(world)
+        try:
+            other.execute(
+                "CREATE TRIGGER p3_synthetic_fail BEFORE INSERT ON meals"
+                " BEGIN SELECT RAISE(ABORT, 'synthetic failure'); END"
+            )
+            other.commit()
+        finally:
+            other.close()
+
+    client = FakeClient(_answer(world, MODEL_WEEK_HAUL, WEEK_SLOTS), break_meals_insert)
+    llm = world.llm.LLM(world.db_path, client)
+    week_plan = _week_plan()
+
+    with world.clock.frozen(SUN_10AM), pytest.raises(sqlite3.Error):
+        week_plan.plan_now(world.db_path, llm=llm)
+
+    conn = world.connect()
+    try:
+        rows = conn.execute(
+            "SELECT message, cleared_at FROM alerts WHERE kind = 'job_failed:week_plan'"
+        ).fetchall()
+        assert len(rows) == 1 and rows[0][1] is None, (
+            f"W11: a failed plan_now raises the job_failed:week_plan alert; rows {rows}"
+        )
+        assert "synthetic failure" not in rows[0][0], (
+            "W11: the alert message is the job name and error type only (11.2)"
+        )
+        runs = _runs(conn)
+        assert len(runs) == 1 and runs[0]["outcome"] == "error", f"W11: runs {runs}"
+        conn.execute("DROP TRIGGER p3_synthetic_fail")
+        conn.commit()
+    finally:
+        conn.close()
+
+    _plan_now(world, SUN_10AM)
+
+    conn = world.connect()
+    try:
+        rows = conn.execute(
+            "SELECT cleared_at FROM alerts WHERE kind = 'job_failed:week_plan'"
+        ).fetchall()
+    finally:
+        conn.close()
+    assert len(rows) == 1 and rows[0][0] is not None, (
+        f"W11: the next plan_now that ends without an error clears the alert; rows {rows}"
+    )
 
 
 def test_W10_error_in_the_write_ends_the_run_error_and_raises(world: World) -> None:
