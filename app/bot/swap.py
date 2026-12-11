@@ -136,9 +136,12 @@ def pick_by_preference(
     ctx: Context,
     *,
     current: int | None = None,
+    fallback: bool = True,
 ) -> list[int]:
-    """Up to 3 candidate ids the model picked for the preference, else the top 3 by score."""
-    fallback = [o.main for o in options[: core.OPTION_LIMIT]]
+    """Up to 3 candidate ids the model picked for the preference, else the top 3 by score
+    (with `fallback=False`, as the eval step calls it, a failed answer gives `[]` so a model
+    failure is never scored as a model pick)."""
+    top = [o.main for o in options[: core.OPTION_LIMIT]] if fallback else []
     allowed = {o.main for o in options}
     try:
         result = call(
@@ -152,10 +155,10 @@ def pick_by_preference(
         )
     except (CapExceeded, LLMError) as exc:
         log.info("swap preference call stopped: %s", type(exc).__name__)
-        return fallback
+        return top
     message = getattr(result, "message", result)
     if getattr(message, "stop_reason", None) in ("max_tokens", "refusal"):
-        return fallback
+        return top
     text = _answer_text(message)
     try:
         data = json.loads(text) if text is not None else None
@@ -163,7 +166,7 @@ def pick_by_preference(
         data = None
     ids = data.get("dish_ids") if isinstance(data, dict) else None
     if not isinstance(ids, list):
-        return fallback
+        return top
     kept: list[int] = []
     for raw in ids:
         if isinstance(raw, bool) or not isinstance(raw, int):
@@ -172,7 +175,7 @@ def pick_by_preference(
             kept.append(raw)
         if len(kept) == core.OPTION_LIMIT:
             break
-    return kept or fallback
+    return kept or top
 
 
 # ----------------------------------------------------------------------------- the flow

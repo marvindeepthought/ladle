@@ -439,4 +439,15 @@ def test_eval_step_scores_model_and_baseline() -> None:
 
     out = step.run_case(call, case)
     assert out == {"model": [3], "score": [2, 3]}
-    assert step.score_case(case, out) == {"top3_fits": True, "score_top3_fits": True}
+    assert step.score_case(case, out) == {
+        "at_least_one_of_top3_fits": True,
+        "score_at_least_one_of_top3_fits": True,
+    }
+
+    def broken(
+        messages: Any, tools: Any = None, tool_choice: Any = None, output_format: Any = None
+    ) -> Any:
+        return _message("not json")
+
+    out = step.run_case(broken, case)
+    assert out["model"] == [], "a failed answer is not scored as the model's pick"

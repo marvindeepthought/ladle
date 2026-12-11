@@ -93,6 +93,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         path,
         model,
         client,
+        # swap_meal goes to the swap flow, not to proposals' generic propose handler.
         handlers={**proposals.handlers(), **reads.handlers(), "swap_meal": swaps.handler},
         commands=reads,
     )

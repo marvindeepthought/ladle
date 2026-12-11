@@ -314,7 +314,9 @@ def _swap_case(call: CaseCall, case: Case) -> dict[str, Any]:
     s = app_swap.Slot(ctx, tuple(locked), day, slot)
     pool = app_swap.slot_options(s, limit=app_swap.POOL_LIMIT)
     picks = (
-        bot_swap.pick_by_preference(call, preference, day, slot, pool, ctx, current=s.at(0))
+        bot_swap.pick_by_preference(
+            call, preference, day, slot, pool, ctx, current=s.at(0), fallback=False
+        )
         if pool
         else []
     )
@@ -327,8 +329,8 @@ def _swap_score(case: Case, output: Any) -> Mapping[str, bool]:
         raise ValueError("case field fits must be a list of dish ids")
     want = set(fits)
     return {
-        "top3_fits": bool(want & set(output["model"])),
-        "score_top3_fits": bool(want & set(output["score"])),
+        "at_least_one_of_top3_fits": bool(want & set(output["model"])),
+        "score_at_least_one_of_top3_fits": bool(want & set(output["score"])),
     }
 
 
@@ -337,7 +339,7 @@ SWAP_BY_PREFERENCE = Step(
     purpose=bot_swap.PURPOSE,
     prompt=bot_swap.PROMPT,
     set_file="swap/asks.jsonl",
-    metrics=("top3_fits", "score_top3_fits"),
+    metrics=("at_least_one_of_top3_fits", "score_at_least_one_of_top3_fits"),
     run_case=_swap_case,
     score_case=_swap_score,
 )

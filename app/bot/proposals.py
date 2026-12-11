@@ -54,6 +54,8 @@ _WEEKDAYS = ("Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday",
 
 Fields = Mapping[str, Any]
 Kind = Literal["day", "meal"]
+# A callback handler for a registered prefix (8.4 Callback data): `async (user, data)`.
+PrefixHandler = Callable[[BotUser, str], Awaitable[object]]
 
 
 def long_day(d: date) -> str:
@@ -74,9 +76,6 @@ class ProposalSpec:
     render: Callable[[sqlite3.Connection, Fields], tuple[str, str]]
     apply: Callable[[sqlite3.Connection, Fields, str], None]
     recheck: Callable[[sqlite3.Connection, Fields], str | None] | None = None
-
-
-CallbackHandler = Callable[[BotUser, str], Awaitable[object]]
 
 
 # ----------------------------------------------------------------------------- fields
@@ -277,7 +276,7 @@ class Proposals:
         self.client = client
         self.users = dict(users)
         self.specs: dict[str, ProposalSpec] = {}
-        self.routes: dict[str, CallbackHandler] = {}
+        self.prefixes: dict[str, PrefixHandler] = {}
         for spec in specs:
             self.register(spec)
 
@@ -288,12 +287,14 @@ class Proposals:
             raise ValueError(f"proposal spec already registered: {spec.action}")
         self.specs[spec.action] = spec
 
-    def route(self, prefix: str, handler: CallbackHandler) -> None:
-        """Send callback data starting with `prefix` (like `s:`) to `handler`, before the
-        Confirm and Cancel match (8.4 Callback data: a later issue's own buttons)."""
-        if not prefix or prefix in ("c:", "x:") or prefix in self.routes:
-            raise ValueError(f"callback prefix not available: {prefix!r}")
-        self.routes[prefix] = handler
+    def route(self, prefix: str, handler: PrefixHandler) -> None:
+        """Send taps whose data starts with `prefix` (like `t:`) to `handler` before the
+        Confirm and Cancel match (8.4 Callback data). `c:` and `x:` are this module's own."""
+        if not re.fullmatch(r"[a-z]:", prefix) or prefix in ("c:", "x:"):
+            raise ValueError("a callback prefix is one lower-case letter and a colon, not c: or x:")
+        if prefix in self.prefixes:
+            raise ValueError(f"callback prefix already routed: {prefix}")
+        self.prefixes[prefix] = handler
 
     def handlers(self) -> dict[str, Handler]:
         return {action: self._handler(action) for action in self.specs}
@@ -423,10 +424,10 @@ class Proposals:
 
     async def on_callback(self, user: BotUser, data: str | None) -> None:
         """The poller's callback handler (8.1 step 3); the poller already checked the chat."""
-        for prefix, routed in self.routes.items():
-            if (data or "").startswith(prefix):
-                await routed(user, data or "")
-                return
+        routed = self.prefixes.get((data or "")[:2])
+        if routed is not None:
+            await routed(user, data or "")
+            return
         match = _CALLBACK.fullmatch(data or "")
         if match is None:
             return
