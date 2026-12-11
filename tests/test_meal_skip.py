@@ -208,3 +208,16 @@ def test_unskip_texts_when_no_dish_passes(
     )
     apply(conn, meal_skip.apply_unskip, LUNCH)
     assert len(stored) == 1, "store_replan keeps the old meals and logs the unfilled slot"
+
+
+def test_replaced_rows_are_never_touched(conn: sqlite3.Connection) -> None:
+    """A side a replan dropped (status `replaced`, P4 migration 007) stays as it is (8.8)."""
+    conn.execute(
+        "UPDATE meals SET status = 'replaced' WHERE date = ? AND slot = 'lunch' AND position = 1",
+        (WED.isoformat(),),
+    )
+    with clock.frozen(NOW):
+        apply(conn, meal_skip.apply_skip, LUNCH)
+        assert rows(conn) == [(0, 1, "skipped", 2), (1, 3, "replaced", 1)]
+        apply(conn, meal_skip.apply_unskip, LUNCH)
+    assert rows(conn) == [(0, 1, "planned", 3), (1, 3, "replaced", 1)]
