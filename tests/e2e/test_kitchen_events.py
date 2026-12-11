@@ -81,7 +81,9 @@ def test_offline_reload_marks_meal_shown_from_cache(kitchen: Any) -> None:
     again.wait_for_selector("#status-dot[data-state='offline']")
     shown = [
         e
-        for e in _events(again, kitchen.server, "meal_shown", count=1)
+        # count=2: the online page's event is already stored, so count=1 could return
+        # before the offline reload's event arrives (CI race, wave PR 105).
+        for e in _events(again, kitchen.server, "meal_shown", count=2)
         if e["date"] == world.half_day.isoformat() and e["slot"] == "dinner"
     ]
     assert [e["from_cache"] for e in shown][-2:] == [False, True]

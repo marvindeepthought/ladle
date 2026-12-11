@@ -16,6 +16,7 @@ household reads is the clarify question, with control characters removed and cap
 from __future__ import annotations
 
 import asyncio
+import contextvars
 import html
 import logging
 import sqlite3
@@ -61,7 +62,7 @@ CAPABILITIES = (
 CANT_YET = "I can't do that yet."
 NOT_YET = "I understood that, but I can't do it yet."
 ONE_AT_A_TIME = "I can do one thing per message, so please send the other part again after this."
-MODEL_DOWN = "I can't read messages right now. /today, /week, /list and /spend still work."
+MODEL_DOWN = "I can't read messages right now. /today, /week, /list, /spend and /swap still work."
 
 # `bot_message` actions for messages with no usable choice (8.2 step 7).
 ACTION_INVALID = "invalid"
@@ -69,6 +70,18 @@ ACTION_UNCLEAR = "unclear"
 ACTION_MODEL_UNAVAILABLE = "model_unavailable"
 ACTION_MODEL_ERROR = "model_error"
 ACTION_LOOP_GUARD = "loop_guard"  # B4: refused by the 50-an-hour guard (8.5)
+
+# The message's `bot_message` run while its handler runs (B5, 8.6: the swap_preference call
+# is made in the same run, so the event's cost_usd counts it).
+_CURRENT_RUN: contextvars.ContextVar[int | None] = contextvars.ContextVar(
+    "ladle_bot_run", default=None
+)
+
+
+def current_run_id() -> int | None:
+    """The `bot_message` run of the message whose handler is running, else None."""
+    return _CURRENT_RUN.get()
+
 
 _CLARIFY_BY_REASON = {"date_window": CLARIFY_DATE, "unknown_ref": CLARIFY_REF}
 
@@ -335,7 +348,11 @@ class Intent:
             if handler is None:
                 await self._send(incoming, NOT_YET)
             else:
-                result_h = await handler(incoming, choice)
+                token = _CURRENT_RUN.set(run_id)
+                try:
+                    result_h = await handler(incoming, choice)
+                finally:
+                    _CURRENT_RUN.reset(token)
                 if result_h is not None and result_h.rules_refused:
                     outcome.rules_refused = True
         if second is not None:

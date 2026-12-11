@@ -1,0 +1,5 @@
+# Synthetic fixtures the personal-data check (H9, harness/pii_check.py) exempts.
+# Listed by the test author. Each was made for the tests: no household data.
+# Drawn bills (invented store, items and prices) for the I3 tests, I4 and G2:
+acceptance/fixtures/i4/bill_valid.png
+acceptance/fixtures/i4/bill_injection.png

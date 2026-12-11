@@ -23,6 +23,17 @@ logging.getLogger("httpx").setLevel(logging.WARNING)
 # never delivered to us, so they can't reach the poller.
 ALLOWED_UPDATES = ("message", "callback_query")
 
+# Bill photos (I3, tech-design 6.7). The model reads these image types (Anthropic vision docs,
+# read 11 Dec 2026); a document of any other type is not a photo.
+IMAGE_TYPES = frozenset({"image/jpeg", "image/png", "image/webp"})
+# Sonnet 5.5's own high-resolution limit (same docs): a bigger image is downscaled by the API,
+# so the largest Telegram size up to this edge is picked and nothing is resized here.
+MAX_EDGE_PX = 2576
+
+
+class FileTooBig(Exception):
+    """A file is larger than the caller's limit (by Telegram's reported size or bytes read)."""
+
 
 @dataclass(frozen=True)
 class Update:
@@ -36,6 +47,10 @@ class Update:
     photo: bool = False
     callback_id: str | None = None
     callback_data: str | None = None
+    # I3 (tech-design 6.7): the photo or image document to download, when `photo` is True.
+    file_id: str | None = None
+    file_size: int | None = None
+    mime_type: str | None = None
 
 
 class TelegramClient(Protocol):
@@ -53,6 +68,9 @@ class TelegramClient(Protocol):
 
     # B3: replace a message's text and drop its buttons.
     async def edit_message(self, chat_id: int, message_id: int, text: str) -> None: ...
+
+    # I3 (tech-design 6.7): the file's bytes; raises FileTooBig above `max_bytes`.
+    async def download_file(self, file_id: str, max_bytes: int) -> bytes: ...
 
 
 def _utc(value: datetime | None) -> datetime | None:
@@ -83,6 +101,7 @@ def from_ptb(update: telegram.Update) -> Update:
     if message is None:
         return Update(update.update_id, None, None, None, None, None)
     user = message.from_user
+    file_id, file_size, mime_type = _image(message)
     return Update(
         update_id=update.update_id,
         user_id=user.id if user is not None else None,
@@ -91,8 +110,29 @@ def from_ptb(update: telegram.Update) -> Update:
         text=message.text,
         sent_at=_utc(message.date),
         voice=message.voice is not None or message.audio is not None,
-        photo=bool(message.photo) or message.document is not None,
+        photo=file_id is not None,
+        file_id=file_id,
+        file_size=file_size,
+        mime_type=mime_type,
     )
+
+
+def pick_size(sizes: Sequence[telegram.PhotoSize]) -> telegram.PhotoSize:
+    """The largest size whose long edge is at most MAX_EDGE_PX, else the smallest."""
+    by_area = sorted(sizes, key=lambda s: s.width * s.height)
+    fitting = [s for s in by_area if max(s.width, s.height) <= MAX_EDGE_PX]
+    return fitting[-1] if fitting else by_area[0]
+
+
+def _image(message: telegram.Message) -> tuple[str | None, int | None, str | None]:
+    """(file_id, file_size, mime_type) of a photo or an image document, else Nones."""
+    if message.photo:
+        size = pick_size(message.photo)
+        return size.file_id, size.file_size, "image/jpeg"
+    doc = message.document
+    if doc is not None and (doc.mime_type or "").lower() in IMAGE_TYPES:
+        return doc.file_id, doc.file_size, (doc.mime_type or "").lower()
+    return None, None, None
 
 
 class PTBClient:
@@ -141,6 +181,16 @@ class PTBClient:
         await self._init()
         # No reply_markup: Telegram drops the inline keyboard.
         await self._bot.edit_message_text(text=text, chat_id=chat_id, message_id=message_id)
+
+    async def download_file(self, file_id: str, max_bytes: int) -> bytes:
+        await self._init()
+        file = await self._bot.get_file(file_id)
+        if file.file_size is not None and file.file_size > max_bytes:
+            raise FileTooBig("file is over the limit")
+        data = bytes(await file.download_as_bytearray())
+        if len(data) > max_bytes:
+            raise FileTooBig("file is over the limit")
+        return data
 
     async def aclose(self) -> None:
         if self._ready:

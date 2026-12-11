@@ -20,7 +20,7 @@ import re
 import secrets
 import sqlite3
 import uuid
-from collections.abc import Callable, Mapping
+from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 from pathlib import Path
@@ -53,7 +53,10 @@ _CALLBACK = re.compile(r"^([cx]):([A-Za-z0-9_-]{16,64})$")
 _WEEKDAYS = ("Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday")
 
 Fields = Mapping[str, Any]
-Kind = Literal["day", "meal"]
+# `none` (B6, 8.7): an action with no version check (prd 5.7 rule 2), so no touched row.
+Kind = Literal["day", "meal", "none"]
+# A callback handler for a registered prefix (8.4 Callback data): `async (user, data)`.
+PrefixHandler = Callable[[BotUser, str], Awaitable[object]]
 
 
 def long_day(d: date) -> str:
@@ -65,13 +68,15 @@ def long_day(d: date) -> str:
 class ProposalSpec:
     """One write action's proposal (8.4 A spec). `check` returns a refusal or None; `render`
     returns (proposal text, done text); `apply` writes the change and its events, never
-    committing."""
+    committing. `recheck` (B5, 8.6), when set, runs inside the Confirm transaction after the
+    version check: a refusal makes the outcome `stale`, is sent, and is never re-proposed."""
 
     action: str
     kind: Kind
     check: Callable[[sqlite3.Connection, Fields], str | None]
     render: Callable[[sqlite3.Connection, Fields], tuple[str, str]]
     apply: Callable[[sqlite3.Connection, Fields, str], None]
+    recheck: Callable[[sqlite3.Connection, Fields], str | None] | None = None
 
 
 # ----------------------------------------------------------------------------- fields
@@ -106,8 +111,12 @@ def _event(conn: sqlite3.Connection, type_: str, payload: dict[str, Any], role: 
 # ----------------------------------------------------------------------------- touched rows
 
 
-def touched(conn: sqlite3.Connection, kind: Kind, fields: Fields) -> tuple[str, int]:
-    """(touched_row, version) for a proposal (8.4 Touched row and version)."""
+def touched(conn: sqlite3.Connection, kind: Kind, fields: Fields) -> tuple[str | None, int | None]:
+    """(touched_row, version) for a proposal (8.4 Touched row and version); kind `none` has
+    neither, so Confirm never finds it stale by version (notes, told-cook and bill actions,
+    prd 5.7 rule 2)."""
+    if kind == "none":
+        return None, None
     day: date = fields["date"]
     if kind == "day":
         (n,) = conn.execute(
@@ -228,6 +237,14 @@ B3_SPECS: tuple[ProposalSpec, ...] = (
 )
 
 
+def default_specs() -> tuple[ProposalSpec, ...]:
+    """Every registered write action: B3's three plus each later issue's module (imported here,
+    lazily, because those modules import this one)."""
+    from app.bot import meal_skip  # B8
+
+    return B3_SPECS + meal_skip.SPECS
+
+
 # ----------------------------------------------------------------------------- the framework
 
 
@@ -266,13 +283,14 @@ class Proposals:
         client: TelegramClient,
         users: Mapping[int, BotUser],
         *,
-        specs: tuple[ProposalSpec, ...] = B3_SPECS,
+        specs: tuple[ProposalSpec, ...] | None = None,
     ) -> None:
         self.db_path = Path(db_path)
         self.client = client
         self.users = dict(users)
         self.specs: dict[str, ProposalSpec] = {}
-        for spec in specs:
+        self.prefixes: dict[str, PrefixHandler] = {}
+        for spec in specs if specs is not None else default_specs():
             self.register(spec)
 
     def register(self, spec: ProposalSpec) -> None:
@@ -281,6 +299,15 @@ class Proposals:
         if spec.action in self.specs:
             raise ValueError(f"proposal spec already registered: {spec.action}")
         self.specs[spec.action] = spec
+
+    def route(self, prefix: str, handler: PrefixHandler) -> None:
+        """Send taps whose data starts with `prefix` (like `t:`) to `handler` before the
+        Confirm and Cancel match (8.4 Callback data). `c:` and `x:` are this module's own."""
+        if not re.fullmatch(r"[a-z]:", prefix) or prefix in ("c:", "x:"):
+            raise ValueError("a callback prefix is one lower-case letter and a colon, not c: or x:")
+        if prefix in self.prefixes:
+            raise ValueError(f"callback prefix already routed: {prefix}")
+        self.prefixes[prefix] = handler
 
     def handlers(self) -> dict[str, Handler]:
         return {action: self._handler(action) for action in self.specs}
@@ -410,6 +437,10 @@ class Proposals:
 
     async def on_callback(self, user: BotUser, data: str | None) -> None:
         """The poller's callback handler (8.1 step 3); the poller already checked the chat."""
+        routed = self.prefixes.get((data or "")[:2])
+        if routed is not None:
+            await routed(user, data or "")
+            return
         match = _CALLBACK.fullmatch(data or "")
         if match is None:
             return
@@ -429,6 +460,7 @@ class Proposals:
                 text = self._text(conn, spec, row.fields, row.late)
                 done = spec.render(conn, row.fields)[1]
                 passed = False
+                refusal: str | None = None
                 if clock.now() >= row.expires_at:
                     outcome = "expired"
                 elif not confirm:
@@ -437,6 +469,8 @@ class Proposals:
                     outcome, passed = "stale", True  # prd 5.7 rule 1, read at Confirm
                 elif touched(conn, spec.kind, row.fields)[1] != row.row_version:
                     outcome = "stale"
+                elif spec.recheck is not None and (refusal := spec.recheck(conn, row.fields)):
+                    outcome = "stale"  # a rule broken since the proposal (B5, 8.6)
                 else:
                     outcome = "confirmed"
                 if not self._decide(conn, row, outcome, "household"):
@@ -464,6 +498,8 @@ class Proposals:
             await self._edit(user, row.message_id, f"Not applied: {text}")
             if passed:
                 await self.client.send_message(user.chat_id, OUT_OF_WINDOW)
+            elif refusal is not None:
+                await self.client.send_message(user.chat_id, refusal)
             elif row.reproposed:
                 await self.client.send_message(user.chat_id, STALE_AGAIN)
             else:

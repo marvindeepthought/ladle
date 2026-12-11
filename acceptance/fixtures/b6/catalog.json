@@ -1,0 +1,27 @@
+{
+  "dishes": [
+    {
+      "name_en": "Quillberry Kootu",
+      "name_ta": "குயில்பழ கூட்டு",
+      "slots": ["lunch", "dinner"],
+      "main_items": ["quillberry", "lentil"],
+      "repeat_gap_days": 3
+    },
+    {
+      "name_en": "Driftseed Poriyal",
+      "name_ta": "மிதவிதை பொரியல்",
+      "slots": ["lunch", "dinner"],
+      "main_items": ["driftseed"],
+      "repeat_gap_days": 3,
+      "side": true
+    },
+    {
+      "name_en": "Moonpetal Rasam",
+      "name_ta": "நிலவிதழ் ரசம்",
+      "slots": ["dinner"],
+      "main_items": ["moonpetal"],
+      "repeat_gap_days": 3,
+      "active": false
+    }
+  ]
+}
