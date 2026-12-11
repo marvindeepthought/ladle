@@ -136,7 +136,9 @@ def _replan(conn: sqlite3.Connection, f: Fields) -> Replan:
     )
     if not new:
         return Replan(old, None, True, result)
-    return Replan(old, new if new != old else None, False, result)
+    if new == old:  # same dishes: nothing to store, no new plan version
+        return Replan(old, None, False)
+    return Replan(old, new, False, result)
 
 
 def preview(conn: sqlite3.Connection, f: Fields) -> Replan:
