@@ -48,6 +48,7 @@ TOO_OLD = timedelta(hours=24)
 QUIET = (time(22, 0), time(7, 0))  # prd 5.1 step 7 [guess]
 QUIET_EXEMPT = frozenset({"week_plan"})
 CHECK_EVERY_S = 300
+PLAN_NOW_JOB = "plan_now"  # plans.job of a week_plan run started by plan_now (P3, B9)
 
 LABELS: Mapping[str, str] = {
     "week_plan": "week plan",
@@ -211,15 +212,30 @@ def in_quiet_hours(now: datetime) -> bool:
     return local >= QUIET[0] or local < QUIET[1]
 
 
-def _previous_causes(conn: sqlite3.Connection, run_id: int, kind: str) -> set[Cause]:
+def is_plan_now(conn: sqlite3.Connection, run_id: int) -> bool:
+    """A `week_plan` run made by plan_now: a linked plan with job `plan_now` (6.9).
+
+    plan_now answers in its own reply (B9), so its run gets no fallback notice and is not
+    part of the Sunday job's same-cause chain.
+    """
     row = conn.execute(
-        "SELECT id, outcome FROM runs WHERE kind = ? AND id < ? AND ended_at IS NOT NULL "
-        "AND (outcome = 'ok' OR outcome LIKE 'fallback:%') ORDER BY id DESC LIMIT 1",
-        (kind, run_id),
+        "SELECT 1 FROM plans WHERE json_extract(inputs, '$.run_id') = ? AND job = ? LIMIT 1",
+        (run_id, PLAN_NOW_JOB),
     ).fetchone()
-    if row is None:
-        return set()
-    return set(_causes_of(conn, int(row[0]), row[1]))
+    return row is not None
+
+
+def _previous_causes(conn: sqlite3.Connection, run_id: int, kind: str) -> set[Cause]:
+    rows = conn.execute(
+        "SELECT id, outcome FROM runs WHERE kind = ? AND id < ? AND ended_at IS NOT NULL "
+        "AND (outcome = 'ok' OR outcome LIKE 'fallback:%') ORDER BY id DESC",
+        (kind, run_id),
+    )
+    for prev_id, outcome in rows:
+        if kind == "week_plan" and is_plan_now(conn, int(prev_id)):
+            continue
+        return set(_causes_of(conn, int(prev_id), outcome))
+    return set()
 
 
 @dataclass(frozen=True)
@@ -250,6 +266,9 @@ def _decide(conn: sqlite3.Connection, now: datetime) -> list[_Due]:
         ended = _parse(ended_at)
         if ended is not None and now - ended > TOO_OLD:
             out.append(_Due(run_id, kind, reasons, ()))
+            continue
+        if kind == "week_plan" and is_plan_now(conn, run_id):
+            out.append(_Due(run_id, kind, reasons, ()))  # plan_now's own reply says it
             continue
         found = _causes_of(conn, run_id, outcome)
         if kind in CONSECUTIVE_KINDS:
