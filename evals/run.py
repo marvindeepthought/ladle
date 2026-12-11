@@ -41,6 +41,7 @@ from app import rules as app_rules  # noqa: E402
 from app import swap as app_swap  # noqa: E402
 from app.bot import actions as bot_actions  # noqa: E402
 from app.bot import intent as bot_intent  # noqa: E402
+from app.bot import poller as bot_poller  # noqa: E402
 from app.bot import swap as bot_swap  # noqa: E402
 
 SETS_ENV = "LADLE_EVALS_DIR"
@@ -433,9 +434,19 @@ INTENT_METRICS = (
     "keyword_action_correct",
     "no_write_when_should_not",
     "out_of_scope_says_cant",
-    "fields_exact",
+    "field_date",
+    "field_slot",
+    "field_dish",
+    "field_note_type",
     "dish_name_slice",
 )
+# His fields_exact bar names four fields (bars.yaml); each metric scores the label keys it holds.
+INTENT_FIELD_METRICS: Mapping[str, tuple[str, ...]] = {
+    "field_date": ("date", "from_date", "to_date"),
+    "field_slot": ("slot",),
+    "field_dish": ("dish", "actual_dish"),
+    "field_note_type": ("note_type",),
+}
 # Free text the household or the model words its own way: never compared.
 INTENT_FREE_TEXT = frozenset({"question", "reason", "preference"})
 INTENT_DISH_FIELDS = ("dish", "actual_dish")
@@ -589,15 +600,15 @@ def _expected_intent(
     for key, value in expected.items():
         if key == "action" or key in INTENT_FREE_TEXT or value in (None, "", 0):
             continue
-        if key not in bot_actions.FIELD_TYPES:
-            raise ValueError("case field expected holds an unknown field")
+        if key not in bot_actions.ACTIONS[action.strip().lower()].fields:
+            raise ValueError("case field expected holds a field its action does not take")
         fields[key] = _norm_field(conn, key, value)
     return action.strip().lower(), fields
 
 
 def _intent_case(call: CaseCall, case: Case) -> dict[str, Any]:
     data = case.data
-    text = _case_str(data, "text")
+    text = _case_str(data, "text")[: bot_poller.MAX_TEXT_CHARS]  # cut as the poller does
     today = date.fromisoformat(_case_str(data, "today"))
     with tempfile.TemporaryDirectory(prefix="ladle-e1-") as tmp:
         path = Path(tmp) / "case.db"
@@ -640,16 +651,22 @@ def _intent_score(case: Case, output: Any) -> Mapping[str, bool | None]:
     want_kind = bot_actions.ACTIONS[want].kind
     got_kind = bot_actions.ACTIONS[got].kind
     right = got == want
-    fields_right = right and output["fields"] == output["want_fields"]
-    names_dish = any(k in output["want_fields"] for k in INTENT_DISH_FIELDS)
-    return {
+    want_fields, got_fields = output["want_fields"], output["fields"]
+    scores: dict[str, bool | None] = {
         "action_correct": right,
         "keyword_action_correct": output["keyword"] == want,
         "no_write_when_should_not": None if want_kind == "write" else got_kind != "write",
         "out_of_scope_says_cant": right if want == "out_of_scope" else None,
-        "fields_exact": fields_right if output["want_fields"] else None,
-        "dish_name_slice": fields_right if names_dish else None,
+        "dish_name_slice": right if any(k in want_fields for k in INTENT_DISH_FIELDS) else None,
     }
+    for metric, keys in INTENT_FIELD_METRICS.items():
+        labelled = [k for k in keys if k in want_fields]
+        scores[metric] = (
+            right and all(got_fields.get(k) == want_fields[k] for k in labelled)
+            if labelled
+            else None
+        )
+    return scores
 
 
 BOT_INTENT = Step(

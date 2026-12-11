@@ -146,9 +146,12 @@ def test_scores_each_metric_only_where_it_applies(run: ModuleType, tmp_path: Pat
     assert s["action_correct"] == (4, 5)
     assert s["no_write_when_should_not"] == (2, 3)  # c1, c3, c5; c3 wrote
     assert s["out_of_scope_says_cant"] == (0, 1)
-    assert s["fields_exact"] == (2, 3)  # c1, c2, c4; free-text reason not compared
-    assert s["dish_name_slice"] == (0, 1)
-    assert report["failed_case_ids"]["fields_exact"] == ["c2"]
+    assert s["field_date"] == (3, 3)  # c1, c2, c4; free-text reason not compared
+    assert s["field_slot"] == (1, 1)
+    assert s["field_dish"] == (0, 1)
+    assert s["field_note_type"] == (0, 0)
+    assert s["dish_name_slice"] == (1, 1)  # action recall on dish lines (16.2)
+    assert report["failed_case_ids"]["field_dish"] == ["c2"]
     assert report["failed_case_ids"]["out_of_scope_says_cant"] == ["c3"]
     assert report["errors"] == {}
     assert s["keyword_action_correct"][1] == 5
@@ -171,7 +174,9 @@ def test_context_is_seeded_and_held_out_lines_stay_back(run: ModuleType, tmp_pat
     client = _Client({"cancel the no rasam note": _tool_input("cancel_note", note_id=7)})
     report = _report(run, tmp_path, cases, client)
     assert report["case_ids"] == ["c1"]
-    assert report["scores"]["fields_exact"]["all"] == {"passed": 1, "total": 1, "rate": 1.0}
+    assert report["scores"]["action_correct"]["all"] == {"passed": 1, "total": 1, "rate": 1.0}
+    # note ids are checked by validate, not scored
+    assert report["scores"]["field_date"]["all"]["total"] == 0
     (turn,) = client.turns
     assert "2026-12-15 Tue lunch: Rasam (planned)" in turn
     assert "7 | exclude_dish | no rasam this week" in turn
@@ -192,8 +197,8 @@ def test_held_out_run_scores_each_slice(run: ModuleType, tmp_path: Path) -> None
     action = report["scores"]["action_correct"]
     assert (action["tuning"]["passed"], action["held_out"]["passed"]) == (1, 0)
     # no field labels at all: the metric is empty, rate null, nobody failed it
-    assert report["scores"]["fields_exact"]["all"] == {"passed": 0, "total": 0, "rate": None}
-    assert report["failed_case_ids"]["fields_exact"] == []
+    assert report["scores"]["field_date"]["all"] == {"passed": 0, "total": 0, "rate": None}
+    assert report["failed_case_ids"]["field_date"] == []
 
 
 def test_a_label_naming_an_unknown_dish_is_a_case_error(run: ModuleType, tmp_path: Path) -> None:
@@ -218,3 +223,19 @@ def test_a_label_naming_an_unknown_dish_is_a_case_error(run: ModuleType, tmp_pat
 )
 def test_keyword_router_baseline(run: ModuleType, text: str, action: str) -> None:
     assert run.keyword_action(text) == action
+
+
+def test_a_label_field_its_action_does_not_take_is_a_case_error(
+    run: ModuleType, tmp_path: Path
+) -> None:
+    cases = [_case("c1", "show notes", {"action": "show_notes", "slot": "lunch"})]
+    report = _report(run, tmp_path, cases, _Client({"show notes": _tool_input("show_notes")}))
+    assert report["errors"] == {"c1": "ValueError"}
+
+
+def test_message_is_cut_like_the_poller(run: ModuleType, tmp_path: Path) -> None:
+    text = "hi " + "x" * 1200 + " TAILMARK"
+    client = _Client({text[:1000]: _tool_input("help")})
+    report = _report(run, tmp_path, [_case("c1", text, {"action": "help"})], client)
+    assert report["scores"]["action_correct"]["all"]["passed"] == 1
+    assert "TAILMARK" not in client.turns[0]
