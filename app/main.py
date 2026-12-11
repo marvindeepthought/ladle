@@ -113,6 +113,7 @@ ROUTE_ROLES: dict[str, frozenset[str]] = {
     "/kitchen/week.json": frozenset({"kitchen"}),
     "/kitchen/photo/{dish_id}": frozenset({"kitchen"}),
     "/kitchen/audio/{dish_id}": frozenset({"kitchen"}),
+    "/kitchen/sw.js": frozenset({"kitchen"}),
     "/events": frozenset({"kitchen"}),
 }
 
@@ -143,9 +144,24 @@ KITCHEN_TEMPLATE = (Path(__file__).parent / "templates" / "kitchen.html").read_t
 )
 KITCHEN_CSP = (
     "default-src 'self'; script-src 'nonce-{nonce}'; style-src 'nonce-{nonce}'; "
-    "img-src 'self'; media-src 'self'; connect-src 'self'; object-src 'none'; "
+    "img-src 'self'; media-src 'self'; connect-src 'self'; worker-src 'self'; object-src 'none'; "
     "base-uri 'none'; frame-ancestors 'none'; form-action 'none'"
 )
+
+# The kitchen's service worker (K3, tech-design 8.3 "Offline cache"). Its scope is /kitchen,
+# wider than its own folder, so it needs Service-Worker-Allowed. The app version in it makes
+# a deploy change its bytes, so the browser installs the new worker.
+KITCHEN_SW = (
+    (Path(__file__).parent / "templates" / "kitchen-sw.js")
+    .read_text(encoding="utf-8")
+    .replace("__APP_VERSION__", __version__)
+)
+KITCHEN_SW_HEADERS = {
+    "Cache-Control": "no-cache",
+    "Service-Worker-Allowed": "/kitchen",
+    "Content-Security-Policy": "default-src 'self'",
+    "X-Content-Type-Options": "nosniff",
+}
 
 # Photos and clips change rarely; the page asks again within the hour.
 MEDIA_CACHE_CONTROL = "private, max-age=3600"
@@ -267,6 +283,12 @@ def kitchen_page() -> Response:
             "X-Content-Type-Options": "nosniff",
         },
     )
+
+
+@app.get("/kitchen/sw.js", dependencies=[Depends(require_kitchen)])
+def kitchen_service_worker() -> Response:
+    """The kitchen's offline cache worker (K3, tech-design 8.3); no plan data in it."""
+    return Response(KITCHEN_SW, media_type="text/javascript", headers=KITCHEN_SW_HEADERS)
 
 
 def _kitchen_conn(request: Request) -> sqlite3.Connection:

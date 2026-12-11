@@ -215,6 +215,7 @@
       writeCache(week);
       fromCache = false;
       lastFetchOk = true;
+      syncMedia();
     } catch (_) {
       lastFetchOk = false;
     }
@@ -284,7 +285,51 @@
     logEvent("client_error", { message: name, load_ms: null });
   });
 
+  // Offline cache (K3, tech-design 8.3): a service worker keeps this page and the week's
+  // photos and clips. #today[data-cache]: off, pending, or ready once a sync finished.
+  let registration = null;
+  function setCacheState(state) {
+    el("today").dataset.cache = state;
+  }
+
+  function syncMedia() {
+    // The registration's current worker, so a screen left open keeps syncing after a deploy.
+    const worker = registration === null ? null : registration.active;
+    if (worker === null || cache === null) return;
+    const urls = [];
+    for (const day of cache.week.days) {
+      for (const slot of ["lunch", "dinner"]) {
+        for (const dish of day && Array.isArray(day[slot]) ? day[slot] : []) {
+          if (dish && typeof dish.photo === "string") urls.push(dish.photo);
+          if (dish && typeof dish.audio === "string") urls.push(dish.audio);
+        }
+      }
+    }
+    worker.postMessage({ type: "sync", urls });
+  }
+
+  function startWorker() {
+    if (!("serviceWorker" in navigator) || !window.isSecureContext) {
+      setCacheState("off");
+      return;
+    }
+    setCacheState("pending");
+    navigator.serviceWorker.addEventListener("message", (event) => {
+      if (event.data && event.data.type === "synced") setCacheState("ready");
+    });
+    navigator.serviceWorker
+      .register("/kitchen/sw.js", { scope: "/kitchen" })
+      .then(() => navigator.serviceWorker.ready)
+      .then((ready) => {
+        registration = ready;
+        if (lastFetchOk === true) syncMedia(); // the first fetch finished before the worker
+      })
+      .catch(() => setCacheState("off"));
+    if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
+  }
+
   render();
+  startWorker();
   fetchWeek().then(heartbeat); // the first heartbeat says whether the first fetch worked
   setInterval(render, RENDER_MS);
   setInterval(fetchWeek, POLL_MS);
