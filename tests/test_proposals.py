@@ -296,10 +296,12 @@ def test_startup_wires_proposals_into_intent_and_the_poller(
         pass
     callback = seen["on_callback"]
     assert isinstance(callback.__self__, Proposals)
+    assert set(callback.__self__.prefixes) == {"t:"}  # B6's told-cook taps (8.7)
     intent = seen["on_text"].__self__
     # B4's read handlers sit beside B3's in the same map (wave 3c).
-    assert {"skip_day", "unskip_day", "set_meal_status"} <= set(intent.handlers)
-    assert set(intent.handlers) - {"skip_day", "unskip_day", "set_meal_status"} == {
+    # B6's told_cook proposal joins them, and its `t:` taps are routed ahead of c:/x: (8.7).
+    assert {"skip_day", "unskip_day", "set_meal_status", "told_cook"} <= set(intent.handlers)
+    assert set(intent.handlers) - {"skip_day", "unskip_day", "set_meal_status", "told_cook"} == {
         "show_plan",
         "show_shopping_list",
         "show_spend",
@@ -352,3 +354,44 @@ def test_late_message_about_a_passed_day_gets_no_proposal(db_path: Path) -> None
     assert tg.sent == [(11, bot_proposals.OUT_OF_WINDOW)]
     with sqlite3.connect(db_path) as conn:
         assert conn.execute("SELECT count(*) FROM proposals").fetchone() == (0,)
+
+
+# --------------------------------------------------------------------------- prefix routing (B6)
+
+
+def test_route_sends_a_registered_prefix_to_its_handler_before_confirm(db_path: Path) -> None:
+    """8.4 Callback data: a later issue's prefix (B6 `t:`) is routed before c:/x:."""
+    props = Proposals(db_path, FakeTelegram(), USERS)
+    got: list[str] = []
+
+    async def handler(user: BotUser, data: str) -> None:
+        got.append(data)
+
+    props.route("t:", handler)
+    user = next(iter(USERS.values()))
+    asyncio.run(props.on_callback(user, "t:2026-12-15:no"))
+    asyncio.run(props.on_callback(user, "c:" + "a" * 22))  # unknown id: ignored, not routed
+    asyncio.run(props.on_callback(user, None))
+    assert got == ["t:2026-12-15:no"]
+
+
+@pytest.mark.parametrize("prefix", ["c:", "x:", "t", "tt:", "T:", ""])
+def test_route_refuses_own_or_malformed_prefixes(db_path: Path, prefix: str) -> None:
+    props = Proposals(db_path, FakeTelegram(), USERS)
+
+    async def handler(user: BotUser, data: str) -> None:
+        return None
+
+    with pytest.raises(ValueError):
+        props.route(prefix, handler)
+
+
+def test_route_refuses_a_prefix_twice(db_path: Path) -> None:
+    props = Proposals(db_path, FakeTelegram(), USERS)
+
+    async def handler(user: BotUser, data: str) -> None:
+        return None
+
+    props.route("t:", handler)
+    with pytest.raises(ValueError):
+        props.route("t:", handler)
