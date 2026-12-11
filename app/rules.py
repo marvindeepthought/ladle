@@ -1,7 +1,8 @@
 """The hard rules (prd 5.2, rules 1 to 7), as pure functions (P1, tech-design 6.3).
 
-Nothing here reads the clock, calls a model or writes anything. `load_context` is the only
-function that touches the database, and it only reads. The planner (P2) and the daily check
+Nothing here reads the clock, calls a model or writes anything. `load_context` and the shop
+readers it uses (`shop_bill`, `usual_haul_pantry`, `assumed_haul`, P3) are the only functions
+that touch the database, and they only read. The planner (P2) and the daily check
 (P4) build candidates and check plans with these functions; the bot re-checks a swap with
 `check` before proposing it.
 
@@ -23,7 +24,7 @@ import json
 import sqlite3
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta, timezone
 from typing import Any
 
 COOK_WEEKDAYS = frozenset({0, 1, 2, 3, 4, 5})  # Monday to Saturday (date.weekday())
@@ -196,8 +197,14 @@ def _json(raw: str | None, default: Any) -> Any:
         return default
 
 
-def load_context(conn: sqlite3.Connection, start: date, household_id: int = 1) -> Context:
-    """Everything the rules need to plan or check from `start` on (reads only)."""
+def load_context(
+    conn: sqlite3.Connection, start: date, household_id: int = 1, *, assume_haul: bool = True
+) -> Context:
+    """Everything the rules need to plan or check from `start` on (reads only).
+
+    With `assume_haul` the pantry also holds the usual haul assumed for `start`'s week when
+    that week was planned from it and its shop still has no bill (P3, tech-design 6.8).
+    """
     dishes: dict[int, Dish] = {}
     for row in conn.execute(
         "SELECT id, name_en, slots, main_items, side, repeat_gap_days, active, name_ta,"
@@ -269,6 +276,8 @@ def load_context(conn: sqlite3.Connection, start: date, household_id: int = 1) -
         )
         if (d := _parse_date(row[0])) is not None
     )
+    if assume_haul:
+        pantry = pantry + assumed_haul(conn, start, household_id)
     return Context(
         dishes=dishes,
         items=items_by_name,
@@ -278,6 +287,98 @@ def load_context(conn: sqlite3.Connection, start: date, household_id: int = 1) -
         next_shop=next_sunday_after(start),
         as_of=start,
     )
+
+
+# --- the shop and the usual haul (P3, tech-design 6.8) -------------------------------------
+# A week planned with no bill for its shop assumes the usual weekly haul was bought on the
+# shop day (prd 5.1 step 2). The assumed rows live only in a Context, never in pantry_items.
+
+SHOP_BEFORE_DAYS = 1  # a bill dated from the Saturday before the shop ...
+SHOP_AFTER_DAYS = 6  # ... to the end of the planned week counts for it
+BILL_SOURCE = "photo"  # the veg-shop bill sent to the bot (prd 4.3); not notes or captures
+PLAN_JOBS = ("week_plan", "plan_now")
+_IST = timezone(timedelta(hours=5, minutes=30))  # app.clock.IST; rules never imports clock
+
+
+def _ist_date(stamp: object) -> date | None:
+    if not isinstance(stamp, str):
+        return None
+    try:
+        moment = datetime.fromisoformat(stamp)
+    except ValueError:
+        return None
+    if moment.tzinfo is None:
+        return None
+    return moment.astimezone(_IST).date()
+
+
+def shop_bill(conn: sqlite3.Connection, shop: date, household_id: int = 1) -> str:
+    """`bill`, `invalid` or `none`: the best state among purchases counting for `shop`."""
+    low, high = shop - timedelta(days=SHOP_BEFORE_DAYS), shop + timedelta(days=SHOP_AFTER_DAYS)
+    states: set[str] = set()
+    for pid, state, purchased_on in conn.execute(
+        "SELECT id, state, purchased_on FROM purchases"
+        " WHERE household_id = ? AND deleted = 0 AND source = ?"
+        " AND state IN ('valid', 'applied', 'invalid')",
+        (household_id, BILL_SOURCE),
+    ):
+        dated = _parse_date(purchased_on)
+        if dated is None:
+            first = conn.execute(
+                "SELECT server_ts FROM events WHERE type IN ('bill_uploaded', 'intake_extracted')"
+                " AND json_extract(payload, '$.purchase_id') = ? ORDER BY server_ts LIMIT 1",
+                (pid,),
+            ).fetchone()
+            dated = _ist_date(first[0]) if first else None
+        if dated is not None and low <= dated <= high:
+            states.add(str(state))
+    if states & {"valid", "applied"}:
+        return "bill"
+    return "invalid" if "invalid" in states else "none"
+
+
+def usual_haul_pantry(
+    conn: sqlite3.Connection, shop: date, household_id: int = 1
+) -> tuple[PantryItem, ...]:
+    """One assumed in-stock row per distinct non-staple usual-haul item, bought on `shop`."""
+    out: list[PantryItem] = []
+    for item, shelf_days in conn.execute(
+        "SELECT h.item, i.shelf_days FROM (SELECT DISTINCT item FROM usual_haul"
+        " WHERE household_id = ?) h LEFT JOIN items i ON i.item = h.item"
+        " WHERE coalesce(i.always_stocked, 0) = 0 ORDER BY h.item",
+        (household_id,),
+    ):
+        expires = None if shelf_days is None else shop + timedelta(days=int(shelf_days))
+        out.append(PantryItem(item=item, status=IN_STOCK, bought_on=shop, expires_on=expires))
+    return tuple(out)
+
+
+def planned_monday(start: date) -> date:
+    """The Monday of `start`'s week; the next Monday when `start` is a Sunday."""
+    if start.weekday() == 6:
+        return start + timedelta(days=1)
+    return start - timedelta(days=start.weekday())
+
+
+def assumed_haul(
+    conn: sqlite3.Connection, start: date, household_id: int = 1
+) -> tuple[PantryItem, ...]:
+    """The haul assumed for `start`'s week: only when the newest week plan for that week
+    assumed it and its shop still has no bill (decision card, 11 Dec)."""
+    monday = planned_monday(start)
+    marks = ",".join("?" for _ in PLAN_JOBS)
+    row = conn.execute(
+        f"SELECT json_extract(inputs, '$.usual_haul') FROM plans WHERE household_id = ?"  # noqa: S608
+        f" AND job IN ({marks}) AND json_extract(inputs, '$.monday') = ?"
+        " ORDER BY version DESC LIMIT 1",
+        (household_id, *PLAN_JOBS, monday.isoformat()),
+    ).fetchone()
+    if row is None or row[0] is None:
+        return ()
+    shop = monday - timedelta(days=1)
+    if shop_bill(conn, shop, household_id) == "bill":
+        return ()
+    return usual_haul_pantry(conn, shop, household_id)
 
 
 # --- pantry (rules 2 and 7) -----------------------------------------------------------------
