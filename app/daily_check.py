@@ -77,6 +77,19 @@ def _week_state(conn: sqlite3.Connection, day: date) -> tuple[Any, ...]:
     return meals, days, tuple(swaps)
 
 
+def _picks_now_fail(
+    conn: sqlite3.Connection, day: date, result: planner.PlanResult, keep: set[str]
+) -> bool:
+    """Do the kept picks break a rule against the database as it is now (16.5)?
+
+    Catches what `_week_state` can't see: a note, pantry row or dish changed meanwhile.
+    """
+    ctx = rules.load_context(conn, day)
+    others = [m for m in planner.week_meals(conn, day) if not (m.date == day and m.slot in keep)]
+    picks = [m for m in result.meals if m.date == day and m.slot in keep]
+    return bool(planner.failing_in(ctx, day, [*others, *picks], sorted(keep)))
+
+
 def _model_call(llm: app_llm.LLM, run_id: int) -> planner.ModelCall:
     def call(
         messages: Sequence[Mapping[str, Any]],
@@ -158,7 +171,10 @@ def run(db_path: Path, *, llm: app_llm.LLM | None = None) -> Outcome:
                             stale.append(slot)
                         else:
                             keep.add(slot)
-                    if keep and _week_state(conn, day) != week_before:
+                    if keep and (
+                        _week_state(conn, day) != week_before
+                        or _picks_now_fail(conn, day, result, keep)
+                    ):
                         # Something else in the week changed during the model call, so the
                         # model's picks may now break a rule: re-make the kept slots by code
                         # fill on the week as it is now (deterministic, no model call).
