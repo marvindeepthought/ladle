@@ -185,7 +185,7 @@ def _slot_rows(conn: sqlite3.Connection, f: Fields) -> list[tuple[int, str]]:
         (int(pos), str(status))
         for pos, status in conn.execute(
             "SELECT position, status FROM meals WHERE household_id = 1 AND date = ? AND slot = ? "
-            "ORDER BY position",
+            "AND status != 'replaced' ORDER BY position",
             (f["date"].isoformat(), f["slot"]),
         )
     ]
@@ -214,7 +214,7 @@ def _apply_status(conn: sqlite3.Connection, f: Fields, role: str) -> None:
     previous = rows[0][1] if rows else None
     conn.execute(
         "UPDATE meals SET status = ?, row_version = row_version + 1 "
-        "WHERE household_id = 1 AND date = ? AND slot = ?",
+        "WHERE household_id = 1 AND date = ? AND slot = ? AND status != 'replaced'",
         (f["status"], f["date"].isoformat(), f["slot"]),
     )
     payload: dict[str, Any] = {

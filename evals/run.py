@@ -21,7 +21,7 @@ import subprocess
 import sys
 import weakref
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, date, datetime
 from pathlib import Path
 from typing import Any
@@ -346,10 +346,84 @@ SWAP_BY_PREFERENCE = Step(
 
 # Each eval issue registers its step here (E0 shipped it empty; I2 adds item_normalization,
 # P6 adds note_parse, P2 adds week_plan, B5 adds swap_by_preference).
+# --- daily_check (P4, tech-design 6.6 and 16.7) ---------------------------------------------
+# A case is one replayed evening: the stored week and the day checked. The step finds the
+# slots that break a rule (every slot without a locked meal counts as replannable), replans
+# them through the CaseCall as prod does, and scores code checks only.
+
+
+# Named after his bars (evals/bars.yaml daily_check); reasons_true has no bar yet.
+DAILY_CHECK_METRICS = ("fixes_only_what_broke", "locked_meals_untouched", "reasons_true")
+
+
+def _daily_check_case(call: CaseCall, case: Case) -> dict[str, Any]:
+    ctx, _monday, locked = app_planner.context_from_case(case.data)
+    day = app_planner.case_day(case.data.get("day"))
+    ctx = replace(ctx, as_of=day)
+    stored = app_planner.case_meals(case.data.get("stored", []), "stored")
+    week = [*stored, *locked]
+    locked_slots = {(m.date, m.slot) for m in locked}
+    open_slots = [s for s in app_rules.SLOTS if (day, s) not in locked_slots]
+    failing = app_planner.failing_in(ctx, day, week, open_slots)
+    if not failing:
+        return {name: True for name in DAILY_CHECK_METRICS}
+    answers: list[Any] = []
+
+    def recording(
+        messages: Sequence[Mapping[str, Any]],
+        tools: Sequence[Mapping[str, Any]] | None = None,
+        tool_choice: Mapping[str, Any] | None = None,
+        output_format: Mapping[str, Any] | None = None,
+    ) -> app_llm.LLMResult:
+        result = call(messages, tools, tool_choice, output_format)
+        answers.append(result.message)
+        return result
+
+    result = app_planner.replan_in(ctx, day, week, list(failing), call=recording)
+    targets = {(day, s) for s in failing}
+    after = [m for m in week if (m.date, m.slot) not in targets] + list(result.meals)
+    fixed = not result.unfilled and not app_planner.failing_in(ctx, day, after, list(failing))
+    only_broken = all((m.date, m.slot) in targets for m in result.meals)
+    untouched = not any((m.date, m.slot) in locked_slots for m in result.meals)
+    picks = app_planner.parse_answer(answers[-1]) if answers else None
+    reasons_true = True
+    for slot in result.slots:
+        if slot.filled_by_code or not slot.chosen:
+            continue
+        pick = (picks or {}).get((slot.date, slot.slot))
+        raw = pick.reason if pick is not None else None
+        if not isinstance(raw, str) or app_planner.reason_is_false(
+            raw, ctx, slot.chosen, slot.date
+        ):
+            reasons_true = False
+    return {
+        "fixes_only_what_broke": fixed and only_broken,
+        "locked_meals_untouched": untouched,
+        "reasons_true": reasons_true,
+    }
+
+
+def _daily_check_score(case: Case, answer: Any) -> Mapping[str, bool]:
+    return {name: bool(answer[name]) for name in DAILY_CHECK_METRICS}
+
+
+DAILY_CHECK = Step(
+    name="daily_check",
+    purpose="daily_check",
+    prompt="week_plan",
+    set_file="daily_check/evenings.jsonl",
+    metrics=DAILY_CHECK_METRICS,
+    run_case=_daily_check_case,
+    score_case=_daily_check_score,
+)
+
+# Each eval issue registers its step here (E0 shipped it empty; I2 adds item_normalization,
+# P6 adds note_parse, P2 adds week_plan, P4 adds daily_check).
 STEPS: Mapping[str, Step] = {
     ITEM_NORMALIZATION.name: ITEM_NORMALIZATION,
     NOTE_PARSE.name: NOTE_PARSE,
     WEEK_PLAN.name: WEEK_PLAN,
+    DAILY_CHECK.name: DAILY_CHECK,
     SWAP_BY_PREFERENCE.name: SWAP_BY_PREFERENCE,
 }
 

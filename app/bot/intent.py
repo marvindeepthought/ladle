@@ -174,7 +174,8 @@ def build_context(
 
     plan = conn.execute(
         "SELECT m.date, m.slot, m.status, d.name_en FROM meals m JOIN dishes d ON d.id = m.dish_id"
-        " WHERE m.date BETWEEN ? AND ? ORDER BY m.date, m.slot DESC, m.position",
+        " WHERE m.status != 'replaced' AND m.date BETWEEN ? AND ?"
+        " ORDER BY m.date, m.slot DESC, m.position",
         (start.isoformat(), end.isoformat()),
     ).fetchall()
     meals: dict[tuple[str, str], tuple[str, list[str]]] = {}
