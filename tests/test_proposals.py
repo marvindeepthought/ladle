@@ -316,6 +316,8 @@ def test_startup_wires_proposals_into_intent_and_the_poller(
         "admin_summary",
         "swap_meal",  # B5 (8.6)
     }
+    # swap_meal goes to the swap flow, not to proposals' generic propose handler.
+    assert getattr(intent.handlers["swap_meal"], "__qualname__", "") == "Swaps.handler"
 
 
 # --------------------------------------------------------------------------- review round 1

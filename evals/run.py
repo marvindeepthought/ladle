@@ -344,8 +344,6 @@ SWAP_BY_PREFERENCE = Step(
     score_case=_swap_score,
 )
 
-# Each eval issue registers its step here (E0 shipped it empty; I2 adds item_normalization,
-# P6 adds note_parse, P2 adds week_plan, B5 adds swap_by_preference).
 # --- daily_check (P4, tech-design 6.6 and 16.7) ---------------------------------------------
 # A case is one replayed evening: the stored week and the day checked. The step finds the
 # slots that break a rule (every slot without a locked meal counts as replannable), replans
@@ -418,7 +416,7 @@ DAILY_CHECK = Step(
 )
 
 # Each eval issue registers its step here (E0 shipped it empty; I2 adds item_normalization,
-# P6 adds note_parse, P2 adds week_plan, P4 adds daily_check).
+# P6 adds note_parse, P2 adds week_plan, P4 adds daily_check, B5 adds swap_by_preference).
 STEPS: Mapping[str, Step] = {
     ITEM_NORMALIZATION.name: ITEM_NORMALIZATION,
     NOTE_PARSE.name: NOTE_PARSE,
