@@ -315,7 +315,7 @@ The contract the I2 tests are written against (prd 5.4 step 3, acceptance I3). N
 | POST /api/capture/budget | capture bearer | `{run_id, est_usd}` → `{ok}`; then `{run_id, usage}` |
 | POST /api/capture | capture bearer | `{account_label, orders:[...], run:{...}}` |
 | (no HTTP route) | Telegram user ID on the allow-list | bot actions, prd 5.7. Household routes /week, /add, /spend, /admin, /notes, /meals, /days, /plan and /h/ are removed |
-| GET /healthz | none | 200, or 503 when the kitchen heartbeat is stale in the 8 AM to 9 PM window; no data in the body. 🆕 Fly's own check sends `X-Ladle-Probe: fly` and gets the app-only answer (11.3) |
+| GET /healthz | none | 200, or 503 when the kitchen heartbeat is stale in the 8 AM to 9 PM window; no data in the body. Fly's own check sends `X-Ladle-Probe: fly` and gets the app-only answer (11.3) |
 
 ### 8.1 Bot poller interface (B1, issue #21)
 
@@ -473,9 +473,9 @@ prd 9 and section 6 (job `alerts`). `app/alerts.py`; no migration (F4's `alerts`
 - **Job failures.** `jobs.run` clears `job_failed:<name>` when the job returns and raises it (message: job name and the exception's type, nothing else) when it raises anything but `JobBusy`, in its own connection, then re-raises. A failure to write the alert is logged by type and never hides the job's exception.
 - **Send (`await alerts.send_pending(db_path, client, users) -> int`).** `client` is B1's `TelegramClient`, `users` the `BOT_USERS` map. For each row needing a message, oldest first: a raise when `cleared_at` and `notified_raise_at` are NULL; a clear when `notified_raise_at` is set and `cleared_at` is set and `notified_clear_at` is NULL. A row cleared before its raise was sent gets no message at all. Text: `"Alert: <message>"` on raise and `"Cleared: <message>"` on clear, plain. It sends one message to each recipient of the kind's group; then, if at least one send succeeded, it sets `notified_raise_at` (or `notified_clear_at`) and writes one `bot_push` event per recipient (`kind = alert`, `job_run_id` NULL, `delivered` true or false, `user_role` `k` or `w`, device_role `system`) in one transaction. If every send failed it writes nothing and tries again next time; a recipient whose send failed while another's worked is not retried. A kind with no recipient (no admin user) is marked sent with no message and no event. Returns the number of messages sent. Errors are logged by type; chat IDs and message text never reach a log or event.
 - **Running it.** Until the scheduler exists, `app.main` starts an alerts loop beside the poller, only when `TELEGRAM_BOT_TOKEN` and `BOT_USERS` are both set: every 15 minutes it runs `jobs.run("alerts", db_path)` in a thread, then `send_pending` with the poller's client and users. Without the bot secrets, nothing is evaluated or sent by the app; replay can still run job `alerts`.
-- **Not here.** The /admin reply (B4), the bot-loop guard that refuses the 51st call (B4), the weekly cost line (B7), fallback messages (P5), /healthz returning 503 (A2, 🆕 11.3, built on `kitchen_offline` here) and the external uptime checker (his service, Gate D).
+- **Not here.** The /admin reply (B4), the bot-loop guard that refuses the 51st call (B4), the weekly cost line (B7), fallback messages (P5), /healthz returning 503 (A2, 11.3, built on `kitchen_offline` here) and the external uptime checker (his service, Gate D).
 
-### 11.3 🆕 Health check (A2, issue #43)
+### 11.3 Health check (A2, issue #43)
 
 prd 9 and acceptance A6. `GET /healthz` stays the one `public` route (section 9): no auth, no cookie, and a body that is fixed text only.
 
