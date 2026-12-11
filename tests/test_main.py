@@ -102,3 +102,18 @@ def test_access_log_redacts_pairing_secret() -> None:
     assert any(
         isinstance(f, RedactPairingPath) for f in logging.getLogger("uvicorn.access").filters
     )
+
+
+def test_healthz_never_creates_a_missing_database(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A deleted database stays deleted, so a restore at the next start still runs (11.3)."""
+    db_path = tmp_path / "ladle.db"
+    monkeypatch.setenv(db.DB_ENV, str(db_path))
+    with TestClient(app) as client:
+        assert client.get("/healthz").status_code == 200
+        for suffix in ("", "-wal", "-shm"):
+            Path(f"{db_path}{suffix}").unlink(missing_ok=True)
+        response = client.get("/healthz")
+        assert (response.status_code, response.text) == (503, "unavailable")
+    assert not db_path.exists()

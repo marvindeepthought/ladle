@@ -36,12 +36,14 @@ from fastapi.responses import (
     Response,
 )
 
-from app import __version__, alerts, backup, cost_line, db, events, kitchen, kitchen_auth, llm
+from app import __version__, alerts, backup, clock, cost_line, db, events, kitchen, kitchen_auth, llm
 from app.bot import intent as bot_intent
 from app.bot import poller as bot_poller
 from app.bot import proposals as bot_proposals
 from app.bot import replies as bot_replies
 from app.bot import telegram as bot_telegram
+
+log = logging.getLogger(__name__)
 
 
 @asynccontextmanager
@@ -244,10 +246,34 @@ async def kitchen_not_paired(request: Request, exc: KitchenNotPaired) -> Respons
     return response
 
 
+PROBE_HEADER = "X-Ladle-Probe"
+FLY_PROBE = "fly"  # sent by fly.toml's check: app-only answer (tech-design 11.3)
+
+
 @app.get("/healthz", response_class=PlainTextResponse)
-def healthz() -> str:
-    """Liveness for Fly and the uptime checker; no auth, no data in the body (tech-design 8)."""
-    return "ok"
+def healthz(request: Request) -> Response:
+    """Health for the uptime checker and Fly (tech-design 11.3); fixed text, no auth.
+
+    Fly's probe gets 200 while the process answers. Anyone else gets 503 while the kitchen is
+    offline (alerts.kitchen_offline), or when the database can't be read.
+    """
+    if request.headers.get(PROBE_HEADER) == FLY_PROBE:
+        return PlainTextResponse("ok")
+    try:
+        # Read only: a missing file must stay missing (A3's restore refuses an existing one).
+        uri = f"{Path(request.app.state.db_path).resolve().as_uri()}?mode=ro"
+        conn = sqlite3.connect(uri, uri=True)
+        try:
+            conn.execute("PRAGMA busy_timeout = 5000")
+            offline = alerts.kitchen_offline(conn, clock.now())
+        finally:
+            conn.close()
+    except (sqlite3.Error, OSError, RuntimeError) as exc:
+        log.warning("healthz: database unreadable (%s)", type(exc).__name__)
+        return PlainTextResponse("unavailable", status_code=503)
+    if offline:
+        return PlainTextResponse("kitchen offline", status_code=503)
+    return PlainTextResponse("ok")
 
 
 @app.get("/k/{secret}")
