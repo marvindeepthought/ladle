@@ -123,13 +123,19 @@ If no run shows `relaxation` or `filled_by_code`, the forced model error in step
 | 2 | `fly ssh console -a ladle-kitchen -C "python -m app.backup backup"` (goes to `/data/dryrun-backups`) | the key `ladle-<fake date>.tar.gz` |
 | 3 | `D fingerprint`, then `D restore-check` | **check:** the restored copy's fingerprint equals the live one (`same week plan`) |
 | 4 | `D check D6 --since SUN1T21:00:00+05:30` | same as step 3, as a PASS line |
-| 5 | Start a second copy of the app from the backup on a fresh, empty path, the way a fresh volume starts (A4's "app starts"), with the bot secrets removed so it can't poll the test bot: the command below | **check:** `/healthz` answers `ok`, and the fresh copy's fingerprint equals step 3's live one |
+| 5 | Start a second copy of the app from the backup on a fresh, empty path, the way a fresh volume starts (A4's "app starts"), with the bot secrets removed so it can't poll the test bot: the command below | **check:** `/healthz` answers `ok` (a 503 `kitchen offline` also shows the restored database was read; `unavailable` means it wasn't), and the fresh copy's fingerprint equals step 3's live one |
 
 ```sh
-fly ssh console -a ladle-kitchen -C "sh -c 'rm -rf /tmp/fresh && mkdir /tmp/fresh && cp /data/dryrun.json /tmp/fresh/ && env -u TELEGRAM_BOT_TOKEN -u BOT_USERS LADLE_DB_PATH=/tmp/fresh/ladle.db LADLE_RESTORE=latest timeout 25 uvicorn app.main:app --port 8081 & sleep 15; curl -s -H X-Ladle-Probe:fly localhost:8081/healthz; echo; LADLE_DB_PATH=/tmp/fresh/ladle.db python -m app.dryrun fingerprint; wait; rm -rf /tmp/fresh'"
+fly ssh console -a ladle-kitchen     # then, inside the machine:
+rm -rf /tmp/fresh && mkdir /tmp/fresh && cp /data/dryrun.json /tmp/fresh/
+env -u TELEGRAM_BOT_TOKEN -u BOT_USERS -u ANTHROPIC_API_KEY LADLE_DB_PATH=/tmp/fresh/ladle.db LADLE_RESTORE=latest timeout 25 uvicorn app.main:app --port 8081 &
+sleep 15
+python -c 'import urllib.request as u; print(u.urlopen("http://127.0.0.1:8081/healthz").read())'
+LADLE_DB_PATH=/tmp/fresh/ladle.db python -m app.dryrun fingerprint
+wait; rm -rf /tmp/fresh; exit
 ```
 
-`dryrun.json` is copied so the fresh copy reads the same fake date (the fingerprint covers meals from yesterday on). Steps 3 to 5 restore through the same code a new volume's startup runs (tech-design 11.1), from the backups on this volume. A restore onto a brand-new Fly volume needs the bucket as its store (a new volume can't reach `/data/dryrun-backups`); whether that also happens in the sitting is Kirushanth's call (decision card, 11 Dec), because it puts a fake-dated backup in the real bucket that then has to be deleted before go-live.
+[unverified: not run on Fly; the 256 MB machine holding two copies for 25 seconds is the risk. If the live app is killed for memory, Fly restarts it and the step is run again after `fly scale memory 512 -a ladle-kitchen` for the sitting.] The copy has no bot secrets (it must not poll the test bot) and no model key, and `/healthz` is called without the Fly probe header so it reads the restored database. `dryrun.json` is copied so the fresh copy reads the same fake date (the fingerprint covers meals from yesterday on). Steps 3 to 5 restore through the same code a new volume's startup runs (tech-design 11.1), from the backups on this volume. A restore onto a brand-new Fly volume needs the bucket as its store (a new volume can't reach `/data/dryrun-backups`); whether that also happens in the sitting is Kirushanth's call (decision card, 11 Dec), because it puts a fake-dated backup in the real bucket that then has to be deleted before go-live.
 
 ## Sign-off
 
