@@ -305,9 +305,6 @@ def test_main_router_sends_bill_buttons_to_bills(
     async def bills_cb(self: Any, user: Any, data: str | None) -> None:
         calls.append(("bills", data))
 
-    async def proposals_cb(self: Any, user: Any, data: str | None) -> None:
-        calls.append(("proposals", data))
-
     monkeypatch.setenv("LADLE_DB_PATH", str(db_path))
     monkeypatch.setenv("TELEGRAM_BOT_TOKEN", "1:" + "a" * 10)
     monkeypatch.setenv("BOT_USERS", USERS)
@@ -315,7 +312,6 @@ def test_main_router_sends_bill_buttons_to_bills(
     monkeypatch.setattr(main.bot_poller, "Poller", Recorder)
     monkeypatch.setattr(main.bot_telegram, "PTBClient", lambda token: _Closing())
     monkeypatch.setattr(bot_bills.Bills, "on_callback", bills_cb)
-    monkeypatch.setattr(bot_proposals.Proposals, "on_callback", proposals_cb)
     with TestClient(main.app):
         router = seen["on_callback"]
         user = next(iter(load_users(USERS).values()))
@@ -326,7 +322,8 @@ def test_main_router_sends_bill_buttons_to_bills(
             await router(user, None)
 
         asyncio.run(go())
-    assert calls == [("bills", "b:ok:1"), ("proposals", "c:abc"), ("proposals", None)]
+    # Only "b:" reaches the bills (through Proposals.route, B6); the rest stays with proposals.
+    assert calls == [("bills", "b:ok:1")]
 
 
 class _Closing(_Fake):

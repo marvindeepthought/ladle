@@ -40,6 +40,7 @@ MAX_PHOTO_BYTES = 7_000_000  # 10 MB base64 per image (Anthropic vision docs, re
 SHOWN_CHARS = 40
 RUN_KIND = "intake"
 BILLS_DIR = "bills"
+PREFIX = "b:"  # callback data of the bill buttons, routed by `Proposals.route` (6.7)
 _EXT = {"image/jpeg": "jpg", "image/png": "png", "image/webp": "webp"}
 
 READING = "Reading the bill…"
