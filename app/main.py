@@ -48,6 +48,7 @@ from app import (
     kitchen_auth,
     llm,
 )
+from app.bot import bills as bot_bills
 from app.bot import intent as bot_intent
 from app.bot import poller as bot_poller
 from app.bot import proposals as bot_proposals
@@ -80,6 +81,9 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     model = llm.LLM(path, llm.make_client()) if os.environ.get("ANTHROPIC_API_KEY") else None
     # Proposals and Confirm (B3, tech-design 8.4): write actions become proposals, taps decide.
     proposals = bot_proposals.Proposals(path, client, users)
+    # Bill photos and their buttons (I3, tech-design 6.7); correct_bill_line is a proposal.
+    bills = bot_bills.Bills(path, model, client, users)
+    proposals.register(bills.correction_spec())
     # Read replies and slash commands (B4, 8.5).
     holder: list[bot_poller.Poller] = []
     reads = bot_replies.Reads(path, client, dropped=lambda: holder[0].dropped if holder else 0)
@@ -87,8 +91,21 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         path, model, client, handlers={**proposals.handlers(), **reads.handlers()}, commands=reads
     )
     stop = asyncio.Event()
+
+    async def on_callback(user: bot_poller.BotUser, data: str | None) -> None:
+        # "b:" is a bill button (I3, 6.7); everything else is a proposal tap (B3, 8.4).
+        if (data or "").startswith("b:"):
+            await bills.on_callback(user, data)
+        else:
+            await proposals.on_callback(user, data)
+
     poller = bot_poller.Poller(
-        path, client, users, on_text=intent.on_text, on_callback=proposals.on_callback
+        path,
+        client,
+        users,
+        on_text=intent.on_text,
+        on_callback=on_callback,
+        on_photo=bills.on_photo,
     )
     holder.append(poller)
     task = asyncio.create_task(poller.run(stop))
@@ -111,6 +128,10 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
                 await running
             except asyncio.CancelledError:
                 pass
+        try:  # let a bill being read finish its reply, briefly
+            await asyncio.wait_for(bills.drain(), timeout=10)
+        except TimeoutError:
+            pass
         await client.aclose()
 
 

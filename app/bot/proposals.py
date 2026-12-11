@@ -53,7 +53,7 @@ _CALLBACK = re.compile(r"^([cx]):([A-Za-z0-9_-]{16,64})$")
 _WEEKDAYS = ("Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday")
 
 Fields = Mapping[str, Any]
-Kind = Literal["day", "meal"]
+Kind = Literal["day", "meal", "none"]  # "none": no touched row or version check (prd 5.7 rule 2)
 
 
 def long_day(d: date) -> str:
@@ -106,8 +106,11 @@ def _event(conn: sqlite3.Connection, type_: str, payload: dict[str, Any], role: 
 # ----------------------------------------------------------------------------- touched rows
 
 
-def touched(conn: sqlite3.Connection, kind: Kind, fields: Fields) -> tuple[str, int]:
-    """(touched_row, version) for a proposal (8.4 Touched row and version)."""
+def touched(conn: sqlite3.Connection, kind: Kind, fields: Fields) -> tuple[str | None, int | None]:
+    """(touched_row, version) for a proposal (8.4 Touched row and version); kind `none` has
+    neither, so Confirm never finds it stale (notes, told-cook and bill actions, prd 5.7)."""
+    if kind == "none":
+        return None, None
     day: date = fields["date"]
     if kind == "day":
         (n,) = conn.execute(

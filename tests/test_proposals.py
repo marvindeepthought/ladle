@@ -294,12 +294,17 @@ def test_startup_wires_proposals_into_intent_and_the_poller(
     monkeypatch.setattr(main.bot_telegram, "PTBClient", lambda token: FakeTelegram())
     with TestClient(main.app):
         pass
-    callback = seen["on_callback"]
-    assert isinstance(callback.__self__, Proposals)
+    # I3: callbacks go through a router ("b:" to the bills, the rest to proposals), and
+    # photos to the bills (tech-design 6.7).
+    assert callable(seen["on_callback"])
+    from app.bot.bills import Bills
+
+    assert isinstance(seen["on_photo"].__self__, Bills)
     intent = seen["on_text"].__self__
-    # B4's read handlers sit beside B3's in the same map (wave 3c).
-    assert {"skip_day", "unskip_day", "set_meal_status"} <= set(intent.handlers)
-    assert set(intent.handlers) - {"skip_day", "unskip_day", "set_meal_status"} == {
+    # B4's read handlers sit beside B3's in the same map (wave 3c); I3 adds correct_bill_line.
+    writes = {"skip_day", "unskip_day", "set_meal_status", "correct_bill_line"}
+    assert writes <= set(intent.handlers)
+    assert set(intent.handlers) - writes == {
         "show_plan",
         "show_shopping_list",
         "show_spend",

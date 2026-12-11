@@ -422,7 +422,7 @@ The contract the B1 tests are written against. The poller is the only way an upd
   1. Allowed only if `user_id` is in `users`, `chat_type == "private"`, and `chat_id` equals that user's `chat_id`. Anything else is dropped: no message, no callback answer, no handler call, no model call, no `bot_messages` row; only `dropped` goes up (B1, G3).
   2. An update whose `update_id` already has a `bot_messages` row is skipped (replay after a crash).
   3. A button tap is answered at once with `answer_callback`, then passed to `on_callback(user, callback_data)`. No row is stored.
-  4. A voice note gets `VOICE_REPLY` ("I can't hear voice notes yet, please type.", prd 4.2). Anything else without text (photo, sticker) gets `TEXT_ONLY_REPLY` until I3 takes bill photos. Each stores a row with `text` NULL and no handler runs. The reply texts, `MAX_TEXT_CHARS` and `Incoming` are in `app.bot.poller`. No row, no handler.
+  4. A voice note gets `VOICE_REPLY` ("I can't hear voice notes yet, please type.", prd 4.2). Anything else without text (photo, sticker) gets `TEXT_ONLY_REPLY` until I3 takes bill photos (🆕 since I3, a photo or image document goes to `on_photo` when it is set, 6.7). Each stores a row with `text` NULL and no handler runs. The reply texts, `MAX_TEXT_CHARS` and `Incoming` are in `app.bot.poller`. No row, no handler.
   5. Text whose Tamil-script letters outnumber its Latin letters gets `ENGLISH_PLEASE` and goes no further; its row is stored (G8; prd 4.2: English in, dish names typed in English letters, so mixed text such as "swap to ரசம்" is passed on).
   6. Text longer than `MAX_TEXT_CHARS` (1,000) is cut to its first 1,000 characters and `CUT_NOTE` is sent before anything else happens to it (G7, parser part; B2 makes the one model call).
   7. The row is stored in `bot_messages` (`update_id`, `role` (`k` or `w`), `text` as cut, `sent_at`, `received_at` from `clock.now()`, `action` NULL), then `on_text(Incoming)` runs. `Incoming` is a frozen dataclass: `update_id`, `bot_message_id` (the row's id), `user`, `text`, `truncated: bool`, `sent_at`. B2 plugs intent in here; with no handler nothing more happens. Handlers are async and awaited. `bot_messages` is append-only (F4), so `action` and `llm_call_id` stay NULL on these rows: the chosen action is recorded in the `bot_message` event (prd 8.1), which B2 writes for messages passed to `on_text`. For a message the poller answers itself (steps 4 and 5) it writes that event in the row's transaction, with `action` `voice_note`, `not_text` or `not_english`, `fields_ok` and `model_ok` false, `clarify_turn` 0, `cost_usd` 0, `device_role` `household`.
@@ -571,7 +571,7 @@ The contract the B4 tests are written against. Read replies are plain text (no p
   - K1 builds the auth only: a paired `GET /kitchen` answers 200 with a placeholder page and `GET /kitchen/week.json` 200 with `{"version": 0, "days": []}`; K2 builds the page and the real `week.json`.
 - Server-only keys: Anthropic, TTS, backup bucket, Telegram bot token. Nothing secret in templates or JS.
 - Capture agent: browser profiles, screenshots and its token stay on Kirushanth's computer; it strips name, address and phone from order text before upload; it never types passwords or codes; a URL allow-list blocks cart, checkout and payment paths.
-- Bill photos: received as Telegram photos (already compressed by Telegram; the largest size is downloaded through getFile, 20 MB limit, search result, unverified); a photo sent as a file over 10 MB [guess] is refused. Resized on the server to ≤ 1,568 px long edge before the model call; stored outside the static folder.
+- Bill photos: received as Telegram photos (already compressed by Telegram; downloaded through getFile, 20 MB limit, search result, unverified). 🆕 The largest size with a long edge ≤ 2,576 px is taken and not resized on the server: the API downsizes bigger images itself and Sonnet 5.5 costs at most 4,784 image tokens per image (Anthropic vision docs, read 11 Dec); a photo or image file over 7 MB is refused (the API takes at most 10 MB base64 per image, same docs). Stored under `<media>/bills/`, never served (6.7).
 
 ## 10. External calls
 
@@ -767,14 +767,14 @@ Added 7 Dec after Kirushanth flagged it was missing. This section is the single 
 | Layer | Guard | Where | Proven by |
 | --- | --- | --- | --- |
 | Input | Allow-listed user IDs, private chat only, groups disabled | bot/poller.py, BotFather | B1 |
-| Input | Message ≤ 1,000 chars [guess]; photos only as bills, ≤ 10 MB; voice notes refused | bot/poller.py | G7, I4 |
+| Input | Message ≤ 1,000 chars [guess]; photos only as bills, 🆕 ≤ 7 MB (6.7); voice notes refused | bot/poller.py, 🆕 bot/bills.py | G7, I4 |
 | Input | Loop guard 50 model calls an hour; late messages re-asked | bot/intent.py | G10, B12 |
 | Model call | One module calls models; request-field allow-list; per-purpose model, effort, max_tokens; cost pre-check; timeouts; one retry; every call logged | llm.py | A2, A3 |
 | Model call | Prompts versioned and hashed; untrusted text (notes, earlier turns, page text) passed in delimited data blocks; no names, phones or IDs in prompts (roles k and w only) | app/prompts, llm.py | prompt review, G1 |
 | Output | Strict tool schema, enum actions, ID lookups, date windows; no tool call or refusal → unclear | bot/actions.py | B5, B10 |
 | Output | Extraction validators: line sum vs total, duplicates, qty and price in plausible ranges [guess per category], no lines without a price | intake.py | I1, I2, G2 |
 | Output | Planner: six hard rules in code after every model answer; code fill; reasons length-capped and checked against the plan | rules.py, planner.py | W1, W2, G9 |
-| Output | Text the household reads about a change is rendered by code from validated fields; model text shown only as the clarify question and planner reason, both escaped and capped | replies.py | B11, G9 |
+| Output | Text the household reads about a change is rendered by code from validated fields; model text shown only as the clarify question and planner reason, both escaped and capped, 🆕 and text read off a bill (store and line names), cleaned and cut to 40 characters, so it can be checked against the paper bill (6.7) | replies.py, 🆕 bot/bills.py | B11, G9, 🆕 G2 |
 | Action | Confirm tap by the right person, in their chat, before expiry, once; staleness per touched row; one action per message; admin checked in code; nothing deleted | bot/actions.py | B2, B4, G6 |
 | Agent (capture) | Read-only; URL allow-list in the executor; javascript_exec and file_upload off; step budget 25; server budget check per step; stop on login; never OTP; page content untrusted; PII stripped before upload; screenshots local | capture/ | C1 to C5, G11 |
 | Cost | Month cap $14, per-run caps, Console backstops, cut order, 50% and 80% alerts, per-purpose drift alert, weekly cost line | llm.py, alerts.py | A3, D5 |

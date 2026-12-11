@@ -269,27 +269,43 @@ def apply_purchase(conn: sqlite3.Connection, purchase_id: int) -> int:
     """Fan a valid or invalid purchase out to the pantry; state -> applied. No event."""
     row = _row(conn, purchase_id)
     _require(row, "valid", "invalid")
-    bought_on = _iso_date(row["purchased_on"]) or clock.now_ist().date().isoformat()
     written = 0
-    for line_id, item, qty, unit, shelf_days in conn.execute(
-        "SELECT l.id, l.item, l.qty, l.unit, i.shelf_days FROM purchase_lines l"
-        " JOIN items i ON i.item = l.item"
-        " WHERE l.purchase_id = ? AND i.always_stocked = 0 ORDER BY l.id",
-        (purchase_id,),
+    for (line_id,) in conn.execute(
+        "SELECT id FROM purchase_lines WHERE purchase_id = ? ORDER BY id", (purchase_id,)
     ).fetchall():
-        expires_on = (
-            None
-            if shelf_days is None
-            else (date.fromisoformat(bought_on) + timedelta(days=int(shelf_days))).isoformat()
-        )
-        conn.execute(
-            "INSERT INTO pantry_items (item, qty, unit, bought_on, expires_on, status,"
-            " source_line_id) VALUES (?, ?, ?, ?, ?, 'in_stock', ?)",
-            (item, qty, unit, bought_on, expires_on, line_id),
-        )
-        written += 1
+        written += fan_out_line(conn, int(line_id))
     conn.execute("UPDATE purchases SET state = 'applied' WHERE id = ?", (purchase_id,))
     return written
+
+
+def fan_out_line(conn: sqlite3.Connection, line_id: int) -> bool:
+    """Write the line's one pantry row (I3, tech-design 6.7), as `apply_purchase` does: only
+    when its `item` is a tracked item and it has no `in_stock` row yet. Never commits."""
+    found = conn.execute(
+        "SELECT l.item, l.qty, l.unit, i.shelf_days, p.purchased_on FROM purchase_lines l"
+        " JOIN items i ON i.item = l.item JOIN purchases p ON p.id = l.purchase_id"
+        " WHERE l.id = ? AND i.always_stocked = 0",
+        (line_id,),
+    ).fetchone()
+    if found is None:
+        return False
+    if conn.execute(
+        "SELECT 1 FROM pantry_items WHERE source_line_id = ? AND status = 'in_stock'", (line_id,)
+    ).fetchone():
+        return False
+    item, qty, unit, shelf_days, purchased_on = found
+    bought_on = _iso_date(purchased_on) or clock.now_ist().date().isoformat()
+    expires_on = (
+        None
+        if shelf_days is None
+        else (date.fromisoformat(bought_on) + timedelta(days=int(shelf_days))).isoformat()
+    )
+    conn.execute(
+        "INSERT INTO pantry_items (item, qty, unit, bought_on, expires_on, status,"
+        " source_line_id) VALUES (?, ?, ?, ?, ?, 'in_stock', ?)",
+        (item, qty, unit, bought_on, expires_on, line_id),
+    )
+    return True
 
 
 # --- the 24 h apply (job) --------------------------------------------------------------
