@@ -297,7 +297,15 @@ def test_startup_wires_proposals_into_intent_and_the_poller(
     callback = seen["on_callback"]
     assert isinstance(callback.__self__, Proposals)
     intent = seen["on_text"].__self__
-    assert set(intent.handlers) == {"skip_day", "unskip_day", "set_meal_status"}
+    # B4's read handlers sit beside B3's in the same map (wave 3c).
+    assert {"skip_day", "unskip_day", "set_meal_status"} <= set(intent.handlers)
+    assert set(intent.handlers) - {"skip_day", "unskip_day", "set_meal_status"} == {
+        "show_plan",
+        "show_shopping_list",
+        "show_spend",
+        "show_notes",
+        "admin_summary",
+    }
 
 
 # --------------------------------------------------------------------------- review round 1
