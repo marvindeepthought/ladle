@@ -797,23 +797,16 @@ def store_plan(
         ).fetchone()
         if row is not None:
             raise ValueError(f"{plan.date.isoformat()} {plan.slot} already has a stored meal")
-    inputs = {
-        "slots": len(result.slots),
-        "retries": result.retries,
-        "fallback": list(result.fallback),
-    }
-    cursor = conn.execute(
-        "INSERT INTO plans (household_id, created_at, job, inputs) VALUES (?, ?, ?, ?)",
-        (
-            household_id,
-            clock.now().isoformat(timespec="milliseconds"),
-            job,
-            json.dumps(inputs, separators=(",", ":")),
-        ),
+    version = new_plan_version(
+        conn,
+        job=job,
+        inputs={
+            "slots": len(result.slots),
+            "retries": result.retries,
+            "fallback": list(result.fallback),
+        },
+        household_id=household_id,
     )
-    version = cursor.lastrowid
-    if version is None:  # pragma: no cover - sqlite always sets it after an INSERT
-        raise RuntimeError("plans insert returned no version")
     reasons = {(p.date, p.slot): p.reason for p in result.slots}
     for meal in result.meals:
         conn.execute(
@@ -829,6 +822,12 @@ def store_plan(
                 reasons.get((meal.date, meal.slot)) if meal.position == 0 else None,
             ),
         )
+    _record_plan(conn, result, job=job, version=version)
+    return version
+
+
+def _record_plan(conn: sqlite3.Connection, result: PlanResult, *, job: str, version: int) -> None:
+    """One `plan_generated` event for `result` stored as `version` (prd 8.1)."""
     events.record(
         conn,
         {
@@ -857,8 +856,255 @@ def store_plan(
             },
         },
     )
+
+
+
+# --- replanning a stored slot (P4, tech-design 6.6) ---------------------------------------
+# One way to rewrite a stored slot, shared by the daily check (P4), swap (B5) and
+# unskip_meal (B8). Rows are never deleted (section 4): a position the new plan doesn't use
+# gets status 'replaced' (migration 007). None of these functions commits.
+
+REPLACED = "replaced"
+PERSON_SET = ("skipped", "changed")
+
+
+def new_plan_version(
+    conn: sqlite3.Connection,
+    *,
+    job: str,
+    inputs: Mapping[str, Any] | None = None,
+    household_id: int = 1,
+) -> int:
+    """Insert a `plans` row and return its version (no event)."""
+    cursor = conn.execute(
+        "INSERT INTO plans (household_id, created_at, job, inputs) VALUES (?, ?, ?, ?)",
+        (
+            household_id,
+            clock.now().isoformat(timespec="milliseconds"),
+            job,
+            json.dumps(dict(inputs or {}), separators=(",", ":")),
+        ),
+    )
+    version = cursor.lastrowid
+    if version is None:  # pragma: no cover - sqlite always sets it after an INSERT
+        raise RuntimeError("plans insert returned no version")
     return version
 
+
+def _current_rows(
+    conn: sqlite3.Connection, day: date, slot: str, household_id: int
+) -> list[sqlite3.Row | tuple[Any, ...]]:
+    return list(
+        conn.execute(
+            "SELECT position, status, locked FROM meals WHERE household_id = ? AND date = ?"
+            " AND slot = ? AND status != ? ORDER BY position",
+            (household_id, day.isoformat(), slot, REPLACED),
+        )
+    )
+
+
+def write_slot(
+    conn: sqlite3.Connection,
+    day: date,
+    slot: str,
+    meals: Sequence[Meal],
+    *,
+    plan_version: int,
+    reason: str | None = None,
+    locked: bool = False,
+    household_id: int = 1,
+) -> None:
+    """Rewrite one stored slot in place; dropped positions become 'replaced' (6.6)."""
+    positions = [m.position for m in meals]
+    if not meals or 0 not in positions or len(set(positions)) != len(positions):
+        raise ValueError("write_slot needs meals with a position 0 and no repeated position")
+    if any(m.date != day or m.slot != slot for m in meals):
+        raise ValueError("write_slot meals must all be for the slot being written")
+    if any(not 0 <= p <= MAX_SIDES for p in positions):
+        raise ValueError("write_slot position out of range")
+    current = {int(r[0]) for r in _current_rows(conn, day, slot, household_id)}
+    if not current:
+        raise ValueError(f"{day.isoformat()} {slot} has no stored meal to rewrite")
+    key = (household_id, day.isoformat(), slot)
+    for meal in sorted(meals, key=lambda m: m.position):
+        values = (
+            meal.dish_id,
+            plan_version,
+            int(locked),
+            reason if meal.position == 0 else None,
+        )
+        updated = conn.execute(
+            "UPDATE meals SET dish_id = ?, plan_version = ?, status = 'planned', locked = ?,"
+            " reason = ?, row_version = row_version + 1"
+            " WHERE household_id = ? AND date = ? AND slot = ? AND position = ?",
+            (*values, *key, meal.position),
+        ).rowcount
+        if not updated:
+            conn.execute(
+                "INSERT INTO meals (household_id, date, slot, position, dish_id, plan_version,"
+                " locked, status, reason) VALUES (?, ?, ?, ?, ?, ?, ?, 'planned', ?)",
+                (*key, meal.position, *values),
+            )
+    for position in sorted(current - set(positions)):
+        conn.execute(
+            "UPDATE meals SET status = ?, plan_version = ?, row_version = row_version + 1"
+            " WHERE household_id = ? AND date = ? AND slot = ? AND position = ?",
+            (REPLACED, plan_version, *key, position),
+        )
+
+
+def _week_monday(day: date) -> date:
+    return day - timedelta(days=day.weekday())
+
+
+def week_meals(conn: sqlite3.Connection, day: date, household_id: int = 1) -> tuple[Meal, ...]:
+    """Current, not skipped, meals of `day`'s week (Monday to Saturday), with `locked`."""
+    monday = _week_monday(day)
+    out = []
+    for raw_date, slot, position, dish_id, locked in conn.execute(
+        "SELECT date, slot, position, dish_id, locked FROM meals"
+        " WHERE household_id = ? AND date >= ? AND date <= ? AND status NOT IN ('skipped', ?)"
+        " ORDER BY date, slot, position",
+        (household_id, monday.isoformat(), (monday + timedelta(days=5)).isoformat(), REPLACED),
+    ):
+        d = _date(raw_date)
+        if d is not None:
+            out.append(Meal(d, str(slot), int(position), int(dish_id), locked=bool(locked)))
+    return tuple(out)
+
+
+def _not_in_history(ctx: Context, meals: Sequence[Meal]) -> list[Meal]:
+    """`meals` minus those `ctx.history` already holds (load_context puts earlier days there)."""
+    seen = {(m.date, m.slot, m.position) for m in ctx.history}
+    return [m for m in meals if (m.date, m.slot, m.position) not in seen]
+
+
+def failing_in(
+    ctx: Context, day: date, meals: Sequence[Meal], slots: Sequence[str]
+) -> dict[str, tuple[str, ...]]:
+    """Slots in `slots` on `day` whose meals break a rule (rule 4 left out), with codes."""
+    wanted = set(slots)
+    out: dict[str, list[str]] = {}
+    for v in rules.check(_not_in_history(ctx, meals), ctx):
+        if v.rule == 4 or v.date != day or v.slot not in wanted:
+            continue
+        codes = out.setdefault(str(v.slot), [])
+        if v.code not in codes:
+            codes.append(v.code)
+    return {s: tuple(out[s]) for s in rules.SLOTS if s in out}
+
+
+def _swapped(conn: sqlite3.Connection, day: date, slot: str) -> bool:
+    row = conn.execute(
+        "SELECT 1 FROM events WHERE type = 'meal_swapped'"
+        " AND json_extract(payload, '$.date') = ? AND json_extract(payload, '$.slot') = ?"
+        " LIMIT 1",
+        (day.isoformat(), slot),
+    ).fetchone()
+    return row is not None
+
+
+def replannable(conn: sqlite3.Connection, day: date, slot: str, household_id: int = 1) -> bool:
+    """After today, has current rows, all `planned` and unlocked, and never swapped (6.6)."""
+    if day <= clock.now_ist().date():
+        return False
+    rows = _current_rows(conn, day, slot, household_id)
+    if not rows or any(str(r[1]) != "planned" or int(r[2]) for r in rows):
+        return False
+    return not _swapped(conn, day, slot)
+
+
+def _day_skipped(conn: sqlite3.Connection, day: date, household_id: int) -> bool:
+    row = conn.execute(
+        "SELECT 1 FROM days WHERE household_id = ? AND date = ? AND skipped_reason IS NOT NULL",
+        (household_id, day.isoformat()),
+    ).fetchone()
+    return row is not None
+
+
+def failing_slots(
+    conn: sqlite3.Connection,
+    day: date,
+    *,
+    slots: Sequence[str] | None = None,
+    household_id: int = 1,
+) -> dict[str, tuple[str, ...]]:
+    """Replannable slots on `day` whose current meals break a rule (reads only)."""
+    if _day_skipped(conn, day, household_id):
+        return {}
+    names = [s for s in rules.SLOTS if slots is None or s in slots]
+    names = [s for s in names if replannable(conn, day, s, household_id)]
+    if not names:
+        return {}
+    ctx = rules.load_context(conn, day, household_id)
+    return failing_in(ctx, day, week_meals(conn, day, household_id), names)
+
+
+def replan_day(
+    conn: sqlite3.Connection,
+    day: date,
+    slots: Sequence[str],
+    *,
+    call: ModelCall | None = None,
+    swaps: Sequence[Swap] | None = None,
+) -> PlanResult:
+    """Plan `slots` on `day` around the rest of the stored week (reads only)."""
+    names = list(dict.fromkeys(slots))
+    for slot in names:
+        if not replannable(conn, day, slot):
+            raise ValueError(f"{day.isoformat()} {slot} is not replannable")
+    ctx = rules.load_context(conn, day)
+    if swaps is None:
+        swaps = load_swaps(conn, day - timedelta(weeks=SWAP_WEEKS))
+    return replan_in(ctx, day, week_meals(conn, day), names, call=call, swaps=swaps)
+
+
+def replan_in(
+    ctx: Context,
+    day: date,
+    meals: Sequence[Meal],
+    slots: Sequence[str],
+    *,
+    call: ModelCall | None = None,
+    swaps: Sequence[Swap] = (),
+) -> PlanResult:
+    """The pure half of `replan_day`: plan `slots` on `day` with the other `meals` locked."""
+    targets = set(slots)
+    locked = [
+        m for m in _not_in_history(ctx, meals) if not (m.date == day and m.slot in targets)
+    ]
+    return plan_slots(ctx, [(day, s) for s in slots], locked=locked, call=call, swaps=swaps)
+
+
+def store_replan(
+    conn: sqlite3.Connection, result: PlanResult, *, job: str, household_id: int = 1
+) -> int:
+    """Rewrite each planned slot of `result` (6.6), one plans row and one plan_generated."""
+    version = new_plan_version(
+        conn,
+        job=job,
+        inputs={
+            "slots": len(result.slots),
+            "retries": result.retries,
+            "fallback": list(result.fallback),
+        },
+        household_id=household_id,
+    )
+    for plan in result.slots:
+        if not plan.chosen:
+            continue  # unfilled: the old meals stay (the run's `unfilled` code says so)
+        slot_meals = [m for m in result.meals if m.date == plan.date and m.slot == plan.slot]
+        write_slot(
+            conn,
+            plan.date,
+            plan.slot,
+            slot_meals,
+            plan_version=version,
+            reason=plan.reason,
+            household_id=household_id,
+        )
+    _record_plan(conn, result, job=job, version=version)
+    return version
 
 # --- eval support (16.7, step week_plan) --------------------------------------------------
 
@@ -895,6 +1141,16 @@ def _case_kind(raw: object) -> str | None:
     if raw not in seed.SIDE_KINDS:
         raise ValueError("catalog side tags must be veg, curry, chutney or null")
     return str(raw)
+
+
+def case_day(raw: object) -> date:
+    """The `day` field of a daily-check eval case (6.6)."""
+    return _case_date(raw, "day")
+
+
+def case_meals(raw: object, field: str) -> tuple[Meal, ...]:
+    """A list of meals in an eval case (`history`, `locked`, `stored`)."""
+    return _case_meals(raw, field)
 
 
 def context_from_case(data: Mapping[str, Any]) -> tuple[Context, date, tuple[Meal, ...]]:

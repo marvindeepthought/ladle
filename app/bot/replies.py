@@ -91,7 +91,8 @@ def plan_reply(conn: sqlite3.Connection, from_date: date, to_date: date) -> str:
     """One block per date, oldest first, joined by a blank line (8.5)."""
     rows = conn.execute(
         "SELECT m.date, m.slot, m.status, d.name_en, d.name_ta FROM meals m "
-        "JOIN dishes d ON d.id = m.dish_id WHERE m.date >= ? AND m.date <= ? "
+        "JOIN dishes d ON d.id = m.dish_id WHERE m.status != 'replaced' AND m.date >= ? "
+        "AND m.date <= ? "
         "ORDER BY m.date, m.position",
         (from_date.isoformat(), to_date.isoformat()),
     ).fetchall()
