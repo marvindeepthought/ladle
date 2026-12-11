@@ -86,12 +86,12 @@ def run(name: str, db_path: Path) -> None:
         try:
             fn(db_path)
         except Exception as exc:
-            _record(name, db_path, exc)
+            record_result(name, db_path, exc)
             raise
-        _record(name, db_path, None)
+        record_result(name, db_path, None)
 
 
-def _record(name: str, db_path: Path, error: Exception | None) -> None:
+def record_result(name: str, db_path: Path, error: Exception | None) -> None:
     """Raise or clear `job_failed:<name>` (A1, tech-design 11.2); never hides the job's error."""
     try:
         from app import alerts  # imported here: alerts registers itself in JOBS

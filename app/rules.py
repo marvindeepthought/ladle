@@ -293,9 +293,11 @@ def load_context(
 # A week planned with no bill for its shop assumes the usual weekly haul was bought on the
 # shop day (prd 5.1 step 2). The assumed rows live only in a Context, never in pantry_items.
 
-SHOP_WINDOW_DAYS = 6  # a purchase dated within 6 days of the shop day counts for it
+SHOP_BEFORE_DAYS = 1  # a bill dated from the Saturday before the shop ...
+SHOP_AFTER_DAYS = 6  # ... to the end of the planned week counts for it
+BILL_SOURCE = "photo"  # the veg-shop bill sent to the bot (prd 4.3); not notes or captures
 PLAN_JOBS = ("week_plan", "plan_now")
-_IST = timezone(timedelta(hours=5, minutes=30))
+_IST = timezone(timedelta(hours=5, minutes=30))  # app.clock.IST; rules never imports clock
 
 
 def _ist_date(stamp: object) -> date | None:
@@ -312,13 +314,13 @@ def _ist_date(stamp: object) -> date | None:
 
 def shop_bill(conn: sqlite3.Connection, shop: date, household_id: int = 1) -> str:
     """`bill`, `invalid` or `none`: the best state among purchases counting for `shop`."""
-    low, high = shop - timedelta(days=SHOP_WINDOW_DAYS), shop + timedelta(days=SHOP_WINDOW_DAYS)
+    low, high = shop - timedelta(days=SHOP_BEFORE_DAYS), shop + timedelta(days=SHOP_AFTER_DAYS)
     states: set[str] = set()
     for pid, state, purchased_on in conn.execute(
         "SELECT id, state, purchased_on FROM purchases"
-        " WHERE household_id = ? AND deleted = 0 AND source != 'note'"
+        " WHERE household_id = ? AND deleted = 0 AND source = ?"
         " AND state IN ('valid', 'applied', 'invalid')",
-        (household_id,),
+        (household_id, BILL_SOURCE),
     ):
         dated = _parse_date(purchased_on)
         if dated is None:

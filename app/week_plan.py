@@ -107,9 +107,14 @@ _STATE_QUERIES = (
 )
 
 
-def _input_state(conn: sqlite3.Connection, monday: date) -> tuple[Any, ...]:
-    """Everything a week plan reads, compared before the model call and inside the write."""
-    span = (monday.isoformat(), (monday + timedelta(days=6)).isoformat())
+def _input_state(conn: sqlite3.Connection, monday: date, start: date) -> tuple[Any, ...]:
+    """Everything a week plan reads, compared before the model call and inside the write:
+    meals and swaps from 4 weeks before `start` (history, swaps) to the planned Sunday."""
+    week = (monday.isoformat(), (monday + timedelta(days=6)).isoformat())
+    span = (
+        (start - timedelta(weeks=planner.SWAP_WEEKS)).isoformat(),
+        (monday + timedelta(days=6)).isoformat(),
+    )
     meals = tuple(
         conn.execute(
             "SELECT date, slot, position, dish_id, status, locked, row_version FROM meals"
@@ -121,7 +126,7 @@ def _input_state(conn: sqlite3.Connection, monday: date) -> tuple[Any, ...]:
         conn.execute(
             "SELECT date, skipped_reason FROM days WHERE household_id = 1 AND date >= ?"
             " AND date <= ? ORDER BY date",
-            span,
+            week,
         )
     )
     swaps = conn.execute(
@@ -235,7 +240,7 @@ def run(db_path: Path, *, llm: app_llm.LLM | None = None, job: str = JOB_NAME) -
             # 1. Read, with no transaction held.
             slots = open_slots(conn)
             seen = {key: _fingerprint(conn, key) for key in slots}
-            state_before = _input_state(conn, monday)
+            state_before = _input_state(conn, monday, start)
             result: planner.PlanResult | None = None
             if slots:
                 # 2. Plan (the model call, if any, happens here).
@@ -266,7 +271,7 @@ def run(db_path: Path, *, llm: app_llm.LLM | None = None, job: str = JOB_NAME) -
                             stale.append(key)
                         else:
                             keep.add(key)
-                    if keep and _input_state(conn, monday) != state_before:
+                    if keep and _input_state(conn, monday, start) != state_before:
                         # Something the plan read changed during the model call: re-make the
                         # kept slots by code fill on the database as it is now (16.5).
                         result, bill = _plan(
@@ -337,7 +342,13 @@ def plan_now(db_path: Path, *, llm: app_llm.LLM | None = None) -> Outcome:
     Raises `jobs.JobBusy` at once, writing nothing, while a week plan is running.
     """
     with jobs.hold(JOB_NAME):
-        return run(db_path, llm=llm, job=PLAN_NOW)
+        try:
+            outcome = run(db_path, llm=llm, job=PLAN_NOW)
+        except Exception as exc:
+            jobs.record_result(JOB_NAME, db_path, exc)  # A1's job_failed:week_plan, as jobs.run
+            raise
+        jobs.record_result(JOB_NAME, db_path, None)
+        return outcome
 
 
 # setdefault: importing the module (jobs.load_all in replay) never replaces a job already

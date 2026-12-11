@@ -59,7 +59,7 @@ def test_week_plan_module_is_listed() -> None:
 def test_a_valid_bill_beats_an_invalid_one(conn: sqlite3.Connection) -> None:
     _purchase(conn, "invalid", SHOP)
     assert rules.shop_bill(conn, SHOP) == "invalid"
-    _purchase(conn, "valid", SHOP - timedelta(days=2))
+    _purchase(conn, "valid", SHOP - timedelta(days=1))
     assert rules.shop_bill(conn, SHOP) == "bill"
 
 
