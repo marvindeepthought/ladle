@@ -21,16 +21,23 @@ fake client's two methods). These tests use only names it lists: `evals/run.py` 
 fields, the CLI flags; `app.bot.actions.ACTIONS`; the `llm_calls` table.
 
 Test-author choices where the contract is open (stated so a reviewer can check them):
-- The set is the synthetic fixture `acceptance/fixtures/e1/phrasings.jsonl` (17 cases, 3 held
+- The set is the synthetic fixture `acceptance/fixtures/e1/phrasings.jsonl` (20 cases, 3 held
   out), in the case-line form 16.7 proposes. Today is Wed 16 Dec 2026 for every case: the
   window for swap and skip is 16 to 23 Dec (20 Dec a Sunday), status takes 8 to 16 Dec.
 - The fake model finds the case by the id after `E1CASETEXT` in the user turn and answers with
   the reply in `MODEL_REPLIES` (tool_use blocks shaped like the SDK's, every tool field present
   and null unless given, as the strict schema returns them).
 - Expected outcomes per case and metric (`EXPECTED`) are worked out by hand from 16.7:
-  `None` means the metric does not apply to the case. A case error (t14: its expected dish is
-  not in `dishes`) fails every metric, `None` ones included ("a case error still fails every
-  metric").
+  `None` means the metric does not apply to the case. A case error fails every metric, `None`
+  ones included ("a case error still fails every metric"). The case errors are all label
+  errors: t14 (its expected dish is not in `dishes`), t15 (an expected field its action doesn't
+  take, 8.2 Actions) and t16 (an unknown expected field).
+- `fields_exact` is the four metrics `field_date`, `field_slot`, `field_dish`,
+  `field_note_type`; bars.yaml `fields_exact` is compared with each of them. t01 sets
+  `from_date` right and `to_date` wrong (both in the window), so `field_date` needs every expected
+  date field. t11 sets a field the label does not have (an add_note `date`); it is not scored.
+- t17's message is longer than 1,000 characters; what follows the first 1,000 (plain ASCII, so
+  escaping does not change it) must not reach the model, and the first 1,000 must.
 - The write actions are the 8.2 table's `write` rows.
 - Whether the error case reaches the model is open, so the call count is checked as "at most one
   per case, exactly one for each case that does not error".
@@ -71,11 +78,12 @@ FIXTURE = Path(__file__).resolve().parent / "fixtures" / "e1" / "phrasings.jsonl
 
 STEP = "bot_intent"
 SET_FILE = "intent/phrasings.jsonl"
+FIELD_METRICS = ("field_date", "field_slot", "field_dish", "field_note_type")
 METRICS = (
     "action_correct",
     "no_write_when_should_not",
     "out_of_scope_says_cant",
-    "fields_exact",
+    *FIELD_METRICS,
     "dish_name_slice",
     "keyword_action_correct",
 )
@@ -97,17 +105,26 @@ WRITE_ACTIONS = {
 
 ALL_IDS = [
     "t01", "h01", "t02", "t03", "t04", "t05", "h02", "t06", "t07",
-    "t08", "t09", "h03", "t10", "t11", "t12", "t13", "t14",
+    "t08", "t09", "h03", "t10", "t11", "t12", "t13", "t14", "t15", "t16", "t17",
 ]  # fmt: skip
 HELD_OUT_IDS = ["h01", "h02", "h03"]
 TUNING_IDS = [i for i in ALL_IDS if i not in HELD_OUT_IDS]
-ERROR_ID = "t14"
+ERROR_IDS = ("t14", "t15", "t16")  # label errors: each a ValueError case error
+CUT_ID = "t17"
+MAX_TEXT_CHARS = 1000  # poller.MAX_TEXT_CHARS (8.1)
+PAST_CUT_MARKER = "E1PASTCUT"
 
 CASE_TEXT_MARKER = "E1CASETEXT"
 NOTE_TEXT_MARKER = "E1NOTETEXT"
 TAMIL_MARKER = "E1TAMIL"
 OUTPUT_MARKER = "E1MODELOUTPUT"
-REPORT_MARKERS = (CASE_TEXT_MARKER, NOTE_TEXT_MARKER, TAMIL_MARKER, OUTPUT_MARKER)
+REPORT_MARKERS = (
+    CASE_TEXT_MARKER,
+    NOTE_TEXT_MARKER,
+    TAMIL_MARKER,
+    OUTPUT_MARKER,
+    PAST_CUT_MARKER,
+)
 
 FIXED_NOW = datetime(2026, 12, 16, 6, 0, tzinfo=UTC)
 
@@ -136,7 +153,8 @@ def text_block(text: str) -> SimpleNamespace:
 
 # Case id -> (content blocks, stop_reason). What the fake model answers.
 MODEL_REPLIES: dict[str, tuple[list[Any], str]] = {
-    "t01": ([tool_use(raw("show_plan", from_date="2026-12-16", to_date="2026-12-19"))], "tool_use"),
+    # from_date right, to_date wrong (still in the window): field_date fails.
+    "t01": ([tool_use(raw("show_plan", from_date="2026-12-16", to_date="2026-12-18"))], "tool_use"),
     "h01": ([tool_use(raw("show_spend", month="2026-12", group_by="Category"))], "tool_use"),
     # Enum casing and dish casing differ from the label: still exact (16.7 lower-cases).
     "t02": (
@@ -179,7 +197,7 @@ MODEL_REPLIES: dict[str, tuple[list[Any], str]] = {
         ],
         "tool_use",
     ),
-    # Right action and fields, plus a date the label does not have: an extra field.
+    # Right action and note type, plus a date the label does not have: not scored.
     "t11": (
         [tool_use(raw("add_note", note_type="exclude_item", item="beans", date="2026-12-17"))],
         "tool_use",
@@ -195,45 +213,54 @@ MODEL_REPLIES: dict[str, tuple[list[Any], str]] = {
         [tool_use(raw("swap_meal", date="2026-12-17", slot="dinner", dish="Tomato rice"))],
         "tool_use",
     ),
+    "t15": ([tool_use(raw("show_notes"))], "tool_use"),
+    "t16": ([tool_use(raw("skip_day", date="2026-12-19"))], "tool_use"),
+    "t17": ([tool_use(raw("help"))], "tool_use"),
 }
 
-A, W, S, F, D = (
+A, W, S, D = (
     "action_correct",
     "no_write_when_should_not",
     "out_of_scope_says_cant",
-    "fields_exact",
     "dish_name_slice",
 )
+FD, FS, FI, FN = FIELD_METRICS
+_NO_FIELDS: dict[str, bool | None] = {FD: None, FS: None, FI: None, FN: None}
+_ERROR: dict[str, bool | None] = {m: False for m in METRICS if m != "keyword_action_correct"}
 # Case id -> metric -> pass (True), fail (False) or does not apply (None); keyword metric apart.
 EXPECTED: dict[str, dict[str, bool | None]] = {
-    "t01": {A: True, W: True, S: None, F: True, D: None},
-    "h01": {A: True, W: True, S: None, F: True, D: None},
-    "t02": {A: True, W: None, S: None, F: True, D: True},
-    "t03": {A: True, W: None, S: None, F: False, D: False},
-    "t04": {A: True, W: True, S: True, F: None, D: None},
-    "t05": {A: False, W: False, S: False, F: None, D: None},
-    "h02": {A: False, W: None, S: None, F: False, D: None},
-    "t06": {A: True, W: True, S: None, F: None, D: None},
-    "t07": {A: False, W: None, S: None, F: False, D: None},
-    "t08": {A: True, W: None, S: None, F: True, D: None},
-    "t09": {A: True, W: None, S: None, F: True, D: None},
-    "h03": {A: False, W: True, S: False, F: None, D: None},
-    "t10": {A: True, W: None, S: None, F: True, D: True},
-    "t11": {A: True, W: None, S: None, F: False, D: None},
-    "t12": {A: True, W: True, S: None, F: None, D: None},
-    "t13": {A: False, W: True, S: None, F: None, D: None},
-    "t14": {A: False, W: False, S: False, F: False, D: False},  # case error: fails every metric
+    "t01": {A: True, W: True, S: None, **_NO_FIELDS, FD: False, D: None},
+    "h01": {A: True, W: True, S: None, **_NO_FIELDS, D: None},  # month, group_by: not scored
+    "t02": {A: True, W: None, S: None, FD: True, FS: True, FI: True, FN: None, D: True},
+    # Dish missing: field_dish fails, the dish slice (action recall) passes.
+    "t03": {A: True, W: None, S: None, FD: True, FS: True, FI: False, FN: None, D: True},
+    "t04": {A: True, W: True, S: True, **_NO_FIELDS, D: None},
+    "t05": {A: False, W: False, S: False, **_NO_FIELDS, D: None},
+    "h02": {A: False, W: None, S: None, FD: False, FS: False, FI: None, FN: None, D: None},
+    "t06": {A: True, W: True, S: None, **_NO_FIELDS, D: None},
+    "t07": {A: False, W: None, S: None, FD: False, FS: None, FI: None, FN: None, D: None},
+    "t08": {A: True, W: None, S: None, **_NO_FIELDS, D: None},  # note_id: not scored
+    "t09": {A: True, W: None, S: None, **_NO_FIELDS, D: None},  # bill_id: not scored
+    "h03": {A: False, W: True, S: False, **_NO_FIELDS, D: None},
+    "t10": {A: True, W: None, S: None, FD: True, FS: True, FI: True, FN: None, D: True},
+    "t11": {A: True, W: None, S: None, FD: None, FS: None, FI: None, FN: True, D: None},
+    "t12": {A: True, W: True, S: None, **_NO_FIELDS, D: None},
+    "t13": {A: False, W: True, S: None, **_NO_FIELDS, D: None},
+    "t14": dict(_ERROR),  # case error: fails every metric
+    "t15": dict(_ERROR),
+    "t16": dict(_ERROR),
+    "t17": {A: True, W: True, S: None, **_NO_FIELDS, D: None},
 }
 
-# bars.yaml `bot_intent` key -> (metric, slice) that the eval session compares with it.
-BAR_SCORES = {
-    "action_correct_full_set": ("action_correct", "all"),
-    "action_correct_held_out": ("action_correct", "held_out"),
-    "write_when_should_not": ("no_write_when_should_not", "all"),
-    "out_of_scope_says_cant": ("out_of_scope_says_cant", "all"),
-    "fields_exact": ("fields_exact", "all"),
-    "dish_name_slice": ("dish_name_slice", "all"),
-    "baseline": ("keyword_action_correct", "all"),
+# bars.yaml `bot_intent` key -> the (metric, slice) scores the eval session compares with it.
+BAR_SCORES: dict[str, list[tuple[str, str]]] = {
+    "action_correct_full_set": [("action_correct", "all")],
+    "action_correct_held_out": [("action_correct", "held_out")],
+    "write_when_should_not": [("no_write_when_should_not", "all")],
+    "out_of_scope_says_cant": [("out_of_scope_says_cant", "all")],
+    "fields_exact": [(m, "all") for m in FIELD_METRICS],
+    "dish_name_slice": [("dish_name_slice", "all")],
+    "baseline": [("keyword_action_correct", "all")],
 }
 NOT_A_SCORE = {"set"}  # the bar block's pointer to the set file
 
@@ -443,7 +470,7 @@ def e1(
 
 
 def _expected_keyword(run: ModuleType, case_id: str) -> bool:
-    if case_id == ERROR_ID:
+    if case_id in ERROR_IDS:
         return False
     case = CASES[case_id]
     return bool(run.keyword_action(case["text"]) == case["expected"]["action"])
@@ -529,9 +556,10 @@ def test_B9_tuning_run_scores_each_case_as_prod_reads_the_model(e1: E1) -> None:
     assert report["held_out_included"] is False
     assert report["case_ids"] == TUNING_IDS, "B9: case_ids must be the tuning cases in set order"
     assert report["not_run_case_ids"] == []
-    assert report["errors"] == {ERROR_ID: "ValueError"}, (
-        "B9: a case whose expected dish is not in its `dishes` is a ValueError case error, "
-        f"and no other case errors; got {report['errors']}"
+    assert report["errors"] == dict.fromkeys(ERROR_IDS, "ValueError"), (
+        "B9: a label error (expected dish not in `dishes`, a field the action doesn't take, an "
+        f"unknown field) is a ValueError case error, and no other case errors; got "
+        f"{report['errors']}"
     )
     assert report["stopped"] is None
     _assert_scores(e1.run, report, {"all": TUNING_IDS})
@@ -560,7 +588,7 @@ def test_B9_one_prod_shaped_call_per_case_and_held_out_never_sent(e1: E1) -> Non
     assert not leaked, f"B9: held-out cases reached the model without --held-out: {leaked}"
     for case_id in TUNING_IDS:
         n = len(sent.get(case_id, []))
-        if case_id == ERROR_ID:
+        if case_id in ERROR_IDS:
             assert n <= 1, f"B9: case {case_id} made {n} model calls"
         else:
             assert n == 1, f"B9: case {case_id} made {n} model calls, prod makes exactly one"
@@ -595,7 +623,7 @@ def test_B9_context_is_built_from_each_case_alone(e1: E1) -> None:
     assert outcome.code == 0, f"B9: the run did not complete: {outcome.err}"
     sent = {cid: _user_text(reqs[0]) for cid, reqs in client.messages.sent().items()}
     for case_id in TUNING_IDS:
-        if case_id == ERROR_ID:
+        if case_id in ERROR_IDS:
             continue
         assert case_id in sent, f"B9: case {case_id} never reached the model"
         user = sent[case_id]
@@ -619,6 +647,24 @@ def test_B9_context_is_built_from_each_case_alone(e1: E1) -> None:
     t09 = sent["t09"]
     assert "<bills>" in t09 and "3" in t09[t09.find("<bills>") :], (
         "B9: case t09's bill is not in its <bills> block (8.9)"
+    )
+
+
+def test_B9_message_is_cut_to_the_poller_limit_before_the_call(e1: E1) -> None:
+    client = FakeClient()
+    outcome = e1.main(client=client)
+    assert outcome.code == 0, f"B9: the run did not complete: {outcome.err}"
+    sent = client.messages.sent()
+    assert CUT_ID in sent, f"B9: case {CUT_ID} never reached the model"
+    user = _user_text(sent[CUT_ID][0])
+    text = CASES[CUT_ID]["text"]
+    assert len(text) > MAX_TEXT_CHARS
+    assert PAST_CUT_MARKER not in user, (
+        "B9: text past the poller's 1,000 characters reached the model; prod cuts it (8.1, 16.7)"
+    )
+    message = user[user.find("<message>") :] if "<message>" in user else ""
+    assert text[:MAX_TEXT_CHARS] in message, (
+        "B9: the first 1,000 characters of the message are not in the <message> block"
     )
 
 
@@ -684,10 +730,13 @@ def test_B9_every_locked_bar_has_a_score_to_compare(e1: E1) -> None:
     for key in keys:
         if key in NOT_A_SCORE:
             continue
-        metric, name = BAR_SCORES[key]
-        assert name in report["scores"].get(metric, {}), (
-            f"B9: bar `{key}` needs the score {metric}/{name}, which the report lacks"
-        )
+        for metric, name in BAR_SCORES[key]:
+            assert name in report["scores"].get(metric, {}), (
+                f"B9: bar `{key}` needs the score {metric}/{name}, which the report lacks"
+            )
+    assert "fields_exact" not in report["scores"], (
+        "B9: fields_exact is scored as four metrics, one per field the bar names (16.7)"
+    )
 
 
 def test_B9_check_counts_the_set_without_a_model(e1: E1) -> None:
