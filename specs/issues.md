@@ -97,16 +97,18 @@ Every criterion in the issue is a test in `acceptance/`, written by the test aut
 
 | ID | Title | Acceptance | Depends |
 | --- | --- | --- | --- |
+| 🆕 F6 | Items seed import (#112) | `{"items": [...]}` file in `import_catalog.py` (check and upsert); every dish main item and usual-haul item is an `items` row; a staple-only dish passes rule 2 with an empty pantry; tech-design 4.1 change | F4 |
+| 🆕 A4 | Job scheduler (#113) | timed jobs in tech-design 6 run through `jobs.run` at their IST times on the fake clock, once each; missed-run grace window; single-instance lease; tech-design 6 and 2 change | F5, P3, P4, A3, I1, A1 |
 | E1 | Intent eval | B9 at the locked bars | B2, B5, B8, B9, E0 |
 | E2 | Bill eval (not a go-live blocker) | I5 once the set has 15 bills/orders | I3, E0 |
 | D1 | Kitchen day | prd 13 pass line | K2, K3, K4, F5 |
 | D2 | Bot replay | prd 13 pass line | B3, B5, B8, B9, E1 |
-| D3 | Sunday cycle | prd 13 pass line | I3, P3, K2, F5 |
-| D4 | Fallbacks and noise | prd 13 pass line | P5, F5 |
+| D3 | Sunday cycle | prd 13 pass line | I3, P3, K2, F5, 🆕 F6, A4 |
+| D4 | Fallbacks and noise | prd 13 pass line | P5, F5, 🆕 A4 |
 | D5 | Cost week | prd 13 pass line | F3, B4, B7, F5 |
 | D6 | Restore | prd 13 pass line | A3 |
 | D7 | Told-cook | prd 13 pass line | B6, F5 |
-| L1 | Go-live `needs-you` | D1 to D7 signed off by Kirushanth; prod bot token and the two allowed IDs in Fly secrets; after deploy, /healthz 200, the kitchen screen shows today's slot, and the 8 PM question reaches both phones | D1 to D7, 02 |
+| L1 | Go-live `needs-you` | D1 to D7 signed off by Kirushanth; prod bot token and the two allowed IDs in Fly secrets; after deploy, /healthz 200, the kitchen screen shows today's slot, and the 8 PM question reaches both phones | D1 to D7, 02, 🆕 F6, A4 |
 
 ## Wave 5: capture (after go-live)
 
