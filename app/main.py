@@ -3,7 +3,8 @@
 Startup reads LADLE_DB_PATH, restores a backup into a fresh volume when LADLE_RESTORE is set
 (A3), and applies pending migrations before the app serves anything,
 so a fresh volume works. With TELEGRAM_BOT_TOKEN and BOT_USERS set it also starts the bot
-poller (B1) and the alerts loop (A1). Later issues add the scheduler and the routes.
+poller (B1), the alerts loop (A1) and the weekly cost line loop (B7). Later issues add the
+scheduler and the routes.
 
 FastAPI's /docs, /redoc and /openapi.json are switched off: every route is declared on
 purpose (tech-design 9, default deny), and the app is on a public host.
@@ -35,7 +36,7 @@ from fastapi.responses import (
     Response,
 )
 
-from app import __version__, alerts, backup, db, events, kitchen, kitchen_auth, llm
+from app import __version__, alerts, backup, cost_line, db, events, kitchen, kitchen_auth, llm
 from app.bot import intent as bot_intent
 from app.bot import poller as bot_poller
 from app.bot import proposals as bot_proposals
@@ -82,6 +83,8 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     expiry_task = asyncio.create_task(proposals.run_loop(stop))
     # Alerts every 15 minutes beside the poller until the scheduler exists (A1, 11.2).
     alerts_task = asyncio.create_task(alerts.run_loop(path, client, users, stop))
+    # The Sunday 21:30 cost line, checked every 5 minutes (B7, tech-design 7.3).
+    cost_task = asyncio.create_task(cost_line.run_loop(path, client, users, stop))
     try:
         yield
     finally:
@@ -89,7 +92,8 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         task.cancel()  # a long poll can hold for up to 50 s; don't wait it out
         alerts_task.cancel()  # don't wait out a Telegram send; the next start resends
         expiry_task.cancel()  # expiry is stateless; the next start catches up
-        for running in (task, alerts_task, expiry_task):
+        cost_task.cancel()
+        for running in (task, alerts_task, expiry_task, cost_task):
             try:
                 await running
             except asyncio.CancelledError:
