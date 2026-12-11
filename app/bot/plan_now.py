@@ -63,13 +63,13 @@ class PlanNow:
 
     def _check(self, conn: sqlite3.Connection, f: Fields) -> str | None:
         today = _today()
-        if week_plan.open_slots(conn, today):
+        if week_plan.open_slots(conn):
             return None
         return f"Nothing is left to plan for the week of {long_day(week_plan.target_week(today))}."
 
     def _render(self, conn: sqlite3.Connection, f: Fields) -> tuple[str, str]:
         today = _today()
-        n = len(week_plan.open_slots(conn, today))
+        n = len(week_plan.open_slots(conn))
         monday = long_day(week_plan.target_week(today))
         meals = "meal" if n == 1 else "meals"
         return (
