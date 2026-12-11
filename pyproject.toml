@@ -10,7 +10,7 @@ requires-python = ">=3.12"
 dependencies = ["fastapi==0.166.0", "pydantic==2.14.4", "uvicorn==0.56.0", "anthropic==2.19.0", "boto3==1.44.22", "python-telegram-bot==22.8"]
 
 [project.optional-dependencies]
-dev = ["ruff==0.17.6", "mypy==2.4.1", "pytest==9.2.0", "httpx==0.28.1"]
+dev = ["ruff==0.17.6", "mypy==2.4.1", "pytest==9.2.0", "httpx==0.28.1", "playwright==1.65.3"]
 
 [tool.setuptools]
 packages = ["app"]
@@ -32,4 +32,6 @@ python_version = "3.12"
 
 [tool.pytest.ini_options]
 testpaths = ["tests", "acceptance"]
+# Browser tests run only when named (kitchen E2E command, CLAUDE.md); a plain run skips them.
+norecursedirs = [".*", "*.egg", "_darcs", "build", "CVS", "dist", "node_modules", "venv", "{arch}", "e2e"]
 addopts = "-ra"
