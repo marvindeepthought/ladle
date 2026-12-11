@@ -263,7 +263,7 @@ def load_context(conn: sqlite3.Connection, start: date, household_id: int = 1) -
         )
         for row in conn.execute(
             "SELECT date, slot, position, dish_id, locked FROM meals"
-            " WHERE household_id = ? AND date < ? AND status != 'skipped'"
+            " WHERE household_id = ? AND date < ? AND status NOT IN ('skipped', 'replaced')"
             " ORDER BY date, slot, position",
             (household_id, start.isoformat()),
         )

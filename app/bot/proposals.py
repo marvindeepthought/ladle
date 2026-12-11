@@ -111,7 +111,8 @@ def _event(conn: sqlite3.Connection, type_: str, payload: dict[str, Any], role: 
 
 def touched(conn: sqlite3.Connection, kind: Kind, fields: Fields) -> tuple[str | None, int | None]:
     """(touched_row, version) for a proposal (8.4 Touched row and version); kind `none` has
-    neither, so Confirm never finds it stale by version."""
+    neither, so Confirm never finds it stale by version (notes, told-cook and bill actions,
+    prd 5.7 rule 2)."""
     if kind == "none":
         return None, None
     day: date = fields["date"]
@@ -182,7 +183,7 @@ def _slot_rows(conn: sqlite3.Connection, f: Fields) -> list[tuple[int, str]]:
         (int(pos), str(status))
         for pos, status in conn.execute(
             "SELECT position, status FROM meals WHERE household_id = 1 AND date = ? AND slot = ? "
-            "ORDER BY position",
+            "AND status != 'replaced' ORDER BY position",
             (f["date"].isoformat(), f["slot"]),
         )
     ]
@@ -211,7 +212,7 @@ def _apply_status(conn: sqlite3.Connection, f: Fields, role: str) -> None:
     previous = rows[0][1] if rows else None
     conn.execute(
         "UPDATE meals SET status = ?, row_version = row_version + 1 "
-        "WHERE household_id = 1 AND date = ? AND slot = ?",
+        "WHERE household_id = 1 AND date = ? AND slot = ? AND status != 'replaced'",
         (f["status"], f["date"].isoformat(), f["slot"]),
     )
     payload: dict[str, Any] = {

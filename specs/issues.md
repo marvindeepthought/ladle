@@ -84,10 +84,10 @@ Every criterion in the issue is a test in `acceptance/`, written by the test aut
 | B4 | Read actions, slash commands, cap fallback, loop guard | B6; /list and admin summary return the fixture's expected text; 🆕 spend shows both groupings and labelled sources, and "show the Blinkit orders" lists purchases and opens one (left by S1, tech-design 4.2); 51st model call in an hour → no call, commands work, one alert (G10) | B2, S1, A1 | code only |
 | B5 | Swap flow (named and preference) | B3, W5; B2 extended to swap_meal | B3, P1, P2, K2 | code + swap-by-preference set |
 | B8 | skip_meal / unskip_meal | B13; B2 extended | B3, P2 | code only |
-| B9 | Notes, plan_now and bill actions through the bot | B2 extended to add_note, cancel_note, plan_now, correct_bill_line, bill_save_anyway, bill_discard | B3, P6, P3, I1 | code only |
+| B9 | Notes, plan_now and bill actions through the bot | B2 extended to add_note, cancel_note, plan_now, bill_save_anyway, bill_discard (🆕 correct_bill_line moved to I3, whose I4 needs it; tech-design 6.7) | B3, P6, P3, I1 | code only |
 | B6 | Told-cook 8 PM question | W7; B2 extended to typed told_cook | B3, F2, F5 | code only |
 | B7 | Weekly cost line | Sunday 21:30 on the fake clock → one line to Kirushanth whose figures equal the llm_calls sums | B1, F3, F5 | code only |
-| I3 | Bill photo through the bot | I4, G2 | I1, I2, B3 | code only (set in E2) |
+| I3 | Bill photo through the bot | I4, G2 (🆕 includes correct_bill_line and the Looks right, Save anyway and Show lines buttons; contract tech-design 6.7) | I1, I2, B3 | code only (set in E2) |
 | K3 | Offline cache | K2 | K2 | code only |
 | K4 | Audio and TTS clips | K6; `scripts/make_clips.py` on 3 fixture dishes with a mocked TTS → 3 rows in audio_clips and 3 files | K2 | code only |
 | K5 | Live swaps on screen | K9 | K2, B5 | code only |

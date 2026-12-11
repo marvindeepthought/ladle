@@ -46,7 +46,7 @@ def _planned_needs(conn: sqlite3.Connection, today: date) -> dict[str, set[date]
     needs: dict[str, set[date]] = defaultdict(set)
     rows = conn.execute(
         "SELECT m.date, d.main_items FROM meals m JOIN dishes d ON d.id = m.dish_id "
-        "WHERE m.status != 'skipped' AND m.date >= ? AND m.date <= ?",
+        "WHERE m.status NOT IN ('skipped', 'replaced') AND m.date >= ? AND m.date <= ?",
         (today.isoformat(), end.isoformat()),
     )
     for day, main_items in rows:

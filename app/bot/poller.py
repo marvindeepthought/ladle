@@ -38,6 +38,7 @@ TEXT_ONLY_REPLY = "I can only read typed messages for now."
 ACTION_NOT_ENGLISH = "not_english"
 ACTION_VOICE = "voice_note"
 ACTION_NOT_TEXT = "not_text"
+ACTION_BILL_PHOTO = "bill_photo"  # I3: handed to `on_photo` (tech-design 6.7)
 
 _USER_KEYS = frozenset({"user_id", "chat_id", "role", "admin", "told_cook"})
 _TAMIL = range(0x0B80, 0x0C00)
@@ -64,7 +65,21 @@ class Incoming:
     sent_at: datetime | None
 
 
+@dataclass(frozen=True)
+class PhotoIncoming:
+    """A photo from an allowed user (I3, tech-design 6.7); its bot_messages row is stored."""
+
+    update_id: int
+    bot_message_id: int
+    user: BotUser
+    file_id: str
+    file_size: int | None
+    mime_type: str | None
+    sent_at: datetime | None
+
+
 TextHandler = Callable[[Incoming], Awaitable[None]]
+PhotoHandler = Callable[[PhotoIncoming], Awaitable[None]]
 CallbackHandler = Callable[[BotUser, str | None], Awaitable[None]]
 
 
@@ -123,8 +138,10 @@ class Poller:
         *,
         on_text: TextHandler | None = None,
         on_callback: CallbackHandler | None = None,
+        on_photo: PhotoHandler | None = None,
     ) -> None:
         self.db_path = db_path
+        self.on_photo = on_photo
         self.client = client
         self.users = dict(users)
         self.on_text = on_text
@@ -230,7 +247,20 @@ class Poller:
                 await self.on_callback(user, update.callback_data)
             return
         if update.text is None:
-            if update.voice:
+            if update.photo and update.file_id is not None and self.on_photo is not None:
+                row_id = self._store(update, user, None, ACTION_BILL_PHOTO)
+                await self.on_photo(
+                    PhotoIncoming(
+                        update_id=update.update_id,
+                        bot_message_id=row_id,
+                        user=user,
+                        file_id=update.file_id,
+                        file_size=update.file_size,
+                        mime_type=update.mime_type,
+                        sent_at=update.sent_at,
+                    )
+                )
+            elif update.voice:
                 self._store(update, user, None, ACTION_VOICE)
                 await self.client.send_message(user.chat_id, VOICE_REPLY)
             else:

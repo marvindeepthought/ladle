@@ -93,7 +93,8 @@ def _shown_meals(conn: sqlite3.Connection, today: date) -> list[sqlite3.Row]:
     rows: list[sqlite3.Row] = conn.execute(
         "SELECT m.date, m.slot, m.position, m.dish_id, m.plan_version, d.name_ta, d.photo_path"
         " FROM meals m JOIN dishes d ON d.id = m.dish_id"
-        " WHERE m.household_id = 1 AND m.date BETWEEN ? AND ? AND m.status != 'skipped'"
+        " WHERE m.household_id = 1 AND m.date BETWEEN ? AND ?"
+        " AND m.status NOT IN ('skipped', 'replaced')"
         " ORDER BY m.date, m.slot, m.position",
         (dates[0].isoformat(), dates[-1].isoformat()),
     ).fetchall()

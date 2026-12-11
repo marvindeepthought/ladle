@@ -49,6 +49,7 @@ from app import (
     kitchen_auth,
     llm,
 )
+from app.bot import bills as bot_bills
 from app.bot import intent as bot_intent
 from app.bot import poller as bot_poller
 from app.bot import proposals as bot_proposals
@@ -87,6 +88,11 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     proposals.register(bot_told_cook.SPEC)
     told_cook = bot_told_cook.ToldCook(path, client, users)
     proposals.route(bot_told_cook.PREFIX, told_cook.on_callback)
+    # Bill photos and their buttons (I3, tech-design 6.7): `b:` taps routed like B6's `t:`;
+    # correct_bill_line is a proposal of kind `none`.
+    bills = bot_bills.Bills(path, model, client, users)
+    proposals.register(bills.correction_spec())
+    proposals.route(bot_bills.PREFIX, bills.on_callback)
     # Read replies and slash commands (B4, 8.5).
     holder: list[bot_poller.Poller] = []
     reads = bot_replies.Reads(path, client, dropped=lambda: holder[0].dropped if holder else 0)
@@ -94,8 +100,14 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         path, model, client, handlers={**proposals.handlers(), **reads.handlers()}, commands=reads
     )
     stop = asyncio.Event()
+
     poller = bot_poller.Poller(
-        path, client, users, on_text=intent.on_text, on_callback=proposals.on_callback
+        path,
+        client,
+        users,
+        on_text=intent.on_text,
+        on_callback=proposals.on_callback,
+        on_photo=bills.on_photo,
     )
     holder.append(poller)
     task = asyncio.create_task(poller.run(stop))
@@ -121,6 +133,10 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
                 await running
             except asyncio.CancelledError:
                 pass
+        try:  # let a bill being read finish its reply, briefly
+            await asyncio.wait_for(bills.drain(), timeout=10)
+        except TimeoutError:
+            pass
         await client.aclose()
 
 
