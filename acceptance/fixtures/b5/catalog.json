@@ -1,0 +1,16 @@
+{
+  "dishes": [
+    {"name_en": "Quillberry Kootu", "name_ta": "குயில்பழ கூட்டு", "slots": ["lunch", "dinner"], "main_items": ["lentils"], "repeat_gap_days": 3},
+    {"name_en": "Marrow Rice", "name_ta": "மஜ்ஜை சாதம்", "slots": ["lunch", "dinner"], "main_items": ["rice"], "repeat_gap_days": 3},
+    {"name_en": "Fennel Upma", "name_ta": "சோம்பு உப்புமா", "slots": ["lunch", "dinner"], "main_items": ["semolina"], "repeat_gap_days": 3},
+    {"name_en": "Tamarind Rasam", "name_ta": "புளி ரசம்", "slots": ["lunch", "dinner"], "main_items": ["tamarind"], "repeat_gap_days": 3},
+    {"name_en": "Cloudleaf Kuzhambu", "name_ta": "மேகஇலை குழம்பு", "slots": ["lunch", "dinner"], "main_items": ["cloudleaf"], "repeat_gap_days": 3},
+    {"name_en": "Bramble Curry", "name_ta": "முட்செடி கறி", "slots": ["lunch", "dinner"], "main_items": ["bramblebean"], "repeat_gap_days": 3},
+    {"name_en": "Sunroot Fry", "name_ta": "சூரியவேர் வறுவல்", "slots": ["lunch", "dinner"], "main_items": ["sunroot"], "repeat_gap_days": 3},
+    {"name_en": "Ember Dosa", "name_ta": "தணல் தோசை", "slots": ["dinner"], "main_items": ["rice"], "repeat_gap_days": 3},
+    {"name_en": "Hollow Pongal", "name_ta": "குழி பொங்கல்", "slots": ["lunch", "dinner"], "main_items": ["rice"], "repeat_gap_days": 3},
+    {"name_en": "Ravo Cakes", "name_ta": "ரவோ அடை", "slots": ["lunch", "dinner"], "main_items": ["flour"], "repeat_gap_days": 3, "needs_side": "chutney"},
+    {"name_en": "Pelu Chutney", "name_ta": "பேலு துவையல்", "slots": ["lunch", "dinner"], "main_items": ["oil"], "repeat_gap_days": 3, "side": true, "side_kind": "chutney"},
+    {"name_en": "Dorai Poriyal", "name_ta": "டோரை பொரியல்", "slots": ["lunch", "dinner"], "main_items": ["oil"], "repeat_gap_days": 3, "side": true, "side_kind": "veg"}
+  ]
+}
