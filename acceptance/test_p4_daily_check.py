@@ -896,6 +896,106 @@ def test_W3_week_changed_during_the_model_call_remakes_kept_slot_by_code(world: 
     assert left == [], f"W3: the stored week breaks a rule after the check: {left}"
 
 
+@pytest.mark.parametrize("note_type", ["exclude_item", "item_out"])
+def test_W3_note_added_during_the_model_call_remakes_kept_slot_by_code(
+    world: World, note_type: str
+) -> None:
+    """While the model picks Kepa Rice (main item rice) for Wednesday lunch, a person adds an
+    open note against rice from another connection: `exclude_item` (rule 6) or `item_out`
+    (rule 2, a staple marked out). No meal, day or swap changed, so the slot is kept and the
+    week's state is as step 1 read it, but the model's pick now breaks a rule under a fresh
+    `load_context`: the job re-makes the kept slot by code fill on the database as it is now
+    and stores that plan (6.6 step 3, 16.5: rules are re-checked in code before a write)."""
+    kepa = world.ids["Kepa Rice"]
+
+    def person_adds_a_note() -> None:
+        other = sqlite3.connect(world.db_path, timeout=5)
+        try:
+            other.execute(
+                "INSERT INTO notes (text, type, payload, effective_from, expires_on,"
+                " created_by_role) VALUES ('synthetic note', ?, ?, ?, ?, 'k')",
+                (note_type, json.dumps({"item": "rice"}), TUE.isoformat(), SUN.isoformat()),
+            )
+            other.commit()
+        finally:
+            other.close()
+
+    client = FakeClient(_answer([(WED, "lunch", kepa, [], CLEAN_REASON)]), person_adds_a_note)
+    llm = world.llm.LLM(world.db_path, client)
+    conn = world.connect()
+    try:
+        before = _meals(conn)
+        plans_before = _count(conn, "SELECT COUNT(*) FROM plans")
+    finally:
+        conn.close()
+
+    out = _run(world, TUE_8PM, llm=llm)
+
+    assert len(client.messages.created) == 1, "setup: the model was called once"
+    assert dict(out.failing) == {"lunch": ("excluded_item",)}, (
+        f"W3: step 1 read only Wednesday lunch as failing (the flour note); {out.failing}"
+    )
+    assert tuple(out.stale) == (), (
+        f"W3: Wednesday lunch was not touched, so it is not stale; stale {out.stale}"
+    )
+    assert tuple(out.replanned) == ("lunch",), f"W3: replanned {out.replanned}"
+    assert isinstance(out.plan_version, int) and out.plan_version > 1
+
+    conn = world.connect()
+    try:
+        after = _meals(conn)
+        # Only Wednesday lunch may change: Wednesday dinner (Dumo Pongal, rice) now breaks
+        # the new note too, but it was not failing at step 1, so the check leaves it.
+        _unchanged_except(before, after, [_key(WED, "lunch")], f"{note_type} note added")
+        new = after[_key(WED, "lunch")]
+        assert new["dish_id"] != kepa, (
+            f"W3: the model's pick (Kepa Rice) breaks the {note_type} note on rice added during"
+            " the model call; the kept slot must be re-made by code fill under a fresh context"
+            f" and that plan stored; got {new}"
+        )
+        assert new["reason"] != CLEAN_REASON, (
+            "W3: the code plan is stored, not the model's reason for a pick it dropped"
+        )
+        assert new["status"] == "planned" and new["plan_version"] == out.plan_version
+        assert new["row_version"] == 2, "W3: the slot is rewritten in place (row_version + 1)"
+
+        assert _count(conn, "SELECT COUNT(*) FROM plans") == plans_before + 1
+        events = _plan_events(conn)
+        assert len(events) == 1, f"W3: one plan_generated event, got {len(events)}"
+        assert [(s["date"], s["slot"]) for s in events[0]["slots"]] == [(WED.isoformat(), "lunch")]
+        runs = _runs(conn)
+        assert len(runs) == 1 and runs[0]["id"] == out.run_id
+        assert runs[0]["outcome"] == out.outcome
+        assert out.outcome.startswith("fallback:") and "filled_by_code" in out.outcome, (
+            f"W3: the stored plan is a code fill (6.5); outcome {out.outcome!r}"
+        )
+
+        ctx = world.rules.load_context(conn, WED)
+    finally:
+        conn.close()
+    current = [
+        world.rules.Meal(
+            date=date.fromisoformat(k[0]), slot=k[1], position=k[2], dish_id=r["dish_id"]
+        )
+        for k, r in after.items()
+        if r["status"] not in ("skipped", "replaced") and WED.isoformat() <= k[0] <= SUN.isoformat()
+    ]
+    # Other slots may break the new note (they were not failing at step 1); judge only
+    # Wednesday lunch, and any repeat gap its new dish makes with a later meal.
+    left = [
+        v
+        for v in world.rules.check(current, ctx)
+        if v.rule != 4
+        and (
+            (v.date == WED and v.slot == "lunch")
+            or (v.code == "repeat_gap" and v.dish_id == new["dish_id"])
+        )
+    ]
+    assert left == [], (
+        f"W3: the stored Wednesday lunch breaks a rule under the {note_type} note: {left}"
+    )
+
+
 @pytest.mark.parametrize(
     ("at", "expected_day"),
     [
