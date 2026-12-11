@@ -94,7 +94,7 @@ def test_parse_command_bot_suffix_case_and_digits() -> None:
 
 
 def test_app_wires_reads_into_intent() -> None:
-    source = inspect.getsource(main.lifespan)
+    source = inspect.getsource(main._build_bot)
     assert "bot_replies.Reads(" in source
     assert "**reads.handlers()" in source and "commands=reads" in source
     assert "**proposals.handlers()" in source  # B3 and B4 handlers together (wave 3c)

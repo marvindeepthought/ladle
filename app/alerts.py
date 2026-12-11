@@ -600,7 +600,8 @@ async def send_pending(db_path: Path, client: TelegramClient, users: Mapping[int
     return sent
 
 
-CHECK_EVERY_S = 15 * 60  # section 6
+CHECK_EVERY_S = 15 * 60  # section 6: the scheduler runs job `alerts` this often (A4, 6.10)
+SEND_EVERY_S = 60.0  # the loop beside the poller sends what the job raised or cleared
 
 
 async def run_loop(
@@ -609,14 +610,11 @@ async def run_loop(
     users: Mapping[int, BotUser],
     stop: asyncio.Event,
     *,
-    every_s: float = CHECK_EVERY_S,
+    every_s: float = SEND_EVERY_S,
 ) -> None:
-    """Until the scheduler exists: run job `alerts`, then send, every 15 minutes (11.2)."""
+    """Send pending raises and clears every minute (11.2). The scheduler runs job `alerts`
+    (A4, 6.10); this loop only sends, because a job gets no bot client."""
     while not stop.is_set():
-        try:
-            await asyncio.to_thread(jobs.run, "alerts", Path(db_path))
-        except Exception as exc:  # noqa: BLE001 (jobs.run already raised job_failed:alerts)
-            log.warning("alerts job failed: %s", type(exc).__name__)
         try:
             await send_pending(db_path, client, users)
         except Exception as exc:  # noqa: BLE001 (log by type only; next round retries)
