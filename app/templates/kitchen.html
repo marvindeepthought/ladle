@@ -5,6 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="ladle-version" content="__APP_VERSION__">
 <meta name="ladle-clock-offset" content="__CLOCK_OFFSET_MS__">
+<meta name="ladle-dry-run" content="__DRY_RUN__">
 <title>Ladle</title>
 <style nonce="__NONCE__">
   html, body { margin: 0; height: 100%; background: #fff; color: #111;
@@ -338,7 +339,9 @@
     if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
   }
 
-  if (CLOCK_OFFSET_MS !== 0) el("dry-run").hidden = false; // never mistaken for a live screen
+  // Never mistaken for a live screen: shown whenever the switch is on or the clock is moved.
+  const DRY_RUN = document.querySelector('meta[name="ladle-dry-run"]')?.content === "1";
+  if (DRY_RUN || CLOCK_OFFSET_MS !== 0) el("dry-run").hidden = false;
   render();
   startWorker();
   fetchWeek().then(heartbeat); // the first heartbeat says whether the first fetch worked

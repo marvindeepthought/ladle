@@ -364,6 +364,7 @@ def kitchen_page() -> Response:
         KITCHEN_TEMPLATE.replace("__NONCE__", nonce)
         .replace("__APP_VERSION__", __version__)
         .replace("__CLOCK_OFFSET_MS__", str(offset_ms))
+        .replace("__DRY_RUN__", "1" if os.environ.get(clock.DRY_RUN_ENV) == "1" else "0")
     )
     return HTMLResponse(
         html,

@@ -12,7 +12,7 @@ One sitting, about 90 minutes [guess], two phones (his and a second Telegram acc
 - The build with this kit deployed (`fly deploy` from main after wave 4 merges).
 - A4 (#113, scheduler) and F6 (#112, items seed) merged. Without A4, run each timed job by hand with `job` at the time shown (marked "pre-A4" below); without F6, D3 can't run (no `items` rows, so rule 2 fails every dish).
 - A dry-run spend cap for the test key (proposed $3, his call). The test workspace's own Console limit is the backstop.
-- Private files on his laptop: the seed files (`ladle/drafts/seed/catalog.json`, `usual_haul.json`, `items.json`, or his edited copies), one old veg-bill photo on his phone (for example `ladle/evals/bills/2026-11-28-smk.jpeg`), his list of recorded phrasings (`ladle/evals/intent-phrasings.md`). None of them goes into the repo.
+- Private files on his laptop: the seed files (`ladle/drafts/seed/catalog.json`, `usual_haul.json`, `items.json`, or his edited copies), one old veg-bill photo on his phone (any past bill from the private eval folder), his list of recorded phrasings (`ladle/evals/intent-phrasings.md`). None of them goes into the repo.
 
 **Secrets for the sitting** (test values only; prd 13: never the household chats or the prod key):
 
@@ -123,8 +123,13 @@ If no run shows `relaxation` or `filled_by_code`, the forced model error in step
 | 2 | `fly ssh console -a ladle-kitchen -C "python -m app.backup backup"` (goes to `/data/dryrun-backups`) | the key `ladle-<fake date>.tar.gz` |
 | 3 | `D fingerprint`, then `D restore-check` | **check:** the restored copy's fingerprint equals the live one (`same week plan`) |
 | 4 | `D check D6 --since SUN1T21:00:00+05:30` | same as step 3, as a PASS line |
+| 5 | Start a second copy of the app from the backup on a fresh, empty path, the way a fresh volume starts (A4's "app starts"), with the bot secrets removed so it can't poll the test bot: the command below | **check:** `/healthz` answers `ok`, and the fresh copy's fingerprint equals step 3's live one |
 
-`restore-check` restores through the same `backup.restore` code a fresh volume's startup uses (tech-design 11.1), into a new temporary file on the same machine. It does not create a new Fly volume or read the bucket; that rehearsal (a new volume with `LADLE_RESTORE=latest` and the bucket settings) is cheaper after go-live, when the bucket holds a real backup, and is listed in known-limits.
+```sh
+fly ssh console -a ladle-kitchen -C "sh -c 'rm -rf /tmp/fresh && mkdir /tmp/fresh && cp /data/dryrun.json /tmp/fresh/ && env -u TELEGRAM_BOT_TOKEN -u BOT_USERS LADLE_DB_PATH=/tmp/fresh/ladle.db LADLE_RESTORE=latest timeout 25 uvicorn app.main:app --port 8081 & sleep 15; curl -s -H X-Ladle-Probe:fly localhost:8081/healthz; echo; LADLE_DB_PATH=/tmp/fresh/ladle.db python -m app.dryrun fingerprint; wait; rm -rf /tmp/fresh'"
+```
+
+`dryrun.json` is copied so the fresh copy reads the same fake date (the fingerprint covers meals from yesterday on). Steps 3 to 5 restore through the same code a new volume's startup runs (tech-design 11.1), from the backups on this volume. A restore onto a brand-new Fly volume needs the bucket as its store (a new volume can't reach `/data/dryrun-backups`); whether that also happens in the sitting is Kirushanth's call (decision card, 11 Dec), because it puts a fake-dated backup in the real bucket that then has to be deleted before go-live.
 
 ## Sign-off
 

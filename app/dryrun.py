@@ -49,8 +49,6 @@ PRELOAD = "dryrun_preload"
 RUNS = ("D1", "D2", "D3", "D4", "D5", "D6", "D7")
 _STEP = re.compile(r"^([1-9][0-9]{0,5})([mhd])$")
 _STEP_UNITS = {"m": timedelta(minutes=1), "h": timedelta(hours=1), "d": timedelta(days=1)}
-# F3's error codes for a call refused by a cap (tech-design 7.1).
-CAP_REFUSALS = ("cap_run", "cap_month")
 
 
 class UsageError(Exception):
@@ -131,7 +129,8 @@ def _state_path() -> Path:
 def _write_offset(seconds: float) -> None:
     path = _state_path()
     tmp = path.with_name(path.name + ".tmp")
-    tmp.write_text(json.dumps({"offset_s": round(seconds, 3)}), encoding="utf-8")
+    # Full precision: rounding down would put the clock a moment before the time asked for.
+    tmp.write_text(json.dumps({"offset_s": seconds}), encoding="utf-8")
     os.replace(tmp, path)
 
 
@@ -147,7 +146,7 @@ def _set_fake(target: datetime) -> datetime:
     if offset < 0:
         raise Failed("refused: the fake time can't be before the real time")
     _write_offset(offset)
-    return clock.now()
+    return target
 
 
 def cmd_clock(args: argparse.Namespace) -> int:
@@ -475,6 +474,13 @@ def check_d1(conn: sqlite3.Connection, since: datetime, r: Report) -> None:
 
 
 CHANGE_TYPES = ("meal_swapped", "meal_status_set", "note_added", "note_cancelled")
+# The proposal actions that write each change event (8.4, 8.6, 8.8, 8.9).
+CHANGE_ACTIONS: dict[str, frozenset[str]] = {
+    "meal_swapped": frozenset({"swap_meal"}),
+    "meal_status_set": frozenset({"skip_meal", "unskip_meal", "set_meal_status"}),
+    "note_added": frozenset({"add_note"}),
+    "note_cancelled": frozenset({"cancel_note"}),
+}
 
 
 def _proposals(conn: sqlite3.Connection, since: datetime) -> list[dict[str, Any]]:
@@ -508,9 +514,15 @@ def check_d2(conn: sqlite3.Connection, since: datetime, r: Report) -> None:
     ]
     props = _proposals(conn, since)
     confirmed = [p for p in props if p["outcome"] == "confirmed"]
+    unmatched = 0
+    for etype, actions in CHANGE_ACTIONS.items():
+        n_changes = sum(1 for e in changes if e.type == etype)
+        n_confirmed = sum(1 for p in confirmed if p["action"] in actions)
+        unmatched += max(0, n_changes - n_confirmed)
     r.add(
-        len(changes) <= len(confirmed),
-        f"changes {len(changes)}, confirmed proposals {len(confirmed)} (no change without Confirm)",
+        unmatched == 0,
+        f"changes {len(changes)}, confirmed proposals {len(confirmed)}, changes with no"
+        f" confirmed proposal of their kind {unmatched} (no change without Confirm)",
     )
     stale = sum(1 for p in props if p["outcome"] == "stale")
     r.add(stale >= 1, f"stale proposals (second Confirm of the same meal): {stale}")
@@ -679,18 +691,23 @@ def check_d5(conn: sqlite3.Connection, since: datetime, r: Report) -> None:
             calls.append((int(cid), bool(ok), float(cost), error, at))
     zero = sum(1 for _, ok, cost, _, at in calls if ok and cost <= 0 and at >= since)
     r.add(zero == 0, f"ok calls with no cost: {zero}")
-    refusals = [c for c in calls if not c[1] and c[3] in CAP_REFUSALS and c[4] >= since]
-    r.add(bool(refusals), f"calls refused by a cap: {len(refusals)}")
-    after = 0
-    if refusals:
-        first = next((c for c in refusals if c[3] == "cap_month"), refusals[0])
-        month = first[4].astimezone(clock.IST).strftime("%Y-%m")
-        after = sum(
-            1
-            for c in calls
-            if c[1] and c[4] > first[4] and c[4].astimezone(clock.IST).strftime("%Y-%m") == month
-        )
-    r.add(after == 0, f"ok calls after the first refusal this month: {after}")
+    refusals = [c for c in calls if not c[1] and c[3] == "cap_month" and c[4] >= since]
+    r.add(bool(refusals), f"calls refused by the month cap before sending: {len(refusals)}")
+    # A smaller call may still fit after a refusal (each call is judged by its own worst
+    # case), so the invariant is the month total: ok calls never take it past the cap.
+    from app import llm
+
+    months = {c[4].astimezone(clock.IST).strftime("%Y-%m") for c in calls if c[4] >= since}
+    over = 0
+    for month in sorted(months):
+        total = 0.0
+        for c in calls:
+            if c[1] and c[4].astimezone(clock.IST).strftime("%Y-%m") == month:
+                total += c[2]
+                if total > llm.MONTH_CAP_USD + 1e-9:
+                    over += 1
+                    break
+    r.add(over == 0, f"months whose ok calls passed the ${llm.MONTH_CAP_USD:g} cap: {over}")
     cut = sum(1 for run in _runs(conn, since, ("week_plan", "daily_check")) if "cap" in run.codes)
     r.add(cut >= 1, f"week_plan or daily_check runs cut to code by the cap: {cut}")
     lines = _runs(conn, since, ("cost_weekly",))
@@ -725,6 +742,10 @@ def _cost_slot(at: datetime) -> datetime:
 
 
 def check_d6(conn: sqlite3.Connection, since: datetime, r: Report) -> None:
+    if not _switch_on():
+        # A restore reads the backup store; after go-live that is the prod bucket (a gate).
+        r.add(False, "check D6 restores a backup, so it needs LADLE_DRY_RUN=1")
+        return
     try:
         same, lines = restore_check(None)
     except Failed as exc:

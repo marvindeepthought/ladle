@@ -34,8 +34,8 @@ DRY_RUN_ENV = "LADLE_DRY_RUN"
 DRY_RUN_FILE = "dryrun.json"
 # The largest offset taken seriously (about 100 years): more would overflow datetime.
 _MAX_OFFSET_S = 100 * 366 * 86400.0
-# (path, mtime_ns, size) -> offset seconds; the file is read again when any of them changes.
-_cache: tuple[tuple[str, int, int], float] | None = None
+# (path, inode, mtime_ns, size) -> offset seconds; the file is read again when any of them changes.
+_cache: tuple[tuple[str, int, int, int], float] | None = None
 
 
 def dry_run_state_path() -> Path | None:
@@ -74,7 +74,7 @@ def dry_run_offset() -> timedelta:
         st = path.stat()
     except OSError:
         return timedelta(0)
-    key = (str(path), st.st_mtime_ns, st.st_size)
+    key = (str(path), st.st_ino, st.st_mtime_ns, st.st_size)
     if _cache is None or _cache[0] != key:
         _cache = (key, read_offset_s(path))
     return timedelta(seconds=_cache[1])
