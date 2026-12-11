@@ -1,0 +1,66 @@
+{
+  "_about": "Synthetic P6 fixture (W9): ten invented household notes, the structured output a mocked model returns for each, and the ParsedNote that parse_note must make of it. 'today' is Wed 2026-12-16; dish ids are the in-test catalog's (tech-design 6.4). Expected fields a type does not use are left out and not compared.",
+  "today": "2026-12-16",
+  "notes": [
+    {
+      "id": "n01_exclude_item",
+      "text": "no beans this week",
+      "model": {"type": "exclude_item", "item": "beans", "dish": "", "date": "", "unit": "", "qty": 0, "price": 0, "kind": ""},
+      "expected": {"type": "exclude_item", "item": "beans", "date": null}
+    },
+    {
+      "id": "n02_exclude_dish_until_friday",
+      "text": "please don't make lentil soup till friday",
+      "model": {"type": "exclude_dish", "item": "", "dish": "  lentil SOUP ", "date": "2026-12-18", "unit": "", "qty": 0, "price": 0, "kind": ""},
+      "expected": {"type": "exclude_dish", "dish": "Lentil Soup", "date": "2026-12-18"}
+    },
+    {
+      "id": "n03_item_out",
+      "text": "we are out of milk",
+      "model": {"type": "item_out", "item": "milk", "dish": "", "date": "", "unit": "", "qty": 0, "price": 0, "kind": ""},
+      "expected": {"type": "item_out", "item": "milk", "date": null}
+    },
+    {
+      "id": "n04_item_bought",
+      "text": "bought 2 kg carrots for 80 rupees",
+      "model": {"type": "item_bought", "item": "carrot", "dish": "", "date": "", "unit": "kg", "qty": 2, "price": 80, "kind": ""},
+      "expected": {"type": "item_bought", "item": "carrot", "qty": 2, "unit": "kg", "price": 80, "date": null}
+    },
+    {
+      "id": "n05_use_soon",
+      "text": "the carrots are going soft, use them soon",
+      "model": {"type": "use_soon", "item": "carrot", "dish": "", "date": "", "unit": "", "qty": 0, "price": 0, "kind": ""},
+      "expected": {"type": "use_soon", "item": "carrot", "date": null}
+    },
+    {
+      "id": "n06_event_guests",
+      "text": "guests for dinner on friday",
+      "model": {"type": "event", "item": "", "dish": "", "date": "2026-12-18", "unit": "", "qty": 0, "price": 0, "kind": "guests"},
+      "expected": {"type": "event", "kind": "guests", "date": "2026-12-18"}
+    },
+    {
+      "id": "n07_event_upper_case_enums",
+      "text": "eating out tomorrow",
+      "model": {"type": "EVENT", "item": "", "dish": "", "date": "2026-12-17", "unit": "", "qty": 0, "price": 0, "kind": "Eating_Out"},
+      "expected": {"type": "event", "kind": "eating_out", "date": "2026-12-17"}
+    },
+    {
+      "id": "n08_other",
+      "text": "the cook is on leave next week",
+      "model": {"type": "other", "item": "", "dish": "", "date": "", "unit": "", "qty": 0, "price": 0, "kind": ""},
+      "expected": {"type": "other"}
+    },
+    {
+      "id": "n09_unknown_dish_becomes_other",
+      "text": "skip the mango curry",
+      "model": {"type": "exclude_dish", "item": "", "dish": "Mango Curry", "date": "", "unit": "", "qty": 0, "price": 0, "kind": ""},
+      "expected": {"type": "other"}
+    },
+    {
+      "id": "n10_past_date_dropped_event_becomes_other",
+      "text": "guests came last saturday",
+      "model": {"type": "event", "item": "", "dish": "", "date": "2026-12-12", "unit": "", "qty": 0, "price": 0, "kind": "guests"},
+      "expected": {"type": "other"}
+    }
+  ]
+}
