@@ -1,0 +1,34 @@
+{
+  "dishes": [
+    {
+      "name_en": "Velvetgourd Kootu",
+      "name_ta": "மென்சுரை கூட்டு",
+      "slots": ["lunch", "dinner"],
+      "main_items": ["velvetgourd"],
+      "repeat_gap_days": 3
+    },
+    {
+      "name_en": "Starbean Poriyal",
+      "name_ta": "விண்மீன்பயறு பொரியல்",
+      "slots": ["lunch"],
+      "main_items": ["starbean"],
+      "repeat_gap_days": 3,
+      "side": true
+    },
+    {
+      "name_en": "Mistleaf Rasam",
+      "name_ta": "பனியிலை ரசம்",
+      "slots": ["dinner"],
+      "main_items": ["mistleaf"],
+      "repeat_gap_days": 3
+    },
+    {
+      "name_en": "Retired Ashroot Curry",
+      "name_ta": "ஓய்வுசாம்பல்வேர் கறி",
+      "slots": ["lunch"],
+      "main_items": ["ashroot"],
+      "repeat_gap_days": 3,
+      "active": false
+    }
+  ]
+}
