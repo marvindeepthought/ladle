@@ -297,7 +297,7 @@ def test_startup_wires_proposals_into_intent_and_the_poller(
     callback = seen["on_callback"]
     assert isinstance(callback.__self__, Proposals)
     # B6's told-cook taps (8.7) and I3's bill buttons (6.7).
-    assert set(callback.__self__.prefixes) == {"t:", "b:"}
+    assert set(callback.__self__.prefixes) == {"t:", "b:", "s:", "m:"}  # B5 adds s: and m: (8.6)
     from app.bot.bills import Bills
 
     assert isinstance(callback.__self__.prefixes["b:"].__self__, Bills)
@@ -314,7 +314,10 @@ def test_startup_wires_proposals_into_intent_and_the_poller(
         "show_spend",
         "show_notes",
         "admin_summary",
+        "swap_meal",  # B5 (8.6)
     }
+    # swap_meal goes to the swap flow, not to proposals' generic propose handler.
+    assert getattr(intent.handlers["swap_meal"], "__qualname__", "") == "Swaps.handler"
 
 
 # --------------------------------------------------------------------------- review round 1
