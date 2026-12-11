@@ -195,7 +195,7 @@ Contract for the issue that builds `unskip_day` (prd 4.2): it writes `day_skippe
 | backup | daily 03:00 | sqlite `.backup` → gzip → upload → prune > 30 days | idempotent by date |
 | alerts | every 15 min | evaluate conditions → raise or clear rows in `alerts` → send one bot message on raise and one on clear | `notified_*` columns, so a restart never re-sends |
 | fallback notice | at the end of week_plan, daily_check and the 24 h unconfirmed-bill apply | if the run's `runs` row has any fallback reason (no bill, invalid bill, filled_by_code, relaxation, cap) → one message to both | `fallback_notices.run_id` unique, so one notice per run; nothing is sent for a clean run |
-| 🆕 weekly cost line (B7, 7.3) | Sun 21:30 (checked every 5 min beside the poller until the scheduler exists) | sum `llm_calls` for the week and the month → one line to each admin → `runs` row kind `cost_weekly` + `bot_push` per recipient | a `cost_weekly` `runs` row started at or after the Sunday 21:30 means that week is sent; a send that reached nobody writes nothing and is retried |
+| weekly cost line (B7, 7.3) | Sun 21:30 (checked every 5 min beside the poller until the scheduler exists) | sum `llm_calls` for the week and the month → one line to each admin → `runs` row kind `cost_weekly` + `bot_push` per recipient | a `cost_weekly` `runs` row started at or after the Sunday 21:30 means that week is sent; a send that reached nobody writes nothing and is retried |
 | told-cook question | 20:00 Mon to Sat | send Yes/No buttons to both users; the first answer is saved and the other copy is edited to show it | idempotent by date |
 | proposal expiry | every 5 min | mark proposals past expires_at as expired; edit the message to say so | stateless |
 | bot poller | continuous | getUpdates → drop anything not from an allowed user in their private chat (count only) → button taps answered at once → store message → intent → reply or proposal → advance offset; bill photos handed to intake in the background | offset saved after each update; `bot_messages.update_id` unique, so a replay after a crash is skipped; Confirm is idempotent through `proposals.outcome` |
@@ -304,7 +304,7 @@ The contract the I2 tests are written against (prd 5.4 step 3, acceptance I3). N
 - **Events.** None of these is a household action on its own, so none writes an event. The bot actions that use them already have event types (prd 8.1): confirming a bill (`intake_confirmed`) and correcting a line (`line_corrected`, which is where a confirmed suggestion becomes an alias), written by I3 and B9 in the same transaction as `confirm_alias`.
 - **Cost.** About $0.01 per batch [estimate from 7.1: est = counted input × $2/MTok + 1,000 × $10/MTok]; a 25-line bill with every name new is one call, inside the `intake` run cap of $0.15.
 
-### 7.3 🆕 Weekly cost line (B7, issue #38)
+### 7.3 Weekly cost line (B7, issue #38)
 
 The contract the B7 tests are written against (prd 4.2 "Weekly cost line", cost-estimate.md Tracking cost item 3, decisions.md 7 Dec). Module `app/cost_line.py`. It only reads `llm_calls`; it writes one `runs` row and the `bot_push` events when a line is sent.
 
