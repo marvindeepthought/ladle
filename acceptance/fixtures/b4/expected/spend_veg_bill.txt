@@ -1,0 +1,19 @@
+Spend Dec 2026 by category (veg bill)
+veg  ₹75.50
+Total  ₹75.50
+Sources: veg bill
+
+Spend Dec 2026 by store (veg bill)
+Veg Stall A  ₹75.50
+Total  ₹75.50
+Sources: veg bill
+
+Spend Nov 2026 by category (veg bill)
+No bills yet
+
+Spend Nov 2026 by store (veg bill)
+No bills yet
+
+Orders (veg bill)
+#1 Sun 6 Dec Veg Stall A ₹75.50
+Send /bill <number> to see its lines.

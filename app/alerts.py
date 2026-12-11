@@ -63,6 +63,7 @@ PURPOSE_CHECK_FROM_DAY = 7
 PURPOSE_FACTOR = 2.0
 BOT_LOOP_LIMIT = 50
 BOT_RUN_KIND = "bot_message"
+BOT_LOOP_GUARD_ACTION = "loop_guard"  # bot_message action when B4's guard refuses
 CAPTURE_DUE = time(9, 0)  # Monday
 
 # Monthly estimate per group, USD (cost-estimate.md table), and the purposes in each group.
@@ -96,7 +97,7 @@ _FIXED_MESSAGES: Mapping[str, str] = MappingProxyType(
         COST_50: f"Cost: model spend this month passed 50% of the ${llm.MONTH_CAP_USD:g} cap.",
         COST_80: f"Cost: model spend this month passed 80% of the ${llm.MONTH_CAP_USD:g} cap.",
         SPEND_LIMIT: "Spend limit hit: the model API refused a call for a spend limit.",
-        BOT_LOOP: f"Bot loop: more than {BOT_LOOP_LIMIT} bot model calls in an hour.",
+        BOT_LOOP: f"Bot loop: {BOT_LOOP_LIMIT} bot model calls in an hour; model calls stopped.",
         CAPTURE_MISSING: "Capture didn't run: no capture run in the last week.",
     }
 )
@@ -370,11 +371,26 @@ def bot_calls_last_hour(conn: sqlite3.Connection, now: datetime | None = None) -
     return int(row[0])
 
 
+def fixed_message(kind: str) -> str:
+    """The fixed alert text for a kind without a variable part (B4's loop guard uses it)."""
+    return _FIXED_MESSAGES[kind]
+
+
+def _guard_refused_last_hour(conn: sqlite3.Connection, now_utc: datetime) -> bool:
+    """B4's loop guard refused a message in the last 60 minutes (tech-design 8.5, 11.2)."""
+    row = conn.execute(
+        "SELECT 1 FROM events WHERE type = 'bot_message' AND server_ts > ? "
+        "AND json_extract(payload, '$.action') = ? LIMIT 1",
+        (_stamp(now_utc - timedelta(hours=1)), BOT_LOOP_GUARD_ACTION),
+    ).fetchone()
+    return row is not None
+
+
 def _bot_loop(conn: sqlite3.Connection, now_utc: datetime) -> None:
     count = bot_calls_last_hour(conn, now_utc)
     if count > BOT_LOOP_LIMIT:
         raise_alert(conn, BOT_LOOP, _FIXED_MESSAGES[BOT_LOOP])
-    else:
+    elif not _guard_refused_last_hour(conn, now_utc):
         clear_alert(conn, BOT_LOOP)
 
 

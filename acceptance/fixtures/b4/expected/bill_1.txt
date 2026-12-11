@@ -1,0 +1,4 @@
+Purchase #1: Veg Stall A, Sun 6 Dec, veg bill
+1. tomato 1 kg ₹40.00
+2. sunroot 0.5 kg ₹35.50
+Total ₹75.50
