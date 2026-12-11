@@ -53,6 +53,11 @@ def _dish_name(conn: sqlite3.Connection, dish_id: int) -> str:
     return str(row[0]) if row is not None else "another dish"
 
 
+def _dishes(conn: sqlite3.Connection, dish_ids: tuple[int, ...]) -> str:
+    """`Alpha Kootu with Gamma Poriyal`: a slot's dishes, main first."""
+    return " with ".join(_dish_name(conn, d) for d in dish_ids)
+
+
 def _set_status(conn: sqlite3.Connection, f: Fields, status: str, role: str) -> None:
     rows = _live_rows(conn, f)
     previous = rows[0][2] if rows else None
@@ -103,12 +108,13 @@ def apply_skip(conn: sqlite3.Connection, f: Fields, role: str) -> None:
 
 @dataclass(frozen=True)
 class Replan:
-    """What an unskip will do to the slot: `old` and `new` main dish ids, `new` None when the
-    dishes still pass every rule (or the slot can't be replanned) and `unfilled` when no dish
+    """What an unskip will do to the slot: `old` and `new` are its dish ids in position order
+    (main first); `new` is None when the dishes stay (they still pass every rule, the slot can't
+    be replanned, or the replan picked the same dishes) and `unfilled` is true when no dish
     passes every rule, so the old dishes stay."""
 
-    old: int
-    new: int | None
+    old: tuple[int, ...]
+    new: tuple[int, ...] | None
     unfilled: bool
     result: Any = None
 
@@ -119,15 +125,18 @@ def _replan(conn: sqlite3.Connection, f: Fields) -> Replan:
     slots)."""
     day: date = f["date"]
     slot: str = f["slot"]
-    rows = _live_rows(conn, f)
-    old = rows[0][1]
+    old = tuple(dish for _, dish, _ in _live_rows(conn, f))
     if slot not in planner.failing_slots(conn, day, slots=(slot,)):
         return Replan(old, None, False)
     result = planner.replan_day(conn, day, (slot,))
-    mains = [m.dish_id for m in result.meals if (m.date, m.slot, m.position) == (day, slot, 0)]
-    if not mains:
+    new = tuple(
+        m.dish_id
+        for m in sorted(result.meals, key=lambda m: m.position)
+        if (m.date, m.slot) == (day, slot)
+    )
+    if not new:
         return Replan(old, None, True, result)
-    return Replan(old, mains[0], False, result)
+    return Replan(old, new if new != old else None, False, result)
 
 
 def preview(conn: sqlite3.Connection, f: Fields) -> Replan:
@@ -163,7 +172,7 @@ def render_unskip(conn: sqlite3.Connection, f: Fields) -> tuple[str, str]:
         return f"Unskip {when}?", f"Unskipped {when}."
     plan = preview(conn, f)
     if plan.new is not None:
-        old, new = _dish_name(conn, plan.old), _dish_name(conn, plan.new)
+        old, new = _dishes(conn, plan.old), _dishes(conn, plan.new)
         return (
             f"Unskip {when}? {old} no longer fits the rules, so it becomes {new}.",
             f"Unskipped {when}: {new} instead of {old}.",

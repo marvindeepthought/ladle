@@ -189,9 +189,9 @@ def test_unskip_texts_for_a_replan(
     _fake_planner(monkeypatch, 2, stored)
     apply(conn, meal_skip.apply_skip, LUNCH)
     assert meal_skip.render_unskip(conn, LUNCH) == (
-        "Unskip Wednesday 16 Dec lunch? Alpha Kootu no longer fits the rules, "
+        "Unskip Wednesday 16 Dec lunch? Alpha Kootu with Gamma Poriyal no longer fits the rules, "
         "so it becomes Beta Rasam.",
-        "Unskipped Wednesday 16 Dec lunch: Beta Rasam instead of Alpha Kootu.",
+        "Unskipped Wednesday 16 Dec lunch: Beta Rasam instead of Alpha Kootu with Gamma Poriyal.",
     )
     apply(conn, meal_skip.apply_unskip, LUNCH)
     assert [job for _, job in stored] == ["unskip_meal"]
@@ -221,3 +221,29 @@ def test_replaced_rows_are_never_touched(conn: sqlite3.Connection) -> None:
         assert rows(conn) == [(0, 1, "skipped", 2), (1, 3, "replaced", 1)]
         apply(conn, meal_skip.apply_unskip, LUNCH)
     assert rows(conn) == [(0, 1, "planned", 3), (1, 3, "replaced", 1)]
+
+
+def test_unskip_text_names_every_dish_when_only_a_side_breaks_a_rule(
+    conn: sqlite3.Connection,
+) -> None:
+    """Real planner (P4, code fill): an excluded side is replanned away, and the texts name the
+    slot's whole dish list, so the proposal says exactly what changes (review round 1)."""
+    with clock.frozen(NOW):
+        apply(conn, meal_skip.apply_skip, LUNCH)
+        conn.execute(
+            "INSERT INTO notes (text, type, payload, effective_from, created_by_role) "
+            "VALUES ('synthetic', 'exclude_item', '{\"item\": \"gamma\"}', '2026-12-15', 'k')"
+        )
+        text, done = meal_skip.render_unskip(conn, LUNCH)
+        assert text == (
+            "Unskip Wednesday 16 Dec lunch? Alpha Kootu with Gamma Poriyal no longer fits the "
+            "rules, so it becomes Alpha Kootu."
+        )
+        assert done == (
+            "Unskipped Wednesday 16 Dec lunch: Alpha Kootu instead of Alpha Kootu with "
+            "Gamma Poriyal."
+        )
+        apply(conn, meal_skip.apply_unskip, LUNCH)
+    assert [(p, d, s) for p, d, s, _ in rows(conn)] == [(0, 1, "planned"), (1, 3, "replaced")]
+    (plan,) = events(conn, "plan_generated")
+    assert plan["job"] == "unskip_meal"
