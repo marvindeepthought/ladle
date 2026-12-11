@@ -192,7 +192,15 @@ def test_D6_restore_check_matches_the_live_plan(kit: Any) -> None:
     assert _db_files(kit) - files == set(), (
         f"D6: restore-check left files next to the live database: {_db_files(kit) - files}"
     )
-    kit.assert_check_passes("D6", K.ist(MON, 9))
+    # `check D6` is restore-check (6.10), so it reads the same store: the kit's env clears
+    # every backup setting, so the DirStore is passed here as in the failing case below.
+    res = kit.cli("check", "D6", "--since", K.arg(K.ist(MON, 9)),
+                  extra={"LADLE_BACKUP_DIR": str(kit.backups)})  # fmt: skip
+    assert res.code == 0 and res.lines("PASS") and not res.lines("FAIL"), (
+        f"D6: `check D6` is restore-check: a matching restore is PASS lines, no FAIL, exit 0 "
+        f"(tech-design 6.10), got exit {res.code}:\n{res.text[-3000:]}"
+    )
+    kit.assert_private(res)
 
 
 def test_D6_restore_check_fails_when_the_plan_differs(kit: Any) -> None:
