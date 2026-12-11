@@ -47,6 +47,36 @@ def _versions(conn: sqlite3.Connection, day: date, slot: str) -> int:
     return int(total)
 
 
+def _week_state(conn: sqlite3.Connection, day: date) -> tuple[Any, ...]:
+    """Everything a replan of `day` depends on in the stored week: its meals and skipped days.
+
+    Compared before the model call and inside the write, so a change anywhere in the week
+    meanwhile (a swap of another day, a skip) is seen and the replan is re-made (6.6 step 3).
+    """
+    monday = day - timedelta(days=day.weekday())
+    span = (monday.isoformat(), (monday + timedelta(days=6)).isoformat())
+    meals = tuple(
+        conn.execute(
+            "SELECT date, slot, position, dish_id, status, locked, row_version FROM meals"
+            " WHERE household_id = 1 AND date >= ? AND date <= ? ORDER BY date, slot, position",
+            span,
+        )
+    )
+    days = tuple(
+        conn.execute(
+            "SELECT date, skipped_reason FROM days WHERE household_id = 1 AND date >= ?"
+            " AND date <= ? ORDER BY date",
+            span,
+        )
+    )
+    swaps = conn.execute(
+        "SELECT COUNT(*) FROM events WHERE type = 'meal_swapped'"
+        " AND json_extract(payload, '$.date') >= ? AND json_extract(payload, '$.date') <= ?",
+        span,
+    ).fetchone()
+    return meals, days, tuple(swaps)
+
+
 def _model_call(llm: app_llm.LLM, run_id: int) -> planner.ModelCall:
     def call(
         messages: Sequence[Mapping[str, Any]],
@@ -104,6 +134,7 @@ def run(db_path: Path, *, llm: app_llm.LLM | None = None) -> Outcome:
             # 1. Read, with no transaction held.
             failing = planner.failing_slots(conn, day)
             seen = {slot: _versions(conn, day, slot) for slot in failing}
+            week_before = _week_state(conn, day)
             result: planner.PlanResult | None = None
             if failing:
                 # 2. Plan (the model call, if any, happens here).
@@ -127,6 +158,13 @@ def run(db_path: Path, *, llm: app_llm.LLM | None = None) -> Outcome:
                             stale.append(slot)
                         else:
                             keep.add(slot)
+                    if keep and _week_state(conn, day) != week_before:
+                        # Something else in the week changed during the model call, so the
+                        # model's picks may now break a rule: re-make the kept slots by code
+                        # fill on the week as it is now (deterministic, no model call).
+                        result = planner.replan_day(
+                            conn, day, [s for s in rules.SLOTS if s in keep]
+                        )
                     if keep:
                         result = _only(result, keep)
                         version = planner.store_replan(conn, result, job=JOB_NAME)

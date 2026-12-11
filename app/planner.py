@@ -1004,8 +1004,9 @@ def _swapped(conn: sqlite3.Connection, day: date, slot: str) -> bool:
 
 
 def replannable(conn: sqlite3.Connection, day: date, slot: str, household_id: int = 1) -> bool:
-    """After today, has current rows, all `planned` and unlocked, and never swapped (6.6)."""
-    if day <= clock.now_ist().date():
+    """After today, on a day not skipped, has current rows, all `planned` and unlocked, and
+    never swapped (6.6)."""
+    if day <= clock.now_ist().date() or _day_skipped(conn, day, household_id):
         return False
     rows = _current_rows(conn, day, slot, household_id)
     if not rows or any(str(r[1]) != "planned" or int(r[2]) for r in rows):
