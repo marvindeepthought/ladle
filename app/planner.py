@@ -860,6 +860,79 @@ def store_plan(
     return version
 
 
+# --- slot rewrites (P4, tech-design 6.6) ---------------------------------------------------
+# B5 STAND-IN: P4 owns these two functions (6.6) and migration 007 ('replaced'); this copy has
+# P4's agreed signature and is replaced by P4's own when its PR reaches wave/3d.
+
+
+def new_plan_version(
+    conn: sqlite3.Connection,
+    *,
+    job: str,
+    inputs: Mapping[str, Any] | None = None,
+    household_id: int = 1,
+) -> int:
+    """Insert a `plans` row and return its version; never commits."""
+    cursor = conn.execute(
+        "INSERT INTO plans (household_id, created_at, job, inputs) VALUES (?, ?, ?, ?)",
+        (
+            household_id,
+            clock.now().isoformat(timespec="milliseconds"),
+            job,
+            json.dumps(dict(inputs or {}), separators=(",", ":")),
+        ),
+    )
+    if cursor.lastrowid is None:  # pragma: no cover
+        raise RuntimeError("plans insert returned no version")
+    return int(cursor.lastrowid)
+
+
+def write_slot(
+    conn: sqlite3.Connection,
+    day: date,
+    slot: str,
+    meals: Sequence[Meal],
+    *,
+    plan_version: int,
+    reason: str | None = None,
+    locked: bool = False,
+    household_id: int = 1,
+) -> None:
+    """Rewrite a slot's current rows in place (6.6); never commits."""
+    if not meals or not any(m.position == 0 for m in meals):
+        raise ValueError("write_slot needs a main at position 0")
+    if any((m.date, m.slot) != (day, slot) for m in meals):
+        raise ValueError("write_slot meals must be for its own date and slot")
+    current = {
+        int(r[0])
+        for r in conn.execute(
+            "SELECT position FROM meals WHERE household_id = ? AND date = ? AND slot = ?"
+            " AND status != 'replaced'",
+            (household_id, day.isoformat(), slot),
+        )
+    }
+    if not current:
+        raise ValueError(f"{day.isoformat()} {slot} has no current meals")
+    key = (household_id, day.isoformat(), slot)
+    for m in meals:
+        row_reason = reason if m.position == 0 else None
+        conn.execute(
+            "INSERT INTO meals (household_id, date, slot, position, dish_id, plan_version,"
+            " row_version, locked, status, reason) VALUES (?, ?, ?, ?, ?, ?, 1, ?, 'planned', ?)"
+            " ON CONFLICT (household_id, date, slot, position) DO UPDATE SET"
+            " dish_id = excluded.dish_id, plan_version = excluded.plan_version,"
+            " row_version = meals.row_version + 1, locked = excluded.locked,"
+            " status = 'planned', reason = excluded.reason",
+            (*key, m.position, m.dish_id, plan_version, int(locked), row_reason),
+        )
+    for position in current - {m.position for m in meals}:
+        conn.execute(
+            "UPDATE meals SET status = 'replaced', plan_version = ?, row_version = row_version + 1"
+            " WHERE household_id = ? AND date = ? AND slot = ? AND position = ?",
+            (plan_version, *key, position),
+        )
+
+
 # --- eval support (16.7, step week_plan) --------------------------------------------------
 
 

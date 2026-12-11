@@ -36,6 +36,8 @@ from app import normalize as app_normalize  # noqa: E402
 from app import notes as app_notes  # noqa: E402
 from app import planner as app_planner  # noqa: E402
 from app import rules as app_rules  # noqa: E402
+from app import swap as app_swap  # noqa: E402
+from app.bot import swap as bot_swap  # noqa: E402
 
 SETS_ENV = "LADLE_EVALS_DIR"
 KEY_ENV = "LADLE_TEST_ANTHROPIC_KEY"  # the test key only; ANTHROPIC_API_KEY is never read
@@ -292,12 +294,61 @@ NOTE_PARSE = Step(
     score_case=_note_score,
 )
 
+# --- swap_by_preference (B5, tech-design 8.6 and 16.7) ----------------------------------------
+# A case is one "make it lighter"-style ask over a replayed week (a 6.5 week case plus date,
+# slot, preference and fits). The model's picks and the top 3 by score are both scored against
+# the dish ids he marked as fitting.
+
+
+def _swap_case(call: CaseCall, case: Case) -> dict[str, Any]:
+    data = case.data
+    ctx, _monday, locked = app_planner.context_from_case(data)
+    day_raw, slot, preference = data.get("date"), data.get("slot"), data.get("preference")
+    if not isinstance(day_raw, str):
+        raise ValueError("case field date must be YYYY-MM-DD")
+    if slot not in app_rules.SLOTS:
+        raise ValueError("case field slot must be lunch or dinner")
+    if not isinstance(preference, str) or not preference.strip():
+        raise ValueError("case field preference must be a non-empty string")
+    day = date.fromisoformat(day_raw)
+    s = app_swap.Slot(ctx, tuple(locked), day, slot)
+    pool = app_swap.slot_options(s, limit=app_swap.POOL_LIMIT)
+    picks = (
+        bot_swap.pick_by_preference(call, preference, day, slot, pool, ctx, current=s.at(0))
+        if pool
+        else []
+    )
+    return {"model": picks, "score": [o.main for o in pool[: app_swap.OPTION_LIMIT]]}
+
+
+def _swap_score(case: Case, output: Any) -> Mapping[str, bool]:
+    fits = case.data.get("fits")
+    if not isinstance(fits, list) or not all(isinstance(i, int) for i in fits):
+        raise ValueError("case field fits must be a list of dish ids")
+    want = set(fits)
+    return {
+        "top3_fits": bool(want & set(output["model"])),
+        "score_top3_fits": bool(want & set(output["score"])),
+    }
+
+
+SWAP_BY_PREFERENCE = Step(
+    name="swap_by_preference",
+    purpose=bot_swap.PURPOSE,
+    prompt=bot_swap.PROMPT,
+    set_file="swap/asks.jsonl",
+    metrics=("top3_fits", "score_top3_fits"),
+    run_case=_swap_case,
+    score_case=_swap_score,
+)
+
 # Each eval issue registers its step here (E0 shipped it empty; I2 adds item_normalization,
-# P6 adds note_parse, P2 adds week_plan).
+# P6 adds note_parse, P2 adds week_plan, B5 adds swap_by_preference).
 STEPS: Mapping[str, Step] = {
     ITEM_NORMALIZATION.name: ITEM_NORMALIZATION,
     NOTE_PARSE.name: NOTE_PARSE,
     WEEK_PLAN.name: WEEK_PLAN,
+    SWAP_BY_PREFERENCE.name: SWAP_BY_PREFERENCE,
 }
 
 

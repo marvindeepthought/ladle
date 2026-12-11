@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import re
 import sqlite3
-from collections.abc import Callable, Mapping
+from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
@@ -30,6 +30,7 @@ ADMIN_ONLY = "Only the admin can see that."
 UNKNOWN_COMMAND = "I don't know that command."
 COMMANDS = "Commands: /today /tomorrow /week /list /spend /notes /bill <number>"
 ADMIN_COMMAND = "/admin"
+SWAP_COMMAND = "/swap"  # B5 (8.6): listed in help when the swap flow is wired
 NO_NOTES = "No open notes"
 BILL_USAGE = "Send /bill and a purchase number, like /bill 12."
 ORDERS_FOOTER = "Send /bill <number> to see its lines."
@@ -398,6 +399,8 @@ class Reads:
         self.db_path = db_path
         self.client = client
         self.dropped = dropped
+        # B5 (8.6): `/swap` answers through the swap flow when it is wired (`Swaps.command`).
+        self.swap_command: Callable[[Incoming, str], Awaitable[None]] | None = None
 
     def handlers(self) -> dict[str, Handler]:
         return {
@@ -480,11 +483,15 @@ class Reads:
         elif command == "admin":
             result = CommandResult("admin_summary")
             text = self._admin_text(incoming)
+        elif command == "swap" and self.swap_command is not None:
+            await self.swap_command(incoming, args)
+            return CommandResult("swap_meal")
         elif command in ("help", "start"):
             from app.bot.intent import CAPABILITIES  # intent imports this module
 
             result = CommandResult("help")
-            commands = COMMANDS + (f" {ADMIN_COMMAND}" if incoming.user.admin else "")
+            commands = COMMANDS + (f" {SWAP_COMMAND}" if self.swap_command is not None else "")
+            commands += f" {ADMIN_COMMAND}" if incoming.user.admin else ""
             text = f"{CAPABILITIES}\n\n{commands}"
         else:
             result = CommandResult("unknown_command", False)

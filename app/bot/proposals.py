@@ -20,7 +20,7 @@ import re
 import secrets
 import sqlite3
 import uuid
-from collections.abc import Callable, Mapping
+from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 from pathlib import Path
@@ -65,13 +65,18 @@ def long_day(d: date) -> str:
 class ProposalSpec:
     """One write action's proposal (8.4 A spec). `check` returns a refusal or None; `render`
     returns (proposal text, done text); `apply` writes the change and its events, never
-    committing."""
+    committing. `recheck` (B5, 8.6), when set, runs inside the Confirm transaction after the
+    version check: a refusal makes the outcome `stale`, is sent, and is never re-proposed."""
 
     action: str
     kind: Kind
     check: Callable[[sqlite3.Connection, Fields], str | None]
     render: Callable[[sqlite3.Connection, Fields], tuple[str, str]]
     apply: Callable[[sqlite3.Connection, Fields, str], None]
+    recheck: Callable[[sqlite3.Connection, Fields], str | None] | None = None
+
+
+CallbackHandler = Callable[[BotUser, str], Awaitable[object]]
 
 
 # ----------------------------------------------------------------------------- fields
@@ -272,6 +277,7 @@ class Proposals:
         self.client = client
         self.users = dict(users)
         self.specs: dict[str, ProposalSpec] = {}
+        self.routes: dict[str, CallbackHandler] = {}
         for spec in specs:
             self.register(spec)
 
@@ -281,6 +287,13 @@ class Proposals:
         if spec.action in self.specs:
             raise ValueError(f"proposal spec already registered: {spec.action}")
         self.specs[spec.action] = spec
+
+    def route(self, prefix: str, handler: CallbackHandler) -> None:
+        """Send callback data starting with `prefix` (like `s:`) to `handler`, before the
+        Confirm and Cancel match (8.4 Callback data: a later issue's own buttons)."""
+        if not prefix or prefix in ("c:", "x:") or prefix in self.routes:
+            raise ValueError(f"callback prefix not available: {prefix!r}")
+        self.routes[prefix] = handler
 
     def handlers(self) -> dict[str, Handler]:
         return {action: self._handler(action) for action in self.specs}
@@ -410,6 +423,10 @@ class Proposals:
 
     async def on_callback(self, user: BotUser, data: str | None) -> None:
         """The poller's callback handler (8.1 step 3); the poller already checked the chat."""
+        for prefix, routed in self.routes.items():
+            if (data or "").startswith(prefix):
+                await routed(user, data or "")
+                return
         match = _CALLBACK.fullmatch(data or "")
         if match is None:
             return
@@ -429,6 +446,7 @@ class Proposals:
                 text = self._text(conn, spec, row.fields, row.late)
                 done = spec.render(conn, row.fields)[1]
                 passed = False
+                refusal: str | None = None
                 if clock.now() >= row.expires_at:
                     outcome = "expired"
                 elif not confirm:
@@ -437,6 +455,8 @@ class Proposals:
                     outcome, passed = "stale", True  # prd 5.7 rule 1, read at Confirm
                 elif touched(conn, spec.kind, row.fields)[1] != row.row_version:
                     outcome = "stale"
+                elif spec.recheck is not None and (refusal := spec.recheck(conn, row.fields)):
+                    outcome = "stale"  # a rule broken since the proposal (B5, 8.6)
                 else:
                     outcome = "confirmed"
                 if not self._decide(conn, row, outcome, "household"):
@@ -464,6 +484,8 @@ class Proposals:
             await self._edit(user, row.message_id, f"Not applied: {text}")
             if passed:
                 await self.client.send_message(user.chat_id, OUT_OF_WINDOW)
+            elif refusal is not None:
+                await self.client.send_message(user.chat_id, refusal)
             elif row.reproposed:
                 await self.client.send_message(user.chat_id, STALE_AGAIN)
             else:

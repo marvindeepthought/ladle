@@ -52,6 +52,7 @@ from app.bot import intent as bot_intent
 from app.bot import poller as bot_poller
 from app.bot import proposals as bot_proposals
 from app.bot import replies as bot_replies
+from app.bot import swap as bot_swap
 from app.bot import telegram as bot_telegram
 
 log = logging.getLogger(__name__)
@@ -83,8 +84,17 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     # Read replies and slash commands (B4, 8.5).
     holder: list[bot_poller.Poller] = []
     reads = bot_replies.Reads(path, client, dropped=lambda: holder[0].dropped if holder else 0)
+    # Swap a meal (B5, 8.6): registers swap_meal on proposals, routes its own buttons, /swap.
+    swaps = bot_swap.Swaps(path, client, proposals, llm=model)
+    proposals.route("s:", swaps.on_callback)
+    proposals.route("m:", swaps.on_callback)
+    reads.swap_command = swaps.command
     intent = bot_intent.Intent(
-        path, model, client, handlers={**proposals.handlers(), **reads.handlers()}, commands=reads
+        path,
+        model,
+        client,
+        handlers={**proposals.handlers(), **reads.handlers(), "swap_meal": swaps.handler},
+        commands=reads,
     )
     stop = asyncio.Event()
     poller = bot_poller.Poller(

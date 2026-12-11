@@ -305,6 +305,7 @@ def test_startup_wires_proposals_into_intent_and_the_poller(
         "show_spend",
         "show_notes",
         "admin_summary",
+        "swap_meal",  # B5 (8.6)
     }
 
 
