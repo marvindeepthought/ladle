@@ -47,6 +47,7 @@ NOT_A_BILL = "That doesn't look like a bill."
 UNREADABLE = "I couldn't read that bill. Please send a clearer photo."
 TOO_BIG = "That file is too big. Please send the bill as a photo."
 BILL_MODEL_DOWN = "I can't read bills right now. Please send the photo again later."
+BILL_FAILED = "Something went wrong reading that bill. Please send the photo again."
 
 LOOKS_RIGHT = "Looks right"
 SAVE_ANYWAY = "Save anyway"
@@ -158,6 +159,11 @@ class Bills:
             await self.process(photo)
         except Exception as exc:  # noqa: BLE001 (background task: log the type only)
             log.warning("bill photo failed: %s", type(exc).__name__)
+            # Never leave the household with only "Reading the bill…" (6.7).
+            try:
+                await self.client.send_message(photo.user.chat_id, BILL_FAILED)
+            except Exception as send_exc:  # noqa: BLE001
+                log.warning("bill failure reply failed: %s", type(send_exc).__name__)
 
     async def process(self, photo: PhotoIncoming) -> None:
         chat = photo.user.chat_id
@@ -190,7 +196,10 @@ class Bills:
             await self.client.send_message(chat, BILL_MODEL_DOWN)
             return
         if read.kind != "bill" or read.extraction is None:
-            self._set_deleted(purchase_id)
+            # A photo that is not a bill is not kept (prd 6 keeps bill photos as eval inputs;
+            # a personal photo sent by mistake must not live on in every backup). An
+            # unreadable one may be a bill, so it is kept.
+            self._set_deleted(purchase_id, drop_photo=read.kind == "not_bill")
             llm.end_run(run_id, read.kind)
             await self.client.send_message(
                 chat, NOT_A_BILL if read.kind == "not_bill" else UNREADABLE
@@ -234,13 +243,24 @@ class Bills:
             conn.close()
         return purchase_id
 
-    def _set_deleted(self, purchase_id: int) -> None:
+    def _set_deleted(self, purchase_id: int, *, drop_photo: bool = False) -> None:
         conn = db.connect(self.db_path)
         try:
             with conn:
-                conn.execute("UPDATE purchases SET deleted = 1 WHERE id = ?", (purchase_id,))
+                (raw_path,) = conn.execute(
+                    "SELECT raw_path FROM purchases WHERE id = ?", (purchase_id,)
+                ).fetchone()
+                if drop_photo:
+                    conn.execute(
+                        "UPDATE purchases SET deleted = 1, raw_path = NULL WHERE id = ?",
+                        (purchase_id,),
+                    )
+                else:
+                    conn.execute("UPDATE purchases SET deleted = 1 WHERE id = ?", (purchase_id,))
         finally:
             conn.close()
+        if drop_photo and raw_path:
+            (self.media_dir / str(raw_path)).unlink(missing_ok=True)
 
     def _save_and_check(
         self, purchase_id: int, extraction: intake.Extraction, run_id: int
@@ -369,6 +389,8 @@ class Bills:
     # ------------------------------------------------------------------ buttons
 
     async def on_callback(self, user: BotUser, data: str | None) -> None:
+        # Any allowed user may tap: the poller already checked the user and their private chat,
+        # both household members may confirm a bill, and each tap acts at most once.
         parts = (data or "").split(":")
         if len(parts) != 3 or parts[0] != "b" or parts[1] not in ("ok", "sa", "ls"):
             return

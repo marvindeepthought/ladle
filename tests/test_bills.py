@@ -337,3 +337,73 @@ class _Closing(_Fake):
 def test_telegram_module_exports() -> None:
     assert bot_telegram.MAX_EDGE_PX == 2576
     assert bot_telegram.IMAGE_TYPES == {"image/jpeg", "image/png", "image/webp"}
+
+
+class _Model:
+    """Fake SDK client: one scripted extraction reply."""
+
+    def __init__(self, reply: Any) -> None:
+        self.reply = reply
+        self.messages = self
+
+    def count_tokens(self, **request: Any) -> SimpleNamespace:
+        return SimpleNamespace(input_tokens=10)
+
+    def create(self, **request: Any) -> Any:
+        return self.reply
+
+
+def _photo(users: Any) -> Any:
+    from app.bot.poller import PhotoIncoming
+
+    return PhotoIncoming(1, 1, next(iter(users.values())), "f", 3, "image/png", None)
+
+
+def test_a_photo_that_is_not_a_bill_is_not_kept(db_path: Path) -> None:
+    from app.llm import LLM
+
+    reply = _reply(
+        {
+            "is_bill": False,
+            "store": None,
+            "purchased_on": None,
+            "order_ref": None,
+            "total": None,
+            "lines": [],
+        }
+    )
+    reply.usage = SimpleNamespace(
+        input_tokens=1, output_tokens=1, cache_read_input_tokens=0, cache_creation_input_tokens=0
+    )
+    fake = _Fake()
+
+    async def download(file_id: str, max_bytes: int) -> bytes:
+        return b"png"
+
+    fake.download_file = download  # type: ignore[method-assign]
+    users = load_users(USERS)
+    media = db_path.parent / "m"
+    bills = bot_bills.Bills(db_path, LLM(db_path, _Model(reply)), fake, users, media_dir=media)
+    asyncio.run(bills.process(_photo(users)))
+    assert fake.sent == [bot_bills.NOT_A_BILL]
+    assert list((media / "bills").iterdir()) == []
+    conn = sqlite3.connect(db_path)
+    assert conn.execute("SELECT deleted, raw_path FROM purchases").fetchall() == [(1, None)]
+
+
+def test_any_other_failure_after_reading_gets_a_reply(db_path: Path) -> None:
+    fake = _Fake()
+
+    async def broken(file_id: str, max_bytes: int) -> bytes:
+        raise ConnectionError("down")
+
+    fake.download_file = broken  # type: ignore[method-assign]
+    users = load_users(USERS)
+    bills = bot_bills.Bills(db_path, object(), fake, users, media_dir=db_path.parent / "m")  # type: ignore[arg-type]
+
+    async def go() -> None:
+        await bills.on_photo(_photo(users))
+        await bills.drain()
+
+    asyncio.run(go())
+    assert fake.sent == [bot_bills.READING, bot_bills.BILL_FAILED]
