@@ -28,7 +28,7 @@ Accounts, keys and dashboards are done by Kirushanth, one step at a time (includ
 
 ## Merge policy
 
-**Every merge is Kirushanth's**, for all of v1 (decisions.md, 8 and 9 Dec). The auto-merge helpers H2 to H6 were dropped on 9 Dec, so risk-tiered merging never switches on; the household counts as real users from go-live in any case. Harness issues: H1 acceptance guard, H7 no-network test plugin, H8 secret scan, H9 personal-data check, H10 monthly hardening check. (Locked line: decisions.md, 8 Dec, merge policy.)
+**Every merge is Kirushanth's**, for all of v1 (decisions.md, 8 and 9 Dec). The auto-merge helpers H2 to H6 were dropped on 9 Dec, so risk-tiered merging never switches on; the household counts as real users from go-live in any case. Harness issues: H1 acceptance guard, H7 no-network test plugin, H8 secret scan, H9 personal-data check, H10 monthly hardening check. (Locked line: decisions.md, 8 Dec, merge policy.) 🆕 Parallel issue PRs merge first into a `wave/<n>` branch, which an integrator thread may do; the wave reaches main as one PR he merges (`specs/agent-loop.md`, decisions.md 11 Dec).
 
 ## Open items
 
