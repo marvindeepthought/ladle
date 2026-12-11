@@ -20,7 +20,7 @@ import re
 import secrets
 import sqlite3
 import uuid
-from collections.abc import Callable, Mapping
+from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 from pathlib import Path
@@ -53,7 +53,10 @@ _CALLBACK = re.compile(r"^([cx]):([A-Za-z0-9_-]{16,64})$")
 _WEEKDAYS = ("Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday")
 
 Fields = Mapping[str, Any]
-Kind = Literal["day", "meal"]
+# `none` (B6, 8.7): an action with no version check (prd 5.7 rule 2), so no touched row.
+Kind = Literal["day", "meal", "none"]
+# A callback handler for a registered prefix (8.4 Callback data): `async (user, data)`.
+PrefixHandler = Callable[[BotUser, str], Awaitable[object]]
 
 
 def long_day(d: date) -> str:
@@ -106,8 +109,11 @@ def _event(conn: sqlite3.Connection, type_: str, payload: dict[str, Any], role: 
 # ----------------------------------------------------------------------------- touched rows
 
 
-def touched(conn: sqlite3.Connection, kind: Kind, fields: Fields) -> tuple[str, int]:
-    """(touched_row, version) for a proposal (8.4 Touched row and version)."""
+def touched(conn: sqlite3.Connection, kind: Kind, fields: Fields) -> tuple[str | None, int | None]:
+    """(touched_row, version) for a proposal (8.4 Touched row and version); kind `none` has
+    neither, so Confirm never finds it stale by version."""
+    if kind == "none":
+        return None, None
     day: date = fields["date"]
     if kind == "day":
         (n,) = conn.execute(
@@ -280,6 +286,7 @@ class Proposals:
         self.client = client
         self.users = dict(users)
         self.specs: dict[str, ProposalSpec] = {}
+        self.prefixes: dict[str, PrefixHandler] = {}
         for spec in specs if specs is not None else default_specs():
             self.register(spec)
 
@@ -289,6 +296,15 @@ class Proposals:
         if spec.action in self.specs:
             raise ValueError(f"proposal spec already registered: {spec.action}")
         self.specs[spec.action] = spec
+
+    def route(self, prefix: str, handler: PrefixHandler) -> None:
+        """Send taps whose data starts with `prefix` (like `t:`) to `handler` before the
+        Confirm and Cancel match (8.4 Callback data). `c:` and `x:` are this module's own."""
+        if not re.fullmatch(r"[a-z]:", prefix) or prefix in ("c:", "x:"):
+            raise ValueError("a callback prefix is one lower-case letter and a colon, not c: or x:")
+        if prefix in self.prefixes:
+            raise ValueError(f"callback prefix already routed: {prefix}")
+        self.prefixes[prefix] = handler
 
     def handlers(self) -> dict[str, Handler]:
         return {action: self._handler(action) for action in self.specs}
@@ -418,6 +434,10 @@ class Proposals:
 
     async def on_callback(self, user: BotUser, data: str | None) -> None:
         """The poller's callback handler (8.1 step 3); the poller already checked the chat."""
+        routed = self.prefixes.get((data or "")[:2])
+        if routed is not None:
+            await routed(user, data or "")
+            return
         match = _CALLBACK.fullmatch(data or "")
         if match is None:
             return
