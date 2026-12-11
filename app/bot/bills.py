@@ -420,6 +420,8 @@ class Bills:
             try:
                 done = self._confirm_in(conn, purchase_id, how)
                 conn.execute("COMMIT" if done else "ROLLBACK")
+                if done:
+                    self._suggested.pop(purchase_id, None)  # only once the commit held
             except BaseException:
                 if conn.in_transaction:
                     conn.execute("ROLLBACK")
@@ -457,9 +459,6 @@ class Bills:
             (clock.now().isoformat(), purchase_id),
         )
         _event(conn, "intake_confirmed", {"purchase_id": purchase_id, "how": how}, "household")
-        # Dropped now; if the caller rolls back, the bill keeps its buttons without suggestions
-        # (they were only ever in memory, a known limit).
-        self._suggested.pop(purchase_id, None)
         return True
 
     def lines_text(self, conn: sqlite3.Connection, purchase_id: int) -> str | None:
@@ -509,11 +508,11 @@ class Bills:
         return (
             ProposalSpec(
                 "bill_save_anyway", "none", _check_waiting, _render_save, self._apply_save,
-                recheck=_check_waiting,
+                recheck=_check_waiting, after=self._forget,
             ),
             ProposalSpec(
                 "bill_discard", "none", _check_waiting, _render_discard, self._apply_discard,
-                recheck=_check_waiting,
+                recheck=_check_waiting, after=self._forget,
             ),
         )  # fmt: skip
 
@@ -532,7 +531,10 @@ class Bills:
         _event(
             conn, "intake_discarded", {"purchase_id": purchase_id, "how": "discard"}, "household"
         )
-        self._suggested.pop(purchase_id, None)
+
+    async def _forget(self, f: Fields, role: str) -> None:
+        """After a typed save or discard commits: its remembered suggestions are done with."""
+        self._suggested.pop(int(f["bill_id"]), None)
 
 
 # --------------------------------------------------------------------------- correction helpers

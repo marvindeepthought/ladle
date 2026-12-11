@@ -428,3 +428,24 @@ def test_route_refuses_a_prefix_twice(db_path: Path) -> None:
     props.route("t:", handler)
     with pytest.raises(ValueError):
         props.route("t:", handler)
+
+
+# --------------------------------------------------------------------------- B9 window fix (8.9)
+
+
+def test_window_passes_an_unset_optional_date_and_fails_closed_on_a_missing_required_one() -> None:
+    with clock.frozen(NOW):
+        today = clock.now_ist().date()
+        # add_note: the window covers only its optional date, so no date means nothing to check.
+        assert bot_proposals._in_window_now("add_note", {"note_type": "other"})
+        assert bot_proposals._in_window_now(
+            "add_note", {"note_type": "event", "date": today + timedelta(days=7)}
+        )
+        assert not bot_proposals._in_window_now(
+            "add_note", {"note_type": "event", "date": today + timedelta(days=8)}
+        )
+        # skip_day's date is required: missing or unreadable still fails closed.
+        assert not bot_proposals._in_window_now("skip_day", {})
+        assert not bot_proposals._in_window_now("skip_day", {"date": "2026-12-16"})
+        # No window at all.
+        assert bot_proposals._in_window_now("cancel_note", {"note_id": 1})
