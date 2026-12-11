@@ -26,7 +26,8 @@ and decisions.md 11 Dec (the `replaced` meal status, migration 007):
                                              run_id, outcome)
         check(db_path)  (job `daily_check` in jobs.JOBS, module in jobs.JOB_MODULES)
     evals/run.py STEPS["daily_check"]  purpose daily_check, prompt week_plan,
-        set file daily_check/evenings.jsonl, metrics fixed, only_broken, reasons_true
+        set file daily_check/evenings.jsonl, metrics fixes_only_what_broke,
+        locked_meals_untouched, reasons_true (named after evals/bars.yaml daily_check)
 
 W3 is tested as the whole 6.6 contract it rests on: the job leaves today's and earlier meals,
 swapped or locked slots, skipped and changed slots, other days and clean slots untouched, and
@@ -1271,7 +1272,10 @@ def test_W3_eval_step_daily_check(world: World) -> None:
     assert step is not None, "W3: evals/run.py STEPS has no daily_check step (tech-design 6.6)"
     assert step.purpose == "daily_check" and step.prompt == "week_plan"
     assert step.set_file == "daily_check/evenings.jsonl"
-    assert tuple(step.metrics) == ("fixed", "only_broken", "reasons_true")
+    metrics = ("fixes_only_what_broke", "locked_meals_untouched", "reasons_true")
+    assert tuple(step.metrics) == metrics, (
+        f"W3: the step's metrics are named after evals/bars.yaml daily_check; {step.metrics}"
+    )
 
     case = run.Case(id="c1", held_out=False, data=_case_data(world))
     kepa = world.ids["Kepa Rice"]
@@ -1279,10 +1283,62 @@ def test_W3_eval_step_daily_check(world: World) -> None:
     good = FakeCall(_answer([(WED, "lunch", kepa, [], CLEAN_REASON)]))
     scores = step.score_case(case, step.run_case(good, case))
     assert good.calls >= 1, "W3: the step reaches the model through the CaseCall"
-    assert dict(scores) == {"fixed": True, "only_broken": True, "reasons_true": True}
+    assert dict(scores) == {
+        "fixes_only_what_broke": True,
+        "locked_meals_untouched": True,
+        "reasons_true": True,
+    }
 
     # The pick is kept (it passes every rule) but its reason names another catalog dish.
     false_reason = "Better than Dumo Pongal tonight."
     lying = FakeCall(_answer([(WED, "lunch", kepa, [], false_reason)]))
     scores = step.score_case(case, step.run_case(lying, case))
-    assert dict(scores) == {"fixed": True, "only_broken": True, "reasons_true": False}
+    assert dict(scores) == {
+        "fixes_only_what_broke": True,
+        "locked_meals_untouched": True,
+        "reasons_true": False,
+    }
+
+
+def test_W3_eval_step_daily_check_locked_slot_is_untouched(world: World) -> None:
+    """A case whose Wednesday dinner is locked (6.6: locked meals go in `locked`, and the
+    step judges only the day's slots with no locked meal). The failing lunch is fixed and the
+    locked dinner is never in the replan's output, even when the model names it too."""
+    run = _load_runner()
+    step = run.STEPS.get("daily_check")
+    assert step is not None, "W3: evals/run.py STEPS has no daily_check step (tech-design 6.6)"
+
+    data = _case_data(world)
+    dumo = world.ids["Dumo Pongal"]
+    locked = [m for m in data["stored"] if (m["date"], m["slot"]) == (WED.isoformat(), "dinner")]
+    assert [m["dish_id"] for m in locked] == [dumo]
+    data["stored"] = [m for m in data["stored"] if m not in locked]
+    data["locked"] = locked
+    case = run.Case(id="c2", held_out=False, data=data)
+
+    kepa = world.ids["Kepa Rice"]
+    lomi = world.ids["Lomi Dal"]
+
+    good = FakeCall(_answer([(WED, "lunch", kepa, [], CLEAN_REASON)]))
+    scores = dict(step.score_case(case, step.run_case(good, case)))
+    assert good.calls >= 1, "W3: the step reaches the model through the CaseCall"
+    assert scores == {
+        "fixes_only_what_broke": True,
+        "locked_meals_untouched": True,
+        "reasons_true": True,
+    }, f"W3: the failing lunch is fixed around the locked dinner; {scores}"
+
+    # The model also tries to rewrite the locked dinner: a slot with a locked meal is never
+    # planned (6.5), so no meal of the locked slot is in the replan's output.
+    greedy = FakeCall(
+        _answer(
+            [
+                (WED, "lunch", kepa, [], CLEAN_REASON),
+                (WED, "dinner", lomi, [], CLEAN_REASON),
+            ]
+        )
+    )
+    scores = dict(step.score_case(case, step.run_case(greedy, case)))
+    assert scores.get("locked_meals_untouched") is True, (
+        f"W3: a locked slot is never in the replan's output; {scores}"
+    )
