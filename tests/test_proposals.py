@@ -296,12 +296,19 @@ def test_startup_wires_proposals_into_intent_and_the_poller(
         pass
     callback = seen["on_callback"]
     assert isinstance(callback.__self__, Proposals)
-    assert set(callback.__self__.prefixes) == {"t:"}  # B6's told-cook taps (8.7)
+    # B6's told-cook taps (8.7) and I3's bill buttons (6.7).
+    assert set(callback.__self__.prefixes) == {"t:", "b:"}
+    from app.bot.bills import Bills
+
+    assert isinstance(callback.__self__.prefixes["b:"].__self__, Bills)
+    assert isinstance(seen["on_photo"].__self__, Bills)
     intent = seen["on_text"].__self__
     # B4's read handlers sit beside B3's in the same map (wave 3c).
     # B6's told_cook proposal joins them, and its `t:` taps are routed ahead of c:/x: (8.7).
-    assert {"skip_day", "unskip_day", "set_meal_status", "told_cook"} <= set(intent.handlers)
-    assert set(intent.handlers) - {"skip_day", "unskip_day", "set_meal_status", "told_cook"} == {
+    # I3 adds correct_bill_line.
+    writes = {"skip_day", "unskip_day", "set_meal_status", "told_cook", "correct_bill_line"}
+    assert writes <= set(intent.handlers)
+    assert set(intent.handlers) - writes == {
         "show_plan",
         "show_shopping_list",
         "show_spend",

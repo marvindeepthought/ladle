@@ -111,7 +111,8 @@ def _event(conn: sqlite3.Connection, type_: str, payload: dict[str, Any], role: 
 
 def touched(conn: sqlite3.Connection, kind: Kind, fields: Fields) -> tuple[str | None, int | None]:
     """(touched_row, version) for a proposal (8.4 Touched row and version); kind `none` has
-    neither, so Confirm never finds it stale by version."""
+    neither, so Confirm never finds it stale by version (notes, told-cook and bill actions,
+    prd 5.7 rule 2)."""
     if kind == "none":
         return None, None
     day: date = fields["date"]
