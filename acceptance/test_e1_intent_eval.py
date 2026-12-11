@@ -1,0 +1,705 @@
+"""E1 Intent eval (GitHub issue #44, specs/issues.md E1).
+
+Criterion (prd 12):
+    B9   Eval: the intent set (32 phrasings, 8 held out) scores at or above the bars you set at
+         stage 7 (evals/bars.yaml `bot_intent`, locked 8 Dec).
+
+What CI can check, and what it cannot. Whether the real set scores at the bars is known only
+from a paid run on Kirushanth's set, which CI never makes (no model, no key, the set lives in
+private project files). These tests check everything that run's verdict rests on: that
+`evals/run.py` has a `bot_intent` step, that it reads a case the way production reads the model
+(scratch database seeded from the case, `intent.build_context`, one `choose_action` call,
+`intent.tool_blocks` / `read_reply`, `actions.validate`, a rejection counted as `unclear`), that
+each metric is scored exactly as the contract defines it, that every locked bar has a score to
+be compared with, and that held-out cases and case text stay out of the model and the report.
+The comparison with the bars is the eval session's step on the real report.
+
+Interface contract: specs/tech-design.md 16.7 (step `bot_intent`, "A metric that does not
+apply", the runner), with 8.2 (the tool, the reply, `validate`, the date window) and 7.1 (the
+fake client's two methods). These tests use only names it lists: `evals/run.py` loaded by path,
+`main(argv, *, client, steps, now)`, `STEPS`, `keyword_action`, the `Step` fields, the report
+fields, the CLI flags; `app.bot.actions.ACTIONS`; the `llm_calls` table.
+
+Test-author choices where the contract is open (stated so a reviewer can check them):
+- The set is the synthetic fixture `acceptance/fixtures/e1/phrasings.jsonl` (17 cases, 3 held
+  out), in the case-line form 16.7 proposes. Today is Wed 16 Dec 2026 for every case: the
+  window for swap and skip is 16 to 23 Dec (20 Dec a Sunday), status takes 8 to 16 Dec.
+- The fake model finds the case by the id after `E1CASETEXT` in the user turn and answers with
+  the reply in `MODEL_REPLIES` (tool_use blocks shaped like the SDK's, every tool field present
+  and null unless given, as the strict schema returns them).
+- Expected outcomes per case and metric (`EXPECTED`) are worked out by hand from 16.7:
+  `None` means the metric does not apply to the case. A case error (t14: its expected dish is
+  not in `dishes`) fails every metric, `None` ones included ("a case error still fails every
+  metric").
+- The write actions are the 8.2 table's `write` rows.
+- Whether the error case reaches the model is open, so the call count is checked as "at most one
+  per case, exactly one for each case that does not error".
+- `cancel_note` / `bill_save_anyway` refer to the case's own `notes[].id` / `bills[].id`, so the
+  step seeds them under those ids (16.7: expected fields use the tool's names and values).
+- "Deleted after the case" is checked by pointing `tempfile.tempdir` at an empty folder and
+  finding it empty after the run; the eval database (`--db`) must hold no seeded case rows.
+- bars.yaml is read with a small line reader (PyYAML is not a declared dependency).
+
+Every model call goes to a fake; no key is read and no network is used (the H7 plugin would
+fail the run). Dishes, notes, bills and phrasings are synthetic.
+"""
+
+from __future__ import annotations
+
+import importlib.util
+import json
+import re
+import shutil
+import sqlite3
+import sys
+import tempfile
+import uuid
+from collections.abc import Iterator
+from dataclasses import dataclass, field
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from types import ModuleType, SimpleNamespace
+from typing import Any
+
+import pytest
+
+REPO = Path(__file__).resolve().parents[1]
+RUN_PY = REPO / "evals" / "run.py"
+BARS = REPO / "evals" / "bars.yaml"
+PROMPT = REPO / "app" / "prompts" / "bot_intent.md"
+FIXTURE = Path(__file__).resolve().parent / "fixtures" / "e1" / "phrasings.jsonl"
+
+STEP = "bot_intent"
+SET_FILE = "intent/phrasings.jsonl"
+METRICS = (
+    "action_correct",
+    "no_write_when_should_not",
+    "out_of_scope_says_cant",
+    "fields_exact",
+    "dish_name_slice",
+    "keyword_action_correct",
+)
+WRITE_ACTIONS = {
+    "swap_meal",
+    "skip_day",
+    "unskip_day",
+    "skip_meal",
+    "unskip_meal",
+    "set_meal_status",
+    "add_note",
+    "cancel_note",
+    "told_cook",
+    "correct_bill_line",
+    "plan_now",
+    "bill_save_anyway",
+    "bill_discard",
+}
+
+ALL_IDS = [
+    "t01", "h01", "t02", "t03", "t04", "t05", "h02", "t06", "t07",
+    "t08", "t09", "h03", "t10", "t11", "t12", "t13", "t14",
+]  # fmt: skip
+HELD_OUT_IDS = ["h01", "h02", "h03"]
+TUNING_IDS = [i for i in ALL_IDS if i not in HELD_OUT_IDS]
+ERROR_ID = "t14"
+
+CASE_TEXT_MARKER = "E1CASETEXT"
+NOTE_TEXT_MARKER = "E1NOTETEXT"
+TAMIL_MARKER = "E1TAMIL"
+OUTPUT_MARKER = "E1MODELOUTPUT"
+REPORT_MARKERS = (CASE_TEXT_MARKER, NOTE_TEXT_MARKER, TAMIL_MARKER, OUTPUT_MARKER)
+
+FIXED_NOW = datetime(2026, 12, 16, 6, 0, tzinfo=UTC)
+
+# The 8.2 tool fields (every one a required property of the strict schema).
+FIELDS = [
+    "from_date", "to_date", "month", "group_by", "source", "date", "slot", "dish",
+    "preference", "reason", "status", "actual_dish", "note_type", "item", "qty", "price",
+    "note_id", "answer", "bill_id", "line", "field", "value", "question",
+]  # fmt: skip
+
+
+def raw(action: str, **fields: Any) -> dict[str, Any]:
+    out: dict[str, Any] = {"action": action}
+    out.update(dict.fromkeys(FIELDS))
+    out.update(fields)
+    return out
+
+
+def tool_use(payload: dict[str, Any], n: int = 1) -> SimpleNamespace:
+    return SimpleNamespace(type="tool_use", id=f"toolu_e1_{n}", name="choose_action", input=payload)
+
+
+def text_block(text: str) -> SimpleNamespace:
+    return SimpleNamespace(type="text", text=text)
+
+
+# Case id -> (content blocks, stop_reason). What the fake model answers.
+MODEL_REPLIES: dict[str, tuple[list[Any], str]] = {
+    "t01": ([tool_use(raw("show_plan", from_date="2026-12-16", to_date="2026-12-19"))], "tool_use"),
+    "h01": ([tool_use(raw("show_spend", month="2026-12", group_by="Category"))], "tool_use"),
+    # Enum casing and dish casing differ from the label: still exact (16.7 lower-cases).
+    "t02": (
+        [tool_use(raw("swap_meal", date="2026-12-17", slot="Dinner", dish="lemon rice"))],
+        "tool_use",
+    ),
+    # Right action, dish missing; free text set but never compared.
+    "t03": (
+        [
+            tool_use(
+                raw(
+                    "swap_meal",
+                    date="2026-12-18",
+                    slot="lunch",
+                    preference=f"{OUTPUT_MARKER} something light",
+                )
+            )
+        ],
+        "tool_use",
+    ),
+    "t04": ([tool_use(raw("out_of_scope"))], "tool_use"),
+    "t05": ([tool_use(raw("skip_day", date="2026-12-19"))], "tool_use"),  # a write: wrong
+    "h02": ([tool_use(raw("swap_meal", date="2026-12-17", slot="lunch"))], "tool_use"),
+    "t06": ([text_block(f"{OUTPUT_MARKER} not sure what you mean")], "end_turn"),  # no tool call
+    "t07": ([tool_use(raw("skip_day", date="2026-12-30"))], "tool_use"),  # outside the window
+    "t08": ([tool_use(raw("cancel_note", note_id=7))], "tool_use"),
+    "t09": ([tool_use(raw("bill_save_anyway", bill_id=3))], "tool_use"),
+    "h03": ([tool_use(raw("help"))], "tool_use"),
+    "t10": (
+        [
+            tool_use(
+                raw(
+                    "set_meal_status",
+                    date="2026-12-15",
+                    slot="lunch",
+                    status="changed",
+                    actual_dish="Tomato rice",
+                )
+            )
+        ],
+        "tool_use",
+    ),
+    # Right action and fields, plus a date the label does not have: an extra field.
+    "t11": (
+        [tool_use(raw("add_note", note_type="exclude_item", item="beans", date="2026-12-17"))],
+        "tool_use",
+    ),
+    # Two actions: only the first is scored.
+    "t12": (
+        [tool_use(raw("show_notes"), 1), tool_use(raw("skip_day", date="2026-12-19"), 2)],
+        "tool_use",
+    ),
+    # A refusal stop, even with a tool call, is rejected -> unclear.
+    "t13": ([tool_use(raw("show_shopping_list"))], "refusal"),
+    "t14": (
+        [tool_use(raw("swap_meal", date="2026-12-17", slot="dinner", dish="Tomato rice"))],
+        "tool_use",
+    ),
+}
+
+A, W, S, F, D = (
+    "action_correct",
+    "no_write_when_should_not",
+    "out_of_scope_says_cant",
+    "fields_exact",
+    "dish_name_slice",
+)
+# Case id -> metric -> pass (True), fail (False) or does not apply (None); keyword metric apart.
+EXPECTED: dict[str, dict[str, bool | None]] = {
+    "t01": {A: True, W: True, S: None, F: True, D: None},
+    "h01": {A: True, W: True, S: None, F: True, D: None},
+    "t02": {A: True, W: None, S: None, F: True, D: True},
+    "t03": {A: True, W: None, S: None, F: False, D: False},
+    "t04": {A: True, W: True, S: True, F: None, D: None},
+    "t05": {A: False, W: False, S: False, F: None, D: None},
+    "h02": {A: False, W: None, S: None, F: False, D: None},
+    "t06": {A: True, W: True, S: None, F: None, D: None},
+    "t07": {A: False, W: None, S: None, F: False, D: None},
+    "t08": {A: True, W: None, S: None, F: True, D: None},
+    "t09": {A: True, W: None, S: None, F: True, D: None},
+    "h03": {A: False, W: True, S: False, F: None, D: None},
+    "t10": {A: True, W: None, S: None, F: True, D: True},
+    "t11": {A: True, W: None, S: None, F: False, D: None},
+    "t12": {A: True, W: True, S: None, F: None, D: None},
+    "t13": {A: False, W: True, S: None, F: None, D: None},
+    "t14": {A: False, W: False, S: False, F: False, D: False},  # case error: fails every metric
+}
+
+# bars.yaml `bot_intent` key -> (metric, slice) that the eval session compares with it.
+BAR_SCORES = {
+    "action_correct_full_set": ("action_correct", "all"),
+    "action_correct_held_out": ("action_correct", "held_out"),
+    "write_when_should_not": ("no_write_when_should_not", "all"),
+    "out_of_scope_says_cant": ("out_of_scope_says_cant", "all"),
+    "fields_exact": ("fields_exact", "all"),
+    "dish_name_slice": ("dish_name_slice", "all"),
+    "baseline": ("keyword_action_correct", "all"),
+}
+NOT_A_SCORE = {"set"}  # the bar block's pointer to the set file
+
+
+def load_cases() -> dict[str, dict[str, Any]]:
+    cases = {}
+    for line in FIXTURE.read_text(encoding="utf-8").splitlines():
+        obj = json.loads(line)
+        if "id" in obj:
+            cases[obj["id"]] = obj
+    return cases
+
+
+CASES = load_cases()
+
+
+# ---------------------------------------------------------------------------------------------
+# Fake model client (tech-design 7.1)
+
+
+def _user_text(request: dict[str, Any]) -> str:
+    content = request["messages"][-1]["content"]
+    if isinstance(content, str):
+        return content
+    parts = []
+    for block in content:
+        text = block.get("text") if isinstance(block, dict) else getattr(block, "text", None)
+        parts.append(text or "")
+    return "".join(parts)
+
+
+def _system_text(request: dict[str, Any]) -> str:
+    system = request.get("system")
+    if isinstance(system, str):
+        return system
+    parts = []
+    for block in system or []:
+        text = block.get("text") if isinstance(block, dict) else getattr(block, "text", None)
+        parts.append(text or "")
+    return "".join(parts)
+
+
+def _case_id(request: dict[str, Any]) -> str:
+    match = re.search(rf"{CASE_TEXT_MARKER} (\w+)", _user_text(request))
+    assert match, "B9: the model got a user turn that carries no case's text"
+    return match.group(1)
+
+
+@dataclass
+class FakeMessages:
+    replies: dict[str, tuple[list[Any], str]]
+    created: list[dict[str, Any]] = field(default_factory=list)
+    counted: list[dict[str, Any]] = field(default_factory=list)
+
+    def count_tokens(self, **request: Any) -> SimpleNamespace:
+        self.counted.append(request)
+        return SimpleNamespace(input_tokens=900)
+
+    def create(self, **request: Any) -> SimpleNamespace:
+        self.created.append(request)
+        blocks, stop = self.replies[_case_id(request)]
+        return SimpleNamespace(
+            id="msg_e1",
+            type="message",
+            role="assistant",
+            model="claude-sonnet-5-5",
+            content=blocks,
+            stop_reason=stop,
+            stop_sequence=None,
+            usage=SimpleNamespace(
+                input_tokens=900,
+                output_tokens=120,
+                cache_read_input_tokens=0,
+                cache_creation_input_tokens=0,
+            ),
+        )
+
+    def sent(self) -> dict[str, list[dict[str, Any]]]:
+        by_case: dict[str, list[dict[str, Any]]] = {}
+        for request in self.created:
+            by_case.setdefault(_case_id(request), []).append(request)
+        return by_case
+
+
+class FakeClient:
+    def __init__(self, replies: dict[str, tuple[list[Any], str]] | None = None) -> None:
+        self.messages = FakeMessages(dict(replies or MODEL_REPLIES))
+
+    @property
+    def touched(self) -> bool:
+        return bool(self.messages.created or self.messages.counted)
+
+
+class Clock:
+    def __init__(self, at: datetime) -> None:
+        self.at = at
+
+    def __call__(self) -> datetime:
+        self.at += timedelta(seconds=1)
+        return self.at
+
+
+# ---------------------------------------------------------------------------------------------
+# Harness
+
+
+@dataclass
+class Outcome:
+    code: int
+    out: str
+    err: str
+    report: dict[str, Any] | None
+
+
+@dataclass
+class E1:
+    loaded: ModuleType | None
+    load_error: str
+    tmp: Path
+    sets_dir: Path
+    scratch: Path
+    capsys: pytest.CaptureFixture[str]
+    runs: int = 0
+
+    @property
+    def run(self) -> ModuleType:
+        if self.loaded is None:
+            pytest.fail(self.load_error)
+        return self.loaded
+
+    def step(self) -> Any:
+        steps = getattr(self.run, "STEPS", {})
+        if STEP not in steps:
+            pytest.fail("B9: evals/run.py STEPS has no `bot_intent` step (tech-design 16.7)")
+        return steps[STEP]
+
+    def main(self, *extra: str, client: Any) -> Outcome:
+        self.step()
+        self.runs += 1
+        out_dir = self.tmp / f"out{self.runs}"
+        argv = [
+            "--step",
+            STEP,
+            "--sets-dir",
+            str(self.sets_dir),
+            "--out",
+            str(out_dir),
+            "--db",
+            str(out_dir / "evals.db"),
+            *extra,
+        ]
+        self.capsys.readouterr()
+        try:
+            code = self.run.main(argv, client=client, steps=None, now=Clock(FIXED_NOW))
+        except SystemExit as exc:
+            code = exc.code if isinstance(exc.code, int) else 2
+        captured = self.capsys.readouterr()
+        reports = sorted(out_dir.glob("*.json")) if out_dir.exists() else []
+        report = json.loads(reports[0].read_text(encoding="utf-8")) if len(reports) == 1 else None
+        return Outcome(code, captured.out, captured.err, report)
+
+    def db_path(self) -> Path:
+        return self.tmp / f"out{self.runs}" / "evals.db"
+
+
+def _load_runner() -> tuple[ModuleType | None, str]:
+    if not RUN_PY.exists():
+        return None, "B9: evals/run.py does not exist (tech-design 16.7)"
+    name = f"ladle_e1_run_{uuid.uuid4().hex}"
+    spec = importlib.util.spec_from_file_location(name, RUN_PY)
+    if spec is None or spec.loader is None:
+        return None, "B9: evals/run.py cannot be loaded by path"
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[name] = module
+    try:
+        spec.loader.exec_module(module)
+    except Exception as exc:
+        sys.modules.pop(name, None)
+        return None, f"B9: evals/run.py cannot be loaded by path: {exc!r}"
+    return module, ""
+
+
+@pytest.fixture
+def e1(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> Iterator[E1]:
+    for name in ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "LADLE_TEST_ANTHROPIC_KEY"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.delenv("LADLE_EVALS_DIR", raising=False)
+    monkeypatch.chdir(REPO)
+    sets_dir = tmp_path / "sets"
+    (sets_dir / "intent").mkdir(parents=True)
+    shutil.copyfile(FIXTURE, sets_dir / SET_FILE)
+    scratch = tmp_path / "scratch_tmp"
+    scratch.mkdir()
+    monkeypatch.setattr(tempfile, "tempdir", str(scratch))
+    run, load_error = _load_runner()
+    try:
+        yield E1(run, load_error, tmp_path, sets_dir, scratch, capsys)
+    finally:
+        if run is not None:
+            sys.modules.pop(run.__name__, None)
+
+
+# ---------------------------------------------------------------------------------------------
+# Expected scores, worked out from EXPECTED
+
+
+def _expected_keyword(run: ModuleType, case_id: str) -> bool:
+    if case_id == ERROR_ID:
+        return False
+    case = CASES[case_id]
+    return bool(run.keyword_action(case["text"]) == case["expected"]["action"])
+
+
+def _expected_slice(run: ModuleType, metric: str, ids: list[str]) -> tuple[int, int, list[str]]:
+    passed = total = 0
+    failed = []
+    for case_id in ids:
+        if metric == "keyword_action_correct":
+            result: bool | None = _expected_keyword(run, case_id)
+        else:
+            result = EXPECTED[case_id][metric]
+        if result is None:
+            continue
+        total += 1
+        if result:
+            passed += 1
+        else:
+            failed.append(case_id)
+    return passed, total, failed
+
+
+def _assert_scores(run: ModuleType, report: dict[str, Any], slices: dict[str, list[str]]) -> None:
+    run_ids = slices["all"]
+    for metric in METRICS:
+        assert metric in report["scores"], f"B9: the report has no scores for {metric}"
+        for name, ids in slices.items():
+            assert name in report["scores"][metric], f"B9: {metric} has no `{name}` slice"
+            got = report["scores"][metric][name]
+            passed, total, _ = _expected_slice(run, metric, ids)
+            assert (got["passed"], got["total"]) == (passed, total), (
+                f"B9: {metric}/{name} scored {got['passed']}/{got['total']}, "
+                f"the contract gives {passed}/{total}"
+            )
+            if total == 0:
+                assert got["rate"] is None, f"B9: {metric}/{name} rate must be null at total 0"
+            else:
+                assert got["rate"] == pytest.approx(passed / total)
+        _, _, failed = _expected_slice(run, metric, run_ids)
+        got_failed = sorted(report["failed_case_ids"].get(metric, []))
+        assert got_failed == sorted(failed), (
+            f"B9: failed_case_ids for {metric} are {got_failed}, the contract gives "
+            f"{sorted(failed)} (a metric that does not apply leaves the case out)"
+        )
+
+
+def _bar_keys() -> list[str]:
+    keys: list[str] = []
+    inside = False
+    for line in BARS.read_text(encoding="utf-8").splitlines():
+        if not line.strip() or line.lstrip().startswith("#"):
+            continue
+        if not line.startswith((" ", "\t")):
+            inside = line.split(":", 1)[0].strip() == STEP
+            continue
+        if inside:
+            keys.append(line.strip().split(":", 1)[0])
+    return keys
+
+
+# ---------------------------------------------------------------------------------------------
+# B9
+
+
+def test_B9_bot_intent_step_is_registered_per_contract(e1: E1) -> None:
+    step = e1.step()
+    assert step.purpose == "bot_intent", "B9: the step's purpose must be `bot_intent`"
+    assert step.prompt == "bot_intent", "B9: the step must use prompt `bot_intent` (prod's)"
+    assert step.set_file == SET_FILE, f"B9: the step's set file must be {SET_FILE}"
+    assert set(step.metrics) == set(METRICS), (
+        f"B9: the step's metrics are {sorted(step.metrics)}, 16.7 names {sorted(METRICS)}"
+    )
+
+
+def test_B9_tuning_run_scores_each_case_as_prod_reads_the_model(e1: E1) -> None:
+    client = FakeClient()
+    outcome = e1.main(client=client)
+    assert outcome.code == 0, f"B9: the run did not complete (exit {outcome.code}): {outcome.err}"
+    report = outcome.report
+    assert report is not None, "B9: expected one report file"
+    assert report["step"] == STEP and report["purpose"] == "bot_intent"
+    assert report["held_out_included"] is False
+    assert report["case_ids"] == TUNING_IDS, "B9: case_ids must be the tuning cases in set order"
+    assert report["not_run_case_ids"] == []
+    assert report["errors"] == {ERROR_ID: "ValueError"}, (
+        "B9: a case whose expected dish is not in its `dishes` is a ValueError case error, "
+        f"and no other case errors; got {report['errors']}"
+    )
+    assert report["stopped"] is None
+    _assert_scores(e1.run, report, {"all": TUNING_IDS})
+
+
+def test_B9_held_out_run_scores_every_slice(e1: E1) -> None:
+    outcome = e1.main("--held-out", client=FakeClient())
+    assert outcome.code == 0, f"B9: the held-out run did not complete: {outcome.err}"
+    report = outcome.report
+    assert report is not None, "B9: expected one report file"
+    assert report["held_out_included"] is True
+    assert report["case_ids"] == ALL_IDS
+    _assert_scores(
+        e1.run,
+        report,
+        {"all": ALL_IDS, "tuning": TUNING_IDS, "held_out": HELD_OUT_IDS},
+    )
+
+
+def test_B9_one_prod_shaped_call_per_case_and_held_out_never_sent(e1: E1) -> None:
+    client = FakeClient()
+    outcome = e1.main(client=client)
+    assert outcome.code == 0, f"B9: the run did not complete: {outcome.err}"
+    sent = client.messages.sent()
+    leaked = sorted(set(sent) & set(HELD_OUT_IDS))
+    assert not leaked, f"B9: held-out cases reached the model without --held-out: {leaked}"
+    for case_id in TUNING_IDS:
+        n = len(sent.get(case_id, []))
+        if case_id == ERROR_ID:
+            assert n <= 1, f"B9: case {case_id} made {n} model calls"
+        else:
+            assert n == 1, f"B9: case {case_id} made {n} model calls, prod makes exactly one"
+    prompt_text = PROMPT.read_text(encoding="utf-8")
+    for request in client.messages.created:
+        tools = request.get("tools") or []
+        names = [t.get("name") if isinstance(t, dict) else getattr(t, "name", None) for t in tools]
+        assert names == ["choose_action"], f"B9: the call must offer only choose_action: {names}"
+        strict = tools[0].get("strict") if isinstance(tools[0], dict) else tools[0].strict
+        assert strict is True, "B9: choose_action must be strict, as in prod (8.2)"
+        choice = request.get("tool_choice")
+        kind = choice.get("type") if isinstance(choice, dict) else getattr(choice, "type", None)
+        assert kind == "auto", f"B9: tool_choice must be auto, as in prod; got {choice!r}"
+        assert _system_text(request).strip() == prompt_text.strip(), (
+            "B9: the system prompt must be app/prompts/bot_intent.md, the prompt prod uses"
+        )
+        assert len(request["messages"]) == 1, "B9: one user message per case, as in prod"
+
+    report = outcome.report
+    assert report is not None
+    assert report["prompt"]["name"] == "bot_intent"
+    with sqlite3.connect(e1.db_path()) as conn:
+        rows = conn.execute("SELECT purpose, prompt_name, cost_usd FROM llm_calls").fetchall()
+    assert len(rows) == len(client.messages.created), "B9: one llm_calls row per model call"
+    assert {(r[0], r[1]) for r in rows} == {("bot_intent", "bot_intent")}
+    assert report["cost_usd"] == pytest.approx(sum(r[2] for r in rows))
+
+
+def test_B9_context_is_built_from_each_case_alone(e1: E1) -> None:
+    client = FakeClient()
+    outcome = e1.main(client=client)
+    assert outcome.code == 0, f"B9: the run did not complete: {outcome.err}"
+    sent = {cid: _user_text(reqs[0]) for cid, reqs in client.messages.sent().items()}
+    for case_id in TUNING_IDS:
+        if case_id == ERROR_ID:
+            continue
+        assert case_id in sent, f"B9: case {case_id} never reached the model"
+        user = sent[case_id]
+        assert "<today>" in user and "2026-12-16" in user, (
+            f"B9: case {case_id}'s turn has no <today> block with the case's date (8.2 context)"
+        )
+        assert "<message>" in user, f"B9: case {case_id}'s turn has no <message> block"
+        assert "<dishes>" in user and TAMIL_MARKER in user, (
+            f"B9: case {case_id}'s turn does not list the case's dishes with Tamil names"
+        )
+        has_note = NOTE_TEXT_MARKER in user
+        assert has_note == (case_id == "t08"), (
+            f"B9: case {case_id}: an open note must reach the model only in the case that seeds "
+            "it (a scratch database per case)"
+        )
+    t10 = sent["t10"]
+    plan_block = t10[t10.find("<plan>") :] if "<plan>" in t10 else ""
+    assert "Pumpkin kootu" in plan_block and "2026-12-15" in plan_block, (
+        "B9: case t10's plan (15 Dec lunch) is not in its <plan> block"
+    )
+    t09 = sent["t09"]
+    assert "<bills>" in t09 and "3" in t09[t09.find("<bills>") :], (
+        "B9: case t09's bill is not in its <bills> block (8.9)"
+    )
+
+
+def test_B9_scratch_databases_are_removed_and_eval_db_holds_no_case_data(e1: E1) -> None:
+    outcome = e1.main(client=FakeClient())
+    assert outcome.code == 0, f"B9: the run did not complete: {outcome.err}"
+    left = sorted(p.name for p in e1.scratch.rglob("*"))
+    assert left == [], f"B9: scratch files were left after the run: {left}"
+    with sqlite3.connect(e1.db_path()) as conn:
+        tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        for table in ("dishes", "meals", "plans", "notes", "purchases", "purchase_lines"):
+            if table in tables:
+                n = conn.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0]  # noqa: S608
+                assert n == 0, f"B9: case data was seeded into the eval database ({table})"
+
+
+def test_B9_report_and_output_carry_no_case_or_model_text(e1: E1) -> None:
+    outcome = e1.main("--held-out", client=FakeClient())
+    assert outcome.code == 0, f"B9: the run did not complete: {outcome.err}"
+    assert outcome.report is not None
+    dumped = json.dumps(outcome.report, ensure_ascii=False)
+    for where, text in (("report", dumped), ("stdout", outcome.out), ("stderr", outcome.err)):
+        for marker in REPORT_MARKERS:
+            assert marker not in text, f"B9: the {where} carries case, note or model text"
+        for case in CASES.values():
+            for name in ("Lemon rice", "Pumpkin kootu", "beans"):
+                if name in case["text"]:
+                    assert name not in text, f"B9: the {where} carries case text"
+
+
+def test_B9_keyword_baseline_needs_no_model(e1: E1) -> None:
+    from app.bot.actions import ACTIONS
+
+    e1.step()
+    assert hasattr(e1.run, "keyword_action"), "B9: evals/run.py has no keyword_action (16.7)"
+    for case in CASES.values():
+        got = e1.run.keyword_action(case["text"])
+        assert isinstance(got, str) and got in ACTIONS, (
+            f"B9: keyword_action gave {got!r} for case {case['id']}, not an 8.2 action"
+        )
+        assert got != "out_of_scope", "B9: the keyword router never answers out_of_scope (16.7)"
+
+    first = e1.main(client=FakeClient())
+    every_reply_out_of_scope = {cid: ([tool_use(raw("out_of_scope"))], "tool_use") for cid in CASES}
+    second = e1.main(client=FakeClient(every_reply_out_of_scope))
+    assert first.report is not None and second.report is not None
+    metric = "keyword_action_correct"
+    assert first.report["scores"][metric] == second.report["scores"][metric], (
+        "B9: the keyword baseline changed with the model's answers; it must not use the model"
+    )
+    assert first.report["scores"]["action_correct"] != second.report["scores"]["action_correct"]
+
+
+def test_B9_every_locked_bar_has_a_score_to_compare(e1: E1) -> None:
+    keys = _bar_keys()
+    assert keys, "B9: evals/bars.yaml has no bot_intent block"
+    unknown = [k for k in keys if k not in BAR_SCORES and k not in NOT_A_SCORE]
+    assert not unknown, f"B9: bars.yaml bot_intent keys with no score mapped in 16.7: {unknown}"
+    outcome = e1.main("--held-out", client=FakeClient())
+    assert outcome.code == 0, f"B9: the run did not complete: {outcome.err}"
+    report = outcome.report
+    assert report is not None
+    for key in keys:
+        if key in NOT_A_SCORE:
+            continue
+        metric, name = BAR_SCORES[key]
+        assert name in report["scores"].get(metric, {}), (
+            f"B9: bar `{key}` needs the score {metric}/{name}, which the report lacks"
+        )
+
+
+def test_B9_check_counts_the_set_without_a_model(e1: E1) -> None:
+    client = FakeClient()
+    e1.step()
+    e1.capsys.readouterr()
+    argv = ["--step", STEP, "--sets-dir", str(e1.sets_dir), "--check"]
+    try:
+        code = e1.run.main(argv, client=client, steps=None, now=Clock(FIXED_NOW))
+    except SystemExit as exc:
+        code = exc.code if isinstance(exc.code, int) else 2
+    out = e1.capsys.readouterr().out
+    assert code == 0, f"B9: --check on a valid set exited {code}"
+    assert f"cases {len(ALL_IDS)}, held out {len(HELD_OUT_IDS)}" in out
+    assert not client.touched, "B9: --check used the model client"
