@@ -103,7 +103,7 @@ Runs on Kirushanth's computer. Its only household-visible surface is a bot messa
 ### 5.1 Weekly loop
 
 1. Sunday after the shop: someone sends the veg bill photo to the bot (4.3).
-2. Sunday 9 PM: week plan job plans Mon to Sat. If no bill was sent by then, it plans from the existing pantry plus the "usual weekly haul" list [choice]. If the bill fails validation and is not confirmed by 9 PM, the same fallback applies.
+2. Sunday 9 PM: week plan job plans Mon to Sat. If no bill was sent by then, it plans from the existing pantry plus the "usual weekly haul" list [choice]. If the bill fails validation and is not confirmed by 9 PM, the same fallback applies. 🆕 The rest of that week (daily check, swaps, unskip) assumes the same usual haul was bought that Sunday until a bill for that shop is saved; then real stock wins. The shopping list still uses real stock only (Kirushanth, decision card, 11 Dec).
 3. Every day 8 PM except Sunday (the 9 PM week plan covers Monday): daily check re-plans only tomorrow's unlocked meals that now break a hard rule or a note.
 4. Morning and evening: the Kitchen screen shows the slot.
 5. Only if a meal did not go as planned: tell the bot ("Thursday dinner was upma, not rasam"). Once a day: told-the-cook answer on the 8 PM question.

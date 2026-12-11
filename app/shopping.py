@@ -38,7 +38,8 @@ class ShoppingList:
 
 def _context(conn: sqlite3.Connection, today: date) -> rules.Context:
     """Pantry, items and notes through P1's rules, with notes judged as of today."""
-    return rules.load_context(conn, today)  # as_of = today
+    # as_of = today; real stock only, never the assumed usual haul (P3, tech-design 6.8)
+    return rules.load_context(conn, today, assume_haul=False)
 
 
 def _planned_needs(conn: sqlite3.Connection, today: date) -> dict[str, set[date]]:

@@ -1,0 +1,17 @@
+{
+  "dishes": [
+    {"name_en": "Amari Rice", "name_ta": "அமரி சாதம்", "slots": ["lunch", "dinner"], "main_items": ["rice", "oil"], "repeat_gap_days": 3},
+    {"name_en": "Bevo Dal", "name_ta": "பேவோ பருப்பு", "slots": ["lunch", "dinner"], "main_items": ["lentils"], "repeat_gap_days": 3},
+    {"name_en": "Cira Kanji", "name_ta": "சிரா கஞ்சி", "slots": ["lunch", "dinner"], "main_items": ["rice"], "repeat_gap_days": 3},
+    {"name_en": "Dumo Pongal", "name_ta": "டுமோ பொங்கல்", "slots": ["lunch", "dinner"], "main_items": ["rice", "lentils"], "repeat_gap_days": 3},
+    {"name_en": "Eli Bowl", "name_ta": "எலி கிண்ணம்", "slots": ["lunch", "dinner"], "main_items": ["lentils", "oil"], "repeat_gap_days": 3},
+    {"name_en": "Gova Stew", "name_ta": "கோவா குழம்பு", "slots": ["lunch", "dinner"], "main_items": ["oil", "rice"], "repeat_gap_days": 3},
+    {"name_en": "Hiri Plate", "name_ta": "ஹிரி தட்டு", "slots": ["lunch", "dinner"], "main_items": ["rice", "lentils", "oil"], "repeat_gap_days": 3},
+    {"name_en": "Ivu Mash", "name_ta": "இவு மசியல்", "slots": ["lunch", "dinner"], "main_items": ["lentils", "rice"], "repeat_gap_days": 3},
+    {"name_en": "Zorbeet Fry", "name_ta": "சோர்பீட் வறுவல்", "slots": ["lunch", "dinner"], "main_items": ["zorbeet", "oil"], "repeat_gap_days": 3},
+    {"name_en": "Plumroot Curry", "name_ta": "பிளம்ரூட் கறி", "slots": ["lunch", "dinner"], "main_items": ["plumroot", "lentils"], "repeat_gap_days": 3},
+    {"name_en": "Frostleaf Kootu", "name_ta": "பிராஸ்ட்லீப் கூட்டு", "slots": ["lunch", "dinner"], "main_items": ["frostleaf", "lentils"], "repeat_gap_days": 3},
+    {"name_en": "Quillpod Stew", "name_ta": "குயில்பாட் குழம்பு", "slots": ["lunch", "dinner"], "main_items": ["quillpod", "rice"], "repeat_gap_days": 3},
+    {"name_en": "Mistcorn Upma", "name_ta": "மிஸ்ட்கார்ன் உப்மா", "slots": ["lunch", "dinner"], "main_items": ["mistcorn", "flour"], "repeat_gap_days": 3}
+  ]
+}

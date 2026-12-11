@@ -51,6 +51,7 @@ from app import (
 )
 from app.bot import bills as bot_bills
 from app.bot import intent as bot_intent
+from app.bot import notify as bot_notify
 from app.bot import plan_now as bot_plan_now
 from app.bot import poller as bot_poller
 from app.bot import proposals as bot_proposals
@@ -137,6 +138,8 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     cost_task = asyncio.create_task(cost_line.run_loop(path, client, users, stop))
     # The 20:00 IST told-cook question, checked every 5 minutes (B6, tech-design 8.7).
     told_task = asyncio.create_task(told_cook.run_loop(stop))
+    # Fallback notices for job runs, checked every 5 minutes (P5, tech-design 6.9).
+    notify_task = asyncio.create_task(bot_notify.run_loop(path, client, users, stop))
     try:
         yield
     finally:
@@ -145,8 +148,9 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         alerts_task.cancel()  # don't wait out a Telegram send; the next start resends
         expiry_task.cancel()  # expiry is stateless; the next start catches up
         cost_task.cancel()
+        notify_task.cancel()  # a run not yet decided is sent on the next start
         told_task.cancel()
-        for running in (task, alerts_task, expiry_task, cost_task, told_task):
+        for running in (task, alerts_task, expiry_task, cost_task, told_task, notify_task):
             try:
                 await running
             except asyncio.CancelledError:
