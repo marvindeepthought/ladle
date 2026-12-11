@@ -36,7 +36,18 @@ from fastapi.responses import (
     Response,
 )
 
-from app import __version__, alerts, backup, clock, cost_line, db, events, kitchen, kitchen_auth, llm
+from app import (
+    __version__,
+    alerts,
+    backup,
+    clock,
+    cost_line,
+    db,
+    events,
+    kitchen,
+    kitchen_auth,
+    llm,
+)
 from app.bot import intent as bot_intent
 from app.bot import poller as bot_poller
 from app.bot import proposals as bot_proposals
