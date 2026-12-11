@@ -42,8 +42,9 @@ def test_real_bars_file_top_level_keys(run: ModuleType) -> None:
 
 
 def test_registry_holds_only_registered_steps(run: ModuleType) -> None:
-    # E0 shipped it empty; I2 added item_normalization, P2 week_plan (tech-design 16.7, 6.5).
-    assert set(run.STEPS) == {"item_normalization", "week_plan"}
+    # E0 shipped it empty; I2 added item_normalization (16.7), P6 note_parse (6.4),
+    # P2 week_plan (6.5).
+    assert set(run.STEPS) == {"item_normalization", "note_parse", "week_plan"}
     step = run.STEPS["week_plan"]
     assert (step.purpose, step.prompt, step.set_file) == (
         "week_plan",
@@ -55,6 +56,12 @@ def test_registry_holds_only_registered_steps(run: ModuleType) -> None:
         "normalization",
         "normalize_items",
         "normalization/names.jsonl",
+    )
+    step = run.STEPS["note_parse"]
+    assert (step.purpose, step.prompt, step.set_file) == (
+        "note_parse",
+        "parse_note",
+        "notes/notes.jsonl",
     )
 
 
