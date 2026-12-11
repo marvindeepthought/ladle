@@ -237,3 +237,61 @@ def test_repeated_haul_item_is_refused(tmp_path: Path) -> None:
     p = _file(tmp_path, "h.json", {"usual_haul": [entry, {**entry, "item": " x"}]})
     errors = seed.check_files([p]).errors
     assert len(errors) == 1 and "entry 2: item repeats" in errors[0]
+
+
+# --- items file (F6) ----------------------------------------------------------------------
+
+ITEM: dict[str, Any] = {"item": "testbean", "shelf_days": 3, "perishable": True}
+
+
+def test_item_names_trimmed_and_repeats_compare_trimmed(tmp_path: Path) -> None:
+    p = _file(tmp_path, "i.json", {"items": [ITEM, {"item": " testbean "}]})
+    errors = seed.check_files([p]).errors
+    assert errors == [f"{p}: entry 2: item repeats an earlier entry in this file"]
+
+
+def test_items_in_two_files_later_file_wins(tmp_path: Path) -> None:
+    a = _file(tmp_path, "a.json", {"items": [ITEM]})
+    b = _file(tmp_path, "b.json", {"items": [{**ITEM, "shelf_days": 9}]})
+    path = tmp_path / "t.db"
+    assert seed.import_files(path, [a, b]).errors == []
+    with sqlite3.connect(path) as c:
+        assert c.execute("SELECT item, shelf_days FROM items").fetchall() == [("testbean", 9)]
+
+
+def test_reference_check_skipped_when_items_file_is_broken(tmp_path: Path) -> None:
+    """A broken items file gives its own problems only, not one per dish that names it."""
+    items = _file(tmp_path, "i.json", {"items": [{"item": "other", "shelf_days": -1}]})
+    cat = _file(tmp_path, "c.json", {"dishes": [DISH]})
+    errors = seed.check_files([cat, items]).errors
+    assert errors == [
+        f"{items}: entry 1: shelf_days invalid (must be a whole number, 0 or more, or null)"
+    ]
+    not_list = _file(tmp_path, "n.json", {"items": {}})
+    assert seed.check_files([cat, not_list]).errors == [f"{not_list}: items must be a list"]
+
+
+def test_reference_check_uses_stored_and_run_items(tmp_path: Path) -> None:
+    path = tmp_path / "t.db"
+    assert seed.import_files(path, [_file(tmp_path, "i.json", {"items": [ITEM]})]).errors == []
+    two = {**DISH, "main_items": ["testbean", "newleaf"]}
+    cat = _file(tmp_path, "c.json", {"dishes": [two]})
+    errors = seed.import_files(path, [cat]).errors
+    assert errors == [
+        f"{cat}: entry 1 (Test Stew): main_items invalid (names an item not in items)"
+    ]
+    more = _file(tmp_path, "m.json", {"items": [{"item": "newleaf"}]})
+    assert seed.import_files(path, [cat, more]).errors == []
+
+
+def test_category_and_flags_stored(tmp_path: Path) -> None:
+    p = _file(
+        tmp_path,
+        "i.json",
+        {"items": [{"item": "salt", "category": " staples ", "always_stocked": True}]},
+    )
+    path = tmp_path / "t.db"
+    assert seed.import_files(path, [p]).errors == []
+    with sqlite3.connect(path) as c:
+        row = c.execute("SELECT category, shelf_days, perishable, always_stocked FROM items")
+        assert row.fetchall() == [("staples", None, 0, 1)]
