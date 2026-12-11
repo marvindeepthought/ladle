@@ -111,3 +111,34 @@ def test_run_loop_logs_a_failed_check_by_type(
     with caplog.at_level(logging.WARNING):
         asyncio.run(go())
     assert "told-cook check failed: RuntimeError" in caplog.text
+
+
+def test_main_style_wiring_routes_taps_and_keeps_confirm(db_path: Path) -> None:
+    """As app.main builds it (8.7 Callback routing): `Proposals.route("t:", told.on_callback)`;
+    a real `t:` tap reaches ToldCook and a `c:` tap still reaches Confirm."""
+    from app.bot.proposals import Proposals
+
+    tg = FakeTelegram()
+    props = Proposals(db_path, tg, USERS)
+    props.register(told_cook.SPEC)
+    told = told_cook.ToldCook(db_path, tg, USERS)
+    props.route(told_cook.PREFIX, told.on_callback)
+    with clock.frozen(FRI_2030):
+        asyncio.run(told.ask_due())
+        asyncio.run(props.on_callback(K, "t:2026-12-18:yes"))
+        proposal = asyncio.run(
+            props.propose(W, "told_cook", {"date": date(2026, 12, 18), "answer": "no"})
+        )
+        assert proposal is not None
+        asyncio.run(props.on_callback(W, f"c:{proposal}"))
+    assert answers(db_path) == [("2026-12-18", "no")]
+    with sqlite3.connect(db_path) as conn:
+        vias = [
+            r[0]
+            for r in conn.execute(
+                "SELECT json_extract(payload, '$.via') FROM events "
+                "WHERE type = 'told_cook_answered' ORDER BY rowid"
+            )
+        ]
+    assert vias == ["button", "typed"]
+    assert ("Answered: Yes (in the other chat).") in [e[2] for e in tg.edits]

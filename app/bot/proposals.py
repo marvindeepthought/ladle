@@ -427,8 +427,8 @@ class Proposals:
     async def on_callback(self, user: BotUser, data: str | None) -> None:
         """The poller's callback handler (8.1 step 3); the poller already checked the chat."""
         routed = self.prefixes.get((data or "")[:2])
-        if routed is not None and data is not None:
-            await routed(user, data)
+        if routed is not None:
+            await routed(user, data or "")
             return
         match = _CALLBACK.fullmatch(data or "")
         if match is None:

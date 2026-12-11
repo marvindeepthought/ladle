@@ -212,6 +212,10 @@ class ToldCook:
             else:
                 self._copies.setdefault(d, {})[user.role] = message_id
                 results.append((user, True))
+        # Copies older than the 8.2 window can't be answered any more: forget them.
+        start = actions.window_start(d)
+        for old in [k for k in self._copies if k < start]:
+            del self._copies[old]
         sent = sum(ok for _, ok in results)
         if not sent:
             return 0  # nothing reached anyone: try again next check
