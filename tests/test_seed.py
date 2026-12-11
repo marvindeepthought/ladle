@@ -265,7 +265,7 @@ def test_reference_check_skipped_when_items_file_is_broken(tmp_path: Path) -> No
     cat = _file(tmp_path, "c.json", {"dishes": [DISH]})
     errors = seed.check_files([cat, items]).errors
     assert errors == [
-        f"{items}: entry 1: shelf_days invalid (must be a whole number, 0 or more, or null)"
+        f"{items}: entry 1: shelf_days invalid (must be a whole number, 0 to 3650, or null)"
     ]
     not_list = _file(tmp_path, "n.json", {"items": {}})
     assert seed.check_files([cat, not_list]).errors == [f"{not_list}: items must be a list"]
@@ -295,3 +295,10 @@ def test_category_and_flags_stored(tmp_path: Path) -> None:
     with sqlite3.connect(path) as c:
         row = c.execute("SELECT category, shelf_days, perishable, always_stocked FROM items")
         assert row.fetchall() == [("staples", None, 0, 1)]
+
+
+def test_huge_shelf_days_is_invalid(tmp_path: Path) -> None:
+    p = _file(tmp_path, "i.json", {"items": [{"item": "x", "shelf_days": 10**20}]})
+    assert seed.check_files([p]).errors == [
+        f"{p}: entry 1: shelf_days invalid (must be a whole number, 0 to 3650, or null)"
+    ]

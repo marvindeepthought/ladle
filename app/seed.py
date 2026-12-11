@@ -23,6 +23,7 @@ from typing import Any
 from app import db
 
 SLOTS = ("lunch", "dinner")
+MAX_SHELF_DAYS = 3650  # ten years; a larger number is a typo (and overflows SQLite)
 SIDE_KINDS = ("veg", "curry", "chutney")  # prd 5.2 rule 8 (P2)
 
 
@@ -221,10 +222,10 @@ def _check_item(
         problems.append(f"{where}: category invalid (must be non-empty text or null)")
     shelf = raw.get("shelf_days")
     shelf_ok = shelf is None or (
-        isinstance(shelf, int) and not isinstance(shelf, bool) and shelf >= 0
+        isinstance(shelf, int) and not isinstance(shelf, bool) and 0 <= shelf <= MAX_SHELF_DAYS
     )
     if not shelf_ok:
-        problems.append(f"{where}: shelf_days invalid (must be a whole number, 0 or more, or null)")
+        problems.append(f"{where}: shelf_days invalid (must be a whole number, 0 to 3650, or null)")
     for key in ("perishable", "always_stocked"):
         if key in raw and not isinstance(raw[key], bool):
             problems.append(f"{where}: {key} invalid (must be true or false)")
