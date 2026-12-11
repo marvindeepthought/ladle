@@ -51,6 +51,8 @@ from app import (
 )
 from app.bot import bills as bot_bills
 from app.bot import intent as bot_intent
+from app.bot import notify as bot_notify
+from app.bot import plan_now as bot_plan_now
 from app.bot import poller as bot_poller
 from app.bot import proposals as bot_proposals
 from app.bot import replies as bot_replies
@@ -94,6 +96,12 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     bills = bot_bills.Bills(path, model, client, users)
     proposals.register(bills.correction_spec())
     proposals.route(bot_bills.PREFIX, bills.on_callback)
+    # Typed save anyway / discard and plan_now (B9, tech-design 8.9); notes are in
+    # proposals.default_specs().
+    for spec in bills.typed_specs():
+        proposals.register(spec)
+    plan_now = bot_plan_now.PlanNow(path, client, users, llm=model)
+    proposals.register(plan_now.spec)
     # Read replies and slash commands (B4, 8.5).
     holder: list[bot_poller.Poller] = []
     reads = bot_replies.Reads(path, client, dropped=lambda: holder[0].dropped if holder else 0)
@@ -130,6 +138,8 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     cost_task = asyncio.create_task(cost_line.run_loop(path, client, users, stop))
     # The 20:00 IST told-cook question, checked every 5 minutes (B6, tech-design 8.7).
     told_task = asyncio.create_task(told_cook.run_loop(stop))
+    # Fallback notices for job runs, checked every 5 minutes (P5, tech-design 6.9).
+    notify_task = asyncio.create_task(bot_notify.run_loop(path, client, users, stop))
     try:
         yield
     finally:
@@ -138,14 +148,15 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         alerts_task.cancel()  # don't wait out a Telegram send; the next start resends
         expiry_task.cancel()  # expiry is stateless; the next start catches up
         cost_task.cancel()
+        notify_task.cancel()  # a run not yet decided is sent on the next start
         told_task.cancel()
-        for running in (task, alerts_task, expiry_task, cost_task, told_task):
+        for running in (task, alerts_task, expiry_task, cost_task, told_task, notify_task):
             try:
                 await running
             except asyncio.CancelledError:
                 pass
-        try:  # let a bill being read finish its reply, briefly
-            await asyncio.wait_for(bills.drain(), timeout=10)
+        try:  # let a bill being read, or a plan_now run, finish its reply, briefly
+            await asyncio.wait_for(asyncio.gather(bills.drain(), plan_now.drain()), timeout=10)
         except TimeoutError:
             pass
         await client.aclose()

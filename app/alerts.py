@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import asyncio
 import calendar
+import json
 import logging
 import sqlite3
 import uuid
@@ -48,6 +49,7 @@ BOT_LOOP = "bot_loop"
 LOGIN_NEEDED = "login_needed"
 CAPTURE_GAP = "capture_gap"
 CAPTURE_MISSING = "capture_missing"
+PUSH_BUDGET_KIND = "push_budget"
 
 # Job alerts go to every user; every other kind is an ops alert, admin only (prd 9).
 JOB_KINDS = frozenset({JOB_FAILED, NO_PLAN, NO_PLAN_TODAY})
@@ -65,6 +67,11 @@ BOT_LOOP_LIMIT = 50
 BOT_RUN_KIND = "bot_message"
 BOT_LOOP_GUARD_ACTION = "loop_guard"  # bot_message action when B4's guard refuses
 CAPTURE_DUE = time(9, 0)  # Monday
+# Unprompted messages per person in 7 days (prd 5.1 step 7 [guess]; P5, tech-design 6.9).
+# The weekly cost line counts (prd open item 12); the 8 PM question and mirror lines don't.
+PUSH_BUDGET = 3
+PUSH_BUDGET_WINDOW = timedelta(days=7)
+PUSH_BUDGET_KINDS = ("fallback", "alert", "cost_weekly")
 
 # Monthly estimate per group, USD (cost-estimate.md table), and the purposes in each group.
 PURPOSE_MONTH_EST_USD: Mapping[str, float] = MappingProxyType(
@@ -99,6 +106,10 @@ _FIXED_MESSAGES: Mapping[str, str] = MappingProxyType(
         SPEND_LIMIT: "Spend limit hit: the model API refused a call for a spend limit.",
         BOT_LOOP: f"Bot loop: {BOT_LOOP_LIMIT} bot model calls in an hour; model calls stopped.",
         CAPTURE_MISSING: "Capture didn't run: no capture run in the last week.",
+        PUSH_BUDGET_KIND: (
+            f"Too many messages: someone got over {PUSH_BUDGET} unprompted messages in 7 days; "
+            "cut a message type."
+        ),
     }
 )
 
@@ -454,6 +465,28 @@ def _capture(conn: sqlite3.Connection, now_utc: datetime, now_ist: datetime) -> 
         _set(conn, CAPTURE_MISSING, not ran, _FIXED_MESSAGES[CAPTURE_MISSING])
 
 
+def push_budget(conn: sqlite3.Connection) -> None:
+    """Raise `push_budget` when a role got over PUSH_BUDGET unprompted pushes in 7 days (6.9).
+
+    Counts delivered `bot_push` events of PUSH_BUDGET_KINDS by `user_role`; clears quietly
+    when no role is over. Never commits.
+    """
+    now = clock.now()
+    row = conn.execute(
+        "SELECT MAX(n) FROM (SELECT COUNT(*) AS n FROM events "
+        "WHERE type = 'bot_push' AND server_ts >= ? AND server_ts <= ? "
+        "AND json_extract(payload, '$.delivered') = 1 "
+        "AND json_extract(payload, '$.kind') IN (SELECT value FROM json_each(?)) "
+        "AND json_extract(payload, '$.user_role') IS NOT NULL "
+        "GROUP BY json_extract(payload, '$.user_role'))",
+        (_stamp(now - PUSH_BUDGET_WINDOW), _stamp(now), json.dumps(PUSH_BUDGET_KINDS)),
+    ).fetchone()
+    if row and row[0] is not None and int(row[0]) > PUSH_BUDGET:
+        raise_alert(conn, PUSH_BUDGET_KIND, _FIXED_MESSAGES[PUSH_BUDGET_KIND])
+    else:
+        clear_alert(conn, PUSH_BUDGET_KIND, quiet=True)
+
+
 def evaluate(conn: sqlite3.Connection) -> None:
     """Raise or clear every condition-based kind (not `job_failed:*`). Never commits."""
     now_utc = clock.now()
@@ -465,6 +498,7 @@ def evaluate(conn: sqlite3.Connection) -> None:
     _spend_limit(conn)
     _bot_loop(conn, now_utc)
     _capture(conn, now_utc, now_ist)
+    push_budget(conn)
 
 
 def check(db_path: Path) -> None:

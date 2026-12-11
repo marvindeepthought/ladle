@@ -414,47 +414,51 @@ class Bills:
 
     def _confirm(self, purchase_id: int, how: str) -> bool:
         """Looks right (applied bill) or Save anyway (invalid bill), once, in one transaction."""
-        state = "applied" if how == "looks_right" else "invalid"
         conn = db.connect(self.db_path)
         try:
             conn.execute("BEGIN IMMEDIATE")
             try:
-                row = conn.execute(
-                    "SELECT 1 FROM purchases WHERE id = ? AND state = ? AND deleted = 0"
-                    " AND confirmed_at IS NULL",
-                    (purchase_id, state),
-                ).fetchone()
-                if row is None:
-                    conn.execute("ROLLBACK")
-                    return False
-                for line_id, item in self._suggested.get(purchase_id, []):
-                    found = conn.execute(
-                        "SELECT raw_name FROM purchase_lines WHERE id = ? AND item IS NULL",
-                        (line_id,),
-                    ).fetchone()
-                    if found is None:
-                        continue
-                    normalize.confirm_alias(conn, str(found[0]), item)
-                    conn.execute("UPDATE purchase_lines SET item = ? WHERE id = ?", (item, line_id))
-                    if how == "looks_right":
-                        intake.fan_out_line(conn, line_id)
-                if how == "save_anyway":
-                    intake.apply_purchase(conn, purchase_id)
-                conn.execute(
-                    "UPDATE purchases SET confirmed_at = ? WHERE id = ?",
-                    (clock.now().isoformat(), purchase_id),
-                )
-                _event(
-                    conn, "intake_confirmed", {"purchase_id": purchase_id, "how": how}, "household"
-                )
-                conn.execute("COMMIT")
+                done = self._confirm_in(conn, purchase_id, how)
+                conn.execute("COMMIT" if done else "ROLLBACK")
+                if done:
+                    self._suggested.pop(purchase_id, None)  # only once the commit held
             except BaseException:
                 if conn.in_transaction:
                     conn.execute("ROLLBACK")
                 raise
         finally:
             conn.close()
-        self._suggested.pop(purchase_id, None)
+        return done
+
+    def _confirm_in(self, conn: sqlite3.Connection, purchase_id: int, how: str) -> bool:
+        """The button's change inside the caller's transaction (also a typed Save anyway, B9);
+        never commits. False, with nothing written, when the bill isn't waiting for it."""
+        state = "applied" if how == "looks_right" else "invalid"
+        row = conn.execute(
+            "SELECT 1 FROM purchases WHERE id = ? AND state = ? AND deleted = 0"
+            " AND confirmed_at IS NULL",
+            (purchase_id, state),
+        ).fetchone()
+        if row is None:
+            return False
+        for line_id, item in self._suggested.get(purchase_id, []):
+            found = conn.execute(
+                "SELECT raw_name FROM purchase_lines WHERE id = ? AND item IS NULL",
+                (line_id,),
+            ).fetchone()
+            if found is None:
+                continue
+            normalize.confirm_alias(conn, str(found[0]), item)
+            conn.execute("UPDATE purchase_lines SET item = ? WHERE id = ?", (item, line_id))
+            if how == "looks_right":
+                intake.fan_out_line(conn, line_id)
+        if how == "save_anyway":
+            intake.apply_purchase(conn, purchase_id)
+        conn.execute(
+            "UPDATE purchases SET confirmed_at = ? WHERE id = ?",
+            (clock.now().isoformat(), purchase_id),
+        )
+        _event(conn, "intake_confirmed", {"purchase_id": purchase_id, "how": how}, "household")
         return True
 
     def lines_text(self, conn: sqlite3.Connection, purchase_id: int) -> str | None:
@@ -496,6 +500,41 @@ class Bills:
 
     def correction_spec(self) -> ProposalSpec:
         return ProposalSpec("correct_bill_line", "none", _check_fix, _render_fix, _apply_fix)
+
+    # ------------------------------------------------------------------ typed save / discard (B9)
+
+    def typed_specs(self) -> tuple[ProposalSpec, ...]:
+        """bill_save_anyway and bill_discard typed in words (tech-design 8.9), kind `none`."""
+        return (
+            ProposalSpec(
+                "bill_save_anyway", "none", _check_waiting, _render_save, self._apply_save,
+                recheck=_check_waiting, after=self._forget,
+            ),
+            ProposalSpec(
+                "bill_discard", "none", _check_waiting, _render_discard, self._apply_discard,
+                recheck=_check_waiting, after=self._forget,
+            ),
+        )  # fmt: skip
+
+    def _apply_save(self, conn: sqlite3.Connection, f: Fields, role: str) -> None:
+        self._confirm_in(conn, int(f["bill_id"]), "save_anyway")
+
+    def _apply_discard(self, conn: sqlite3.Connection, f: Fields, role: str) -> None:
+        purchase_id = int(f["bill_id"])
+        cur = conn.execute(
+            "UPDATE purchases SET deleted = 1, confirmed_at = ? WHERE id = ? AND state = 'invalid'"
+            " AND deleted = 0 AND confirmed_at IS NULL",
+            (clock.now().isoformat(), purchase_id),
+        )
+        if cur.rowcount != 1:
+            return
+        _event(
+            conn, "intake_discarded", {"purchase_id": purchase_id, "how": "discard"}, "household"
+        )
+
+    async def _forget(self, f: Fields, role: str) -> None:
+        """After a typed save or discard commits: its remembered suggestions are done with."""
+        self._suggested.pop(int(f["bill_id"]), None)
 
 
 # --------------------------------------------------------------------------- correction helpers
@@ -627,4 +666,48 @@ def _apply_fix(conn: sqlite3.Connection, f: Fields, role: str) -> None:
             "new": new,
         },
         "household",
+    )
+
+
+# --------------------------------------------------------------------------- typed save / discard
+
+
+def _check_waiting(conn: sqlite3.Connection, f: Fields) -> str | None:
+    """Only a bill that failed its check and waits (8.9): invalid, not deleted, not confirmed."""
+    bill_id = int(f["bill_id"])
+    row = conn.execute(
+        "SELECT state, deleted, confirmed_at FROM purchases WHERE id = ?", (bill_id,)
+    ).fetchone()
+    if row is not None and row[1] == 0:
+        if row[0] == "invalid" and row[2] is None:
+            return None
+        if row[0] in ("applied", "valid", "invalid"):  # saved, or saved by the button
+            return f"Bill {bill_id} is already saved."
+    return f"Bill {bill_id} can't be changed."
+
+
+def _bill_size(conn: sqlite3.Connection, bill_id: int) -> str:
+    (total,) = conn.execute("SELECT total FROM purchases WHERE id = ?", (bill_id,)).fetchone()
+    (n,) = conn.execute(
+        "SELECT count(*) FROM purchase_lines WHERE purchase_id = ?", (bill_id,)
+    ).fetchone()
+    shown_total = money(float(total)) if total is not None else "no total"
+    return f"{shown_total}, {n} line{'' if n == 1 else 's'}"
+
+
+def _render_save(conn: sqlite3.Connection, f: Fields) -> tuple[str, str]:
+    bill_id = int(f["bill_id"])
+    return (
+        f"Save bill {bill_id} as read ({_bill_size(conn, bill_id)})? "
+        "It goes into spend and the pantry.",
+        f"Saved bill {bill_id}. Spend and pantry are updated.",
+    )
+
+
+def _render_discard(conn: sqlite3.Connection, f: Fields) -> tuple[str, str]:
+    bill_id = int(f["bill_id"])
+    return (
+        f"Discard bill {bill_id} ({_bill_size(conn, bill_id)})? "
+        "It won't count in spend or the pantry.",
+        f"Discarded bill {bill_id}.",
     )

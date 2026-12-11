@@ -1,0 +1,10 @@
+{
+  "usual_haul": [
+    {"item": "zorbeet", "qty": 1, "unit": "kg"},
+    {"item": "plumroot", "qty": 0.5, "unit": "kg"},
+    {"item": "frostleaf", "qty": 2, "unit": "bunch"},
+    {"item": "quillpod", "qty": 250, "unit": "g"},
+    {"item": "mistcorn", "qty": 2, "unit": "pcs"},
+    {"item": "rice", "qty": 5, "unit": "kg"}
+  ]
+}
