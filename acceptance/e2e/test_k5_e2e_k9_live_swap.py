@@ -19,8 +19,9 @@ How the test runs (test-author choices where the contract is open, stated for re
   it with the bot secrets set: B1's `Poller` with a fake Telegram client and a synthetic
   two-user allow-list, B3's `Proposals`, B5's `Swaps` (no model: a swap offer tap needs none,
   8.6 Buttons). The household taps the offer button `s:<YYYYMMDD>l:<main id>:1`, then
-  Confirm. The poller's callback routes `s:`/`m:` to `Swaps.on_callback` and everything else
-  to `Proposals.on_callback` (8.6: routed before B3's `c:`/`x:`).
+  Confirm. As in `app.main`, `s:`/`m:` are routed to `Swaps.on_callback` with
+  `Proposals.route` and the poller's callback is `Proposals.on_callback` (8.4 "Callback
+  data", 8.6 Buttons); `Swaps` registers `swap_meal` itself (8.6 Names), with no fallback.
 - "Today" is D: the real IST date when it is a cook day, else the next day (Monday). The bot
   runs inside `clock.frozen` at D 10:00 IST (and a minute later for Confirm), so D lunch is
   today's meal for the bot. The server's clock is the real one (known-limits: it can't be
@@ -45,7 +46,6 @@ from __future__ import annotations
 import asyncio
 import datetime as dt
 import importlib
-import inspect
 import json
 import os
 import secrets
@@ -357,19 +357,14 @@ def _make_bot(server: Server, monkeypatch: pytest.MonkeyPatch) -> Bot:
     telegram = FakeTelegram()
     users = mods.poller.load_users(BOT_USERS_RAW)
     proposals = mods.proposals.Proposals(server.db_path, telegram, users)
+    # Swaps registers swap_meal on Proposals itself (8.6 Names); no fallback here, so a
+    # regression there fails the Confirm below.
     swaps = mods.swap_bot.Swaps(server.db_path, telegram, proposals, llm=None)
-    if "swap_meal" not in proposals.handlers():
-        proposals.register(mods.swap.SPEC)
-
-    async def on_callback(user: Any, data: str) -> None:
-        if data.startswith(("s:", "m:")):
-            result = swaps.on_callback(user, data)
-        else:
-            result = proposals.on_callback(user, data)
-        if inspect.isawaitable(result):
-            await result
-
-    poller = mods.poller.Poller(server.db_path, telegram, users, on_callback=on_callback)
+    # Wired as app.main does (8.6 Buttons, 8.4 Callback data): s: and m: routed through B6's
+    # router, and the poller's only callback handler is proposals.on_callback.
+    proposals.route("s:", swaps.on_callback)
+    proposals.route("m:", swaps.on_callback)
+    poller = mods.poller.Poller(server.db_path, telegram, users, on_callback=proposals.on_callback)
     return Bot(mods, telegram, poller)
 
 
