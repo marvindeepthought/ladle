@@ -321,9 +321,10 @@ class Scheduler:
                     break
             except Exception as exc:  # noqa: BLE001
                 log.warning("scheduler: lease not taken: %s", type(exc).__name__)
-            if not waiting_logged:
-                log.warning("scheduler: another copy holds the lease; waiting")
-                waiting_logged = True
+            else:
+                if not waiting_logged:
+                    log.warning("scheduler: another copy holds the lease; waiting")
+                    waiting_logged = True
             await _wait(stop, every_s)
         if stop.is_set():
             return
