@@ -107,7 +107,7 @@ _FIXED_MESSAGES: Mapping[str, str] = MappingProxyType(
         BOT_LOOP: f"Bot loop: {BOT_LOOP_LIMIT} bot model calls in an hour; model calls stopped.",
         CAPTURE_MISSING: "Capture didn't run: no capture run in the last week.",
         PUSH_BUDGET_KIND: (
-            "Too many messages: someone got over 3 unprompted messages in 7 days; "
+            f"Too many messages: someone got over {PUSH_BUDGET} unprompted messages in 7 days; "
             "cut a message type."
         ),
     }

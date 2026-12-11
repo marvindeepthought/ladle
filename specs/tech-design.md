@@ -39,7 +39,7 @@ ladle/
     normalize.py    raw bill names to catalog items: alias, fuzzy, model suggestion (I2, 7.2)
     notes.py        note parsing, add, cancel, open notes (P6, 6.4)
     alerts.py       alert and fallback conditions, /healthz
-    bot/            poller.py (getUpdates loop, offset), telegram.py (wraps python-telegram-bot; the only module that calls Telegram), intent.py (model call, schema), actions.py (validate), proposals.py (proposals, Confirm, expiry; B3, 8.4), replies.py (text for plan, list, spend, admin), told_cook.py (🆕 the 8 PM question, its buttons and the typed answer; B6, 8.7), notify.py (fallbacks, alerts, mirror lines)
+    bot/            poller.py (getUpdates loop, offset), telegram.py (wraps python-telegram-bot; the only module that calls Telegram), intent.py (model call, schema), actions.py (validate), proposals.py (proposals, Confirm, expiry; B3, 8.4), replies.py (text for plan, list, spend, admin), told_cook.py (🆕 the 8 PM question, its buttons and the typed answer; B6, 8.7), notify.py (🆕 fallback notices and their anti-bloat rules, P5, 6.9; alerts stay in alerts.py, mirror lines in proposals.py)
     llm.py          the only way to call a model: caps, cost log, request allow-list
     tts.py          clip generation
     templates/      (kitchen page only: kitchen.html and kitchen-sw.js, inline CSS and script, no static mount; 8.3)

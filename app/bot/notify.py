@@ -296,11 +296,15 @@ def _write(
     try:
         conn.execute("BEGIN IMMEDIATE")
         try:
-            conn.execute(
+            cur = conn.execute(
                 "INSERT OR IGNORE INTO fallback_notices (run_id, reasons, sent_at) "
                 "VALUES (?, ?, ?)",
                 (due.run_id, json.dumps(due.reasons), _stamp(sent_at) if sent_at else None),
             )
+            if cur.rowcount != 1:
+                # Another sender decided this run first: its pushes are already counted.
+                conn.execute("ROLLBACK")
+                return
             for user, ok in results:
                 _push_event(conn, due.run_id, user, ok, now)
             if results:
