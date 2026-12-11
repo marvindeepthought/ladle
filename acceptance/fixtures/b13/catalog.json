@@ -1,0 +1,74 @@
+{
+  "dishes": [
+    {
+      "name_en": "Quillberry Kootu",
+      "name_ta": "குயில்பழ கூட்டு",
+      "slots": ["lunch", "dinner"],
+      "main_items": ["quillberry"],
+      "repeat_gap_days": 3
+    },
+    {
+      "name_en": "Lumenleaf Kuzhambu",
+      "name_ta": "ஒளியிலை குழம்பு",
+      "slots": ["lunch", "dinner"],
+      "main_items": ["lumenleaf"],
+      "repeat_gap_days": 3
+    },
+    {
+      "name_en": "Ambermoss Sambar",
+      "name_ta": "அம்பர்பாசி சாம்பார்",
+      "slots": ["lunch", "dinner"],
+      "main_items": ["ambermoss"],
+      "repeat_gap_days": 3
+    },
+    {
+      "name_en": "Cinderpod Rasam",
+      "name_ta": "சிண்டர்காய் ரசம்",
+      "slots": ["lunch", "dinner"],
+      "main_items": ["cinderpod"],
+      "repeat_gap_days": 3
+    },
+    {
+      "name_en": "Velvetgourd Kootu",
+      "name_ta": "வெல்வெட்சுரை கூட்டு",
+      "slots": ["lunch"],
+      "main_items": ["velvetgourd"],
+      "repeat_gap_days": 3
+    },
+    {
+      "name_en": "Pebblegrain Bath",
+      "name_ta": "கூழாங்கல்தானிய சாதம்",
+      "slots": ["lunch"],
+      "main_items": ["pebblegrain"],
+      "repeat_gap_days": 3
+    },
+    {
+      "name_en": "Hollowbean Dosa",
+      "name_ta": "குழல்பயறு தோசை",
+      "slots": ["dinner"],
+      "main_items": ["hollowbean"],
+      "repeat_gap_days": 3
+    },
+    {
+      "name_en": "Frostgrain Upma",
+      "name_ta": "பனிதானிய உப்புமா",
+      "slots": ["dinner"],
+      "main_items": ["frostgrain"],
+      "repeat_gap_days": 3
+    },
+    {
+      "name_en": "Ember Idli",
+      "name_ta": "தணல் இட்லி",
+      "slots": ["dinner"],
+      "main_items": ["emberrice"],
+      "repeat_gap_days": 3
+    },
+    {
+      "name_en": "Saltreed Poha",
+      "name_ta": "உப்புநாணல் அவல்",
+      "slots": ["dinner"],
+      "main_items": ["saltreed"],
+      "repeat_gap_days": 3
+    }
+  ]
+}
