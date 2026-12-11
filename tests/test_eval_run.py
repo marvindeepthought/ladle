@@ -289,7 +289,7 @@ def test_week_plan_step_scores_code_checks(
 
 
 def test_bill_name_key_and_category_fold(run: ModuleType) -> None:
-    assert run._name_key("Little Gourd (Tondli)") == run._name_key("LITTLE GOURD(TONDLI)")
+    assert run._name_key("Snake Gourd (Pudalai) 2") == run._name_key("SNAKE GOURD(PUDALAI)-2")
     assert run._name_key("beans h") != run._name_key("beans")
     assert run._fold_category(" Vegetable ") == "veg"
     assert run._fold_category("Fruits") == "fruit"

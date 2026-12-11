@@ -428,6 +428,7 @@ DAILY_CHECK = Step(
 # CaseCall and scores the read against his labels in code: line F1, total (or flagged),
 # category and invented lines.
 
+BILL_EXTRACTION_SET = "bills/bills.jsonl"
 BILL_MEDIA_TYPES = ("image/jpeg", "image/png", "image/webp")
 BILL_KINDS = ("bill", "order")
 BILL_F1_BAR = 0.90
@@ -573,8 +574,6 @@ def _bill_score(case: Case, read: Any) -> Mapping[str, bool]:
         "invented_lines": all(_name_key(g.raw_name) in keys for g in got.lines),
     }
 
-
-BILL_EXTRACTION_SET = "bills/bills.jsonl"
 
 BILL_EXTRACTION = Step(
     name="bill_extraction",
