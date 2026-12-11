@@ -1,0 +1,7 @@
+{
+  "items": [
+    {"item": "rice", "category": "grains", "shelf_days": 200, "always_stocked": true},
+    {"item": "cloudleaf", "category": "greens", "shelf_days": 2, "perishable": true},
+    {"item": "emberroot", "category": "vegetables", "shelf_days": 10, "perishable": true}
+  ]
+}

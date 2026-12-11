@@ -1,0 +1,18 @@
+{
+  "dishes": [
+    {
+      "name_en": "Sunsalt Rice",
+      "name_ta": "சூரிய உப்பு சாதம்",
+      "slots": ["lunch", "dinner"],
+      "main_items": ["rice", "sunsalt"],
+      "repeat_gap_days": 3
+    },
+    {
+      "name_en": "Ghostgrain Pilaf",
+      "name_ta": "பேய்தானிய புலாவ்",
+      "slots": ["dinner"],
+      "main_items": ["rice", "zqphantomgrain"],
+      "repeat_gap_days": 3
+    }
+  ]
+}
