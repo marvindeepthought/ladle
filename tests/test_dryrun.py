@@ -1,4 +1,4 @@
-"""Unit tests for the dry-run kit's check rules (app/dryrun.py, tech-design 6.10).
+"""Unit tests for the dry-run kit's check rules (app/dryrun.py, tech-design 6.11).
 
 The acceptance tests (acceptance/test_d*.py) run the CLI end to end; these pin the rules
 changed in review: D2 matches changes per kind, D5 checks the month total against the cap,

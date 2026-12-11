@@ -28,7 +28,7 @@ IST = timezone(timedelta(hours=5, minutes=30), "IST")
 _frozen: ContextVar[datetime | None] = ContextVar("ladle_frozen_clock", default=None)
 
 
-# Dry-run clock (tech-design 6.10): with LADLE_DRY_RUN=1, `now()` is the real time plus the
+# Dry-run clock (tech-design 6.11): with LADLE_DRY_RUN=1, `now()` is the real time plus the
 # offset in <directory of LADLE_DB_PATH>/dryrun.json, written only by `python -m app.dryrun`.
 DRY_RUN_ENV = "LADLE_DRY_RUN"
 DRY_RUN_FILE = "dryrun.json"
@@ -50,7 +50,7 @@ def dry_run_state_path() -> Path | None:
 
 def read_offset_s(path: Path) -> float:
     """The offset in a state file; 0 for a missing, unreadable, malformed, negative or
-    non-finite one (6.10)."""
+    non-finite one (6.11)."""
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError, UnicodeDecodeError):
@@ -87,7 +87,7 @@ def real_now() -> datetime:
 
 def now() -> datetime:
     """The current time, timezone-aware, in UTC (the frozen time inside `frozen`; real time
-    plus the dry-run offset with LADLE_DRY_RUN=1, tech-design 6.10)."""
+    plus the dry-run offset with LADLE_DRY_RUN=1, tech-design 6.11)."""
     at = _frozen.get()
     if at is not None:
         return at

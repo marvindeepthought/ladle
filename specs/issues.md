@@ -108,7 +108,7 @@ Every criterion in the issue is a test in `acceptance/`, written by the test aut
 | D5 | Cost week | prd 13 pass line | F3, B4, B7, F5 |
 | D6 | Restore | prd 13 pass line | A3 |
 | D7 | Told-cook | prd 13 pass line | B6, F5 |
-| 🆕 D1 to D7 kit | Dry-run kit and runbook (PR into `wave/4`) | tech-design 6.10 `check` lines and the kit commands (acceptance `test_d1` to `test_d7`); each D issue closes only when Kirushanth signs off its run (`specs/dry-runs.md`) | A4, F6 for the sitting |
+| 🆕 D1 to D7 kit | Dry-run kit and runbook (PR into `wave/4`) | tech-design 6.11 `check` lines and the kit commands (acceptance `test_d1` to `test_d7`); each D issue closes only when Kirushanth signs off its run (`specs/dry-runs.md`) | A4, F6 for the sitting |
 | L1 | Go-live `needs-you` | D1 to D7 signed off by Kirushanth; prod bot token and the two allowed IDs in Fly secrets; after deploy, /healthz 200, the kitchen screen shows today's slot, and the 8 PM question reaches both phones | D1 to D7, 02, 🆕 F6, A4 |
 
 ## Wave 5: capture (after go-live)

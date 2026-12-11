@@ -1,6 +1,6 @@
 # Dry runs D1 to D7: runbook
 
-🆕 Status: draft for Kirushanth's review (wave 4, issues #46 to #52). Contract for the kit: tech-design 6.10. Pass lines: prd 13. Nothing goes live until he signs off every run (decisions.md, 7 Dec).
+🆕 Status: draft for Kirushanth's review (wave 4, issues #46 to #52). Contract for the kit: tech-design 6.11. Pass lines: prd 13. Nothing goes live until he signs off every run (decisions.md, 7 Dec).
 
 One sitting, about 90 minutes [guess], two phones (his and a second Telegram account on the test bot) and the real kitchen device. The fake clock walks two weeks in order, so the runs are interleaved, not done one after the other. Every pass line has two halves: **`check`** (the kit reads the database and prints PASS or FAIL) and **you see** (only a person can judge it). A run passes when both halves pass; a failure is fixed and the run repeated from a fresh database.
 

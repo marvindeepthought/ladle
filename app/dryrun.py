@@ -1,4 +1,4 @@
-"""Dry-run kit (D1 to D7, issues #46 to #52; tech-design 6.10; runbook specs/dry-runs.md).
+"""Dry-run kit (D1 to D7, issues #46 to #52; tech-design 6.11; runbook specs/dry-runs.md).
 
     python -m app.dryrun status
     python -m app.dryrun clock set <ISO time with offset> | clock step <N>m|<N>h|<N>d | clock show
@@ -43,7 +43,7 @@ from app import clock
 SECRET_NAMES = ("ANTHROPIC_API_KEY", "TELEGRAM_BOT_TOKEN", "BOT_USERS", "KITCHEN_SECRET")
 FORCES = ("model_error",)
 # A closed local port: a model call made through it fails to connect, and nothing leaves the
-# machine (6.10 `--force model_error`).
+# machine (6.11 `--force model_error`).
 CLOSED_PORT_URL = "http://127.0.0.1:9"
 PRELOAD = "dryrun_preload"
 RUNS = ("D1", "D2", "D3", "D4", "D5", "D6", "D7")
@@ -313,7 +313,7 @@ def cmd_preload(args: argparse.Namespace) -> int:
 
 
 def fingerprint(conn: sqlite3.Connection, today: date) -> tuple[str, int]:
-    """SHA-256 over current meals from yesterday on (6.10), and how many rows it covers."""
+    """SHA-256 over current meals from yesterday on (6.11), and how many rows it covers."""
     rows = conn.execute(
         "SELECT date, slot, position, dish_id, status FROM meals"
         " WHERE date >= ? AND status != 'replaced' ORDER BY date, slot, position",

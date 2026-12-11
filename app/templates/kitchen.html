@@ -49,7 +49,7 @@
   const APP_VERSION = document.querySelector('meta[name="ladle-version"]').content;
   const CACHE_KEY = "ladle.week.v1";
   const IST_OFFSET_MS = 330 * 60 * 1000;
-  // Dry-run clock offset in ms (tech-design 6.10), 0 outside a dry run. It moves only the
+  // Dry-run clock offset in ms (tech-design 6.11), 0 outside a dry run. It moves only the
   // date and slot; staleness, heartbeats and device_ts keep the device clock.
   const CLOCK_OFFSET_MS = (() => {
     const value = Number(document.querySelector('meta[name="ladle-clock-offset"]')?.content);

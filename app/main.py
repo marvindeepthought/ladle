@@ -358,7 +358,7 @@ def pair_kitchen(secret: str) -> Response:
 def kitchen_page() -> Response:
     """The kitchen screen (prd 4.1, tech-design 8.3). The script picks the slot on the device."""
     nonce = secrets.token_urlsafe(18)
-    # Dry-run clock offset in ms (tech-design 6.10): 0 unless LADLE_DRY_RUN=1.
+    # Dry-run clock offset in ms (tech-design 6.11): 0 unless LADLE_DRY_RUN=1.
     offset_ms = int(clock.dry_run_offset().total_seconds() * 1000)
     html = (
         KITCHEN_TEMPLATE.replace("__NONCE__", nonce)
