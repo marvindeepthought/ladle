@@ -766,6 +766,136 @@ def test_W3_slot_touched_during_the_model_call_is_stale(world: World) -> None:
         conn.close()
 
 
+def test_W3_day_skipped_during_the_model_call_is_stale_and_outcome_ok(world: World) -> None:
+    """A person skips Wednesday while the model is thinking: the slot is stale, nothing is
+    stored, and because every failing slot went stale the outcome is ok (6.6 steps 3 and 4)."""
+    kepa = world.ids["Kepa Rice"]
+
+    def person_skips_the_day() -> None:
+        other = sqlite3.connect(world.db_path, timeout=5)
+        try:
+            other.execute(
+                "INSERT INTO days (date, told_cook, skipped_reason) VALUES (?, NULL, 'eating_out')",
+                (WED.isoformat(),),
+            )
+            other.commit()
+        finally:
+            other.close()
+
+    client = FakeClient(_answer([(WED, "lunch", kepa, [], CLEAN_REASON)]), person_skips_the_day)
+    llm = world.llm.LLM(world.db_path, client)
+    conn = world.connect()
+    try:
+        before = _meals(conn)
+        plans_before = _count(conn, "SELECT COUNT(*) FROM plans")
+    finally:
+        conn.close()
+
+    out = _run(world, TUE_8PM, llm=llm)
+
+    assert len(client.messages.created) == 1, "setup: the model was called once"
+    assert dict(out.failing) == {"lunch": ("excluded_item",)}, (
+        f"W3: step 1 read Wednesday lunch as failing before the skip; failing {out.failing}"
+    )
+    assert tuple(out.stale) == ("lunch",), (
+        f"W3: a slot whose day was skipped during the model call is stale; stale {out.stale}"
+    )
+    assert tuple(out.replanned) == (), f"W3: a stale slot is not stored; {out.replanned}"
+    assert out.plan_version is None, "W3: nothing left to store, so no plan version"
+    assert out.outcome == "ok", (
+        f"W3: every failing slot went stale (a person's change), so outcome ok; {out.outcome!r}"
+    )
+    conn = world.connect()
+    try:
+        _unchanged_except(before, _meals(conn), [], "day skipped during the model call")
+        assert _count(conn, "SELECT COUNT(*) FROM plans") == plans_before
+        assert _plan_events(conn) == [], "W3: nothing left to store, so no plan_generated"
+        runs = _runs(conn)
+        assert len(runs) == 1 and runs[0]["id"] == out.run_id, f"W3: runs {runs}"
+        assert runs[0]["outcome"] == "ok", f"W3: runs outcome {runs[0]['outcome']!r}"
+    finally:
+        conn.close()
+
+
+def test_W3_week_changed_during_the_model_call_remakes_kept_slot_by_code(world: World) -> None:
+    """While the model picks Kepa Rice for Wednesday lunch, a person puts Kepa Rice on
+    Thursday dinner (1 cook day on, inside its 3-day gap). Wednesday lunch itself is not
+    touched, so it is kept, but the model's pick now breaks rule 3: the job re-makes the slot
+    by code fill on the week as it is then (6.6 step 3, 16.5)."""
+    kepa = world.ids["Kepa Rice"]
+
+    def person_changes_thursday() -> None:
+        other = sqlite3.connect(world.db_path, timeout=5)
+        try:
+            other.execute(
+                "UPDATE meals SET dish_id = ?, status = 'changed', row_version = row_version + 1"
+                " WHERE date = ? AND slot = 'dinner' AND position = 0",
+                (kepa, THU.isoformat()),
+            )
+            other.commit()
+        finally:
+            other.close()
+
+    client = FakeClient(_answer([(WED, "lunch", kepa, [], CLEAN_REASON)]), person_changes_thursday)
+    llm = world.llm.LLM(world.db_path, client)
+    conn = world.connect()
+    try:
+        before = _meals(conn)
+    finally:
+        conn.close()
+
+    out = _run(world, TUE_8PM, llm=llm)
+
+    assert len(client.messages.created) == 1, "setup: the model was called once"
+    assert tuple(out.stale) == (), (
+        f"W3: Wednesday lunch was not touched, so it is not stale; stale {out.stale}"
+    )
+    assert tuple(out.replanned) == ("lunch",), f"W3: replanned {out.replanned}"
+    assert isinstance(out.plan_version, int) and out.plan_version > 1
+
+    conn = world.connect()
+    try:
+        after = _meals(conn)
+        thu_dinner = after[_key(THU, "dinner")]
+        assert thu_dinner["dish_id"] == kepa and thu_dinner["status"] == "changed", (
+            f"W3: the person's Thursday change must survive; row {thu_dinner}"
+        )
+        allowed = [_key(WED, "lunch"), _key(THU, "dinner")]
+        _unchanged_except(before, after, allowed, "week changed during the model call")
+        new = after[_key(WED, "lunch")]
+        assert new["dish_id"] != kepa, (
+            "W3: the model's pick (Kepa Rice) now breaks the repeat gap with Thursday dinner;"
+            " the kept slot must be re-made by code fill on the week as it is now"
+        )
+        assert new["status"] == "planned" and new["plan_version"] == out.plan_version
+        assert new["row_version"] == 2, "W3: the slot is rewritten in place (row_version + 1)"
+
+        events = _plan_events(conn)
+        assert len(events) == 1, f"W3: one plan_generated event, got {len(events)}"
+        assert [(s["date"], s["slot"]) for s in events[0]["slots"]] == [(WED.isoformat(), "lunch")]
+        runs = _runs(conn)
+        assert len(runs) == 1 and runs[0]["id"] == out.run_id
+        assert runs[0]["outcome"] == out.outcome
+
+        ctx = world.rules.load_context(conn, WED)
+    finally:
+        conn.close()
+    current = [
+        world.rules.Meal(
+            date=date.fromisoformat(k[0]), slot=k[1], position=k[2], dish_id=r["dish_id"]
+        )
+        for k, r in after.items()
+        if r["status"] not in ("skipped", "replaced") and WED.isoformat() <= k[0] <= SUN.isoformat()
+    ]
+    # Thursday lunch (Firo Adai, flour) breaks the note but is another day: it stays.
+    left = [
+        v
+        for v in world.rules.check(current, ctx)
+        if v.rule != 4 and not (v.date == THU and v.slot == "lunch" and v.code == "excluded_item")
+    ]
+    assert left == [], f"W3: the stored week breaks a rule after the check: {left}"
+
+
 @pytest.mark.parametrize(
     ("at", "expected_day"),
     [
@@ -1069,6 +1199,37 @@ def test_W3_replan_day_refuses_locked_today_and_person_set_slots(world: World) -
                 with pytest.raises(ValueError):
                     planner.replan_day(conn, d, [s])
                 assert _meals(conn) == before, f"W3: replan_day ({why}) wrote something"
+    finally:
+        conn.close()
+
+
+def test_W3_replan_day_refuses_a_slot_on_a_skipped_day(world: World) -> None:
+    """A slot on a day with `days.skipped_reason` set is not replannable (6.6)."""
+    planner = _planner()
+    _need(planner, "replannable")
+    conn = world.connect()
+    try:
+        with world.clock.frozen(TUE_8PM):
+            assert planner.replannable(conn, WED, "lunch") is True, (
+                "setup: Wednesday lunch is replannable before the day is skipped"
+            )
+        conn.execute(
+            "INSERT INTO days (date, told_cook, skipped_reason) VALUES (?, NULL, 'eating_out')",
+            (WED.isoformat(),),
+        )
+        conn.commit()
+        before = _meals(conn)
+        changes = conn.total_changes
+        with world.clock.frozen(TUE_8PM):
+            assert planner.replannable(conn, WED, "lunch") is False, (
+                "W3: a slot on a skipped day is not replannable"
+            )
+            for slots in (["lunch"], ["dinner"], ["lunch", "dinner"]):
+                with pytest.raises(ValueError):
+                    planner.replan_day(conn, WED, slots)
+        assert conn.total_changes == changes and _meals(conn) == before, (
+            "W3: replan_day on a skipped day wrote something"
+        )
     finally:
         conn.close()
 
