@@ -40,6 +40,9 @@ Test-author choices where the contract is open (stated so a reviewer can check t
   the fake returns an object with `planned` and `outcome`.
 - Today is Sun 13 Dec 2026, 10:00 IST: plan_now targets Mon 14 to Sat 19 Dec (12 slots). A note
   with no date added today is open 13 to 19 Dec (6.4 Lifetime), so `<end>` is Saturday 19 Dec.
+- plan_now's week is `week_plan.target_week(today)` (6.8: the next cook day's week). The
+  nothing-open refusal runs on Fri 18 Dec with Sat 19 Dec skipped; a Saturday is checked to offer
+  the coming week (Mon 21 Dec).
 - Every dish's main item is a staple (always stocked), so rules 2 and 4 can't fail a plan;
   `duskpea` and `emberleaf` are tracked (perishable) items no dish uses.
 - item_bought's quantity may be shown as `2` or `2.0` (8.9 leaves the number format open); money
@@ -100,6 +103,7 @@ USER_OF = {"k": K_USER, "w": W_USER}
 T0 = datetime(2026, 12, 13, 4, 30, tzinfo=UTC)  # Sun 13 Dec 2026, 10:00 IST
 TODAY = date(2026, 12, 13)
 WEEK = [date(2026, 12, 14) + timedelta(days=i) for i in range(6)]  # Mon 14 to Sat 19 Dec
+T_FRI = datetime(2026, 12, 18, 4, 30, tzinfo=UTC)  # Fri 18 Dec 2026, 10:00 IST
 T_SAT = datetime(2026, 12, 19, 4, 30, tzinfo=UTC)  # Sat 19 Dec 2026, 10:00 IST
 
 FIELDS = [
@@ -1174,16 +1178,31 @@ def test_B2_cancel_note_refused_for_a_bought_note(env: Env) -> None:
 
 
 def test_B2_plan_now_refused_when_nothing_is_open(env: Env) -> None:
-    """Saturday: the target week is this one, and no slot after today is left."""
+    """Friday: the target week is this one (6.8); today is never open and Saturday is skipped.
+
+    Mon 14 to Fri 18 Dec are empty but today or earlier, so no slot of the week is left."""
+    with env.connect() as conn:
+        conn.execute("INSERT INTO days (date, skipped_reason) VALUES ('2026-12-19', 'away')")
     bot = make_bot(env)
     before = env.snapshot()
     mark = bot.telegram.mark()
-    bot.say([raw("plan_now")], text="plan now", at=T_SAT)
+    bot.say([raw("plan_now")], text="plan now", at=T_FRI)
     assert bot.telegram.outgoing_since(mark) == [
         ("send_message", (K_CHAT, "Nothing is left to plan for the week of Monday 14 Dec."))
-    ]
+    ], "8.9: a Friday targets this week; empty days up to today are not open"
     assert env.proposals() == []
     assert env.snapshot() == before
+
+
+def test_B2_plan_now_on_saturday_targets_the_coming_week(env: Env) -> None:
+    """Saturday: the next cook day is Monday 21 Dec, so its week is the one offered (6.8)."""
+    bot = make_bot(env)
+    bot.say([raw("plan_now")], text="plan now", at=T_SAT)
+    _c, text, _b, _m = bot.last_buttons()
+    assert text == (
+        "Plan the 12 open meals for the week of Monday 21 Dec? Meals already set, swapped or "
+        "eaten stay as they are."
+    ), "8.9: Saturday and Sunday target the coming week"
 
 
 # --------------------------------------------------------------------------- recheck at Confirm
