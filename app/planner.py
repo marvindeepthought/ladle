@@ -858,7 +858,6 @@ def _record_plan(conn: sqlite3.Connection, result: PlanResult, *, job: str, vers
     )
 
 
-
 # --- replanning a stored slot (P4, tech-design 6.6) ---------------------------------------
 # One way to rewrite a stored slot, shared by the daily check (P4), swap (B5) and
 # unskip_meal (B8). Rows are never deleted (section 4): a position the new plan doesn't use
@@ -1070,9 +1069,7 @@ def replan_in(
 ) -> PlanResult:
     """The pure half of `replan_day`: plan `slots` on `day` with the other `meals` locked."""
     targets = set(slots)
-    locked = [
-        m for m in _not_in_history(ctx, meals) if not (m.date == day and m.slot in targets)
-    ]
+    locked = [m for m in _not_in_history(ctx, meals) if not (m.date == day and m.slot in targets)]
     return plan_slots(ctx, [(day, s) for s in slots], locked=locked, call=call, swaps=swaps)
 
 
@@ -1105,6 +1102,7 @@ def store_replan(
         )
     _record_plan(conn, result, job=job, version=version)
     return version
+
 
 # --- eval support (16.7, step week_plan) --------------------------------------------------
 
