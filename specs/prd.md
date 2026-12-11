@@ -129,6 +129,7 @@ Runs on Kirushanth's computer. Its only household-visible surface is a bot messa
 5. A slot only gets dishes tagged for that slot.
 6. Notes that exclude an item ("no beans") or a dish are respected until they expire.
 7. 🆕 A `use_soon` note sets that item's expiry to 2 cook days [guess] from the note, so rule 4 and the perishable-urgency score push it into the next meals that can use it. It applies only to tracked items (vegetables and fruits) and ends when the item is used or the note expires (Kirushanth, 8 Dec).
+8. 🆕 **Meal composition (Kirushanth, decision card, 10 Dec).** A slot is one main plus the side its main needs. Lunch is a rice meal (a rice dish such as sambar or kuzhambu, plus one vegetable side) or, sometimes, a chapati meal (chapati plus one curry, such as a paneer or mushroom curry). Dinner follows the same design, or is a tiffin: idli or dosa with a chutney, poori with a curry, upma or poha. The catalog tags each main with the side kind it needs (`veg`, `curry` or `chutney`) and each side with its kind; a tagged main gets exactly one side, of its kind. An untagged main (upma, poha) keeps the older shape: up to 2 sides of any kind. How often chapati comes up is left to the repeat gap and the planner, not a rule.
 
 ### 5.3 Planner
 
@@ -352,6 +353,7 @@ Week and planner
 - W11 Integration: a confirmed plan_now on an empty week → 12 slots planned.
 - W12 Unit: week plan with no bill → one fallback message to the people set in open item 9, naming the cause; a normal week plan and a normal daily check → no message.
 - W15 Unit: the same fallback cause on 3 consecutive runs → one message; a fallback at 23:00 from the daily check → sent at 07:00; a fourth unprompted message in a week → an alert to Kirushanth.
+- W17 Unit 🆕: a main tagged `needs_side: chutney` planned with one chutney side passes rule 8; with no side, a veg side, or a chutney plus a second side it fails; a tagged main whose side kind has no candidate for the slot is not a candidate; code fill gives a tagged main its side.
 - W16 Unit 🆕: a use_soon note on carrot → carrot's expiry becomes 2 cook days out and it appears in one of the next meals that can use it; on an always-stocked item the note is refused with a reason.
 - W13 Unit: a slot filled by code after retries, or a relaxed rule → one fallback message naming the slot and reason; two fallbacks in one run → one message.
 

@@ -21,6 +21,7 @@ from typing import Any
 from app import db
 
 SLOTS = ("lunch", "dinner")
+SIDE_KINDS = ("veg", "curry", "chutney")  # prd 5.2 rule 8 (P2)
 
 
 @dataclass(frozen=True)
@@ -33,6 +34,8 @@ class Dish:
     side: bool = False
     photo_path: str | None = None
     active: bool = True
+    needs_side: str | None = None
+    side_kind: str | None = None
 
 
 @dataclass(frozen=True)
@@ -105,6 +108,16 @@ def _check_dish(path: Path, n: int, raw: Any, seen: set[str], out: Parsed) -> No
         problems.append(f"{where}: side invalid (must be true or false)")
     if "active" in raw and not isinstance(raw["active"], bool):
         problems.append(f"{where}: active invalid (must be true or false)")
+    is_side = raw.get("side", False) is True
+    for key, wrong_role in (("needs_side", True), ("side_kind", False)):
+        value = raw.get(key)
+        if value is None:
+            continue
+        if value not in SIDE_KINDS:
+            problems.append(f"{where}: {key} invalid (must be veg, curry, chutney or null)")
+        elif is_side == wrong_role:
+            role = "a side" if wrong_role else "a main"
+            problems.append(f"{where}: {key} invalid (not allowed on {role})")
     photo = raw.get("photo_path")
     if photo is not None and not _text(photo):
         problems.append(f"{where}: photo_path invalid (must be text or null)")
@@ -129,6 +142,8 @@ def _check_dish(path: Path, n: int, raw: Any, seen: set[str], out: Parsed) -> No
             side=raw.get("side", False),
             photo_path=photo,
             active=raw.get("active", True),
+            needs_side=raw.get("needs_side"),
+            side_kind=raw.get("side_kind"),
         )
     )
 
@@ -211,11 +226,13 @@ def write(conn: sqlite3.Connection, parsed: Parsed) -> None:
         for d in parsed.dishes:
             conn.execute(
                 "INSERT INTO dishes (name_en, name_ta, slots, main_items, side, "
-                "repeat_gap_days, photo_path, active) VALUES (?, ?, ?, ?, ?, ?, ?, ?) "
+                "repeat_gap_days, photo_path, active, needs_side, side_kind)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
                 "ON CONFLICT (name_en) DO UPDATE SET name_ta = excluded.name_ta, "
                 "slots = excluded.slots, main_items = excluded.main_items, "
                 "side = excluded.side, repeat_gap_days = excluded.repeat_gap_days, "
-                "photo_path = excluded.photo_path, active = excluded.active",
+                "photo_path = excluded.photo_path, active = excluded.active, "
+                "needs_side = excluded.needs_side, side_kind = excluded.side_kind",
                 (
                     d.name_en,
                     d.name_ta,
@@ -225,6 +242,8 @@ def write(conn: sqlite3.Connection, parsed: Parsed) -> None:
                     d.repeat_gap_days,
                     d.photo_path,
                     int(d.active),
+                    d.needs_side,
+                    d.side_kind,
                 ),
             )
         if parsed.haul is not None:
