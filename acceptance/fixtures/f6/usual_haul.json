@@ -1,0 +1,7 @@
+{
+  "usual_haul": [
+    {"item": "moonbean", "qty": 1, "unit": "kg"},
+    {"item": "cloudleaf", "qty": 2, "unit": "bunch"},
+    {"item": "starfruit", "qty": 6, "unit": "pcs"}
+  ]
+}
