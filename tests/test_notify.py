@@ -174,3 +174,95 @@ def test_render_bill_auto_apply() -> None:
 def test_app_starts_the_loop_beside_the_poller() -> None:
     source = (Path(__file__).parents[1] / "app" / "main.py").read_text()
     assert "bot_notify.run_loop(path, client, users, stop)" in source
+
+
+def _plan(conn: sqlite3.Connection, run_id: int, job: str, at: datetime) -> None:
+    conn.execute(
+        "INSERT INTO plans (created_at, job, inputs) VALUES (?, ?, ?)",
+        (at.astimezone(UTC).isoformat(), job, json.dumps({"slots": 1, "run_id": run_id})),
+    )
+
+
+def test_plan_now_run_is_never_sent_and_skipped_in_the_chain(db_path: Path) -> None:
+    conn = db.connect(db_path)
+    try:
+        sunday = MON - timedelta(hours=12)  # Sunday 21:00 IST
+        sun = _run(conn, "week_plan", "fallback:no_bill", sunday)
+        _plan(conn, sun, "week_plan", sunday)
+        tue = MON + timedelta(days=1)
+        now_run = _run(conn, "week_plan", "fallback:no_bill", tue)
+        _plan(conn, now_run, "plan_now", tue)
+        conn.commit()
+    finally:
+        conn.close()
+    fake = Fake()
+    with app_clock.frozen(sunday + timedelta(minutes=2)):
+        asyncio.run(notify.send_due(db_path, fake, USERS))
+    assert len(fake.sends) == 2  # the Sunday run, to both
+    with app_clock.frozen(tue + timedelta(minutes=2)):
+        asyncio.run(notify.send_due(db_path, fake, USERS))
+    assert len(fake.sends) == 2, "plan_now answers in its own reply (6.9)"
+    conn = db.connect(db_path)
+    try:
+        row = conn.execute(
+            "SELECT sent_at FROM fallback_notices WHERE run_id = ?", (now_run,)
+        ).fetchone()
+        assert row is not None and row[0] is None
+        # Next Sunday, still no bill: the previous run is last Sunday's, so it stays quiet.
+        nxt = sunday + timedelta(days=7)
+        nxt_run = _run(conn, "week_plan", "fallback:no_bill", nxt)
+        _plan(conn, nxt_run, "week_plan", nxt)
+        conn.commit()
+    finally:
+        conn.close()
+    with app_clock.frozen(nxt + timedelta(minutes=2)):
+        asyncio.run(notify.send_due(db_path, fake, USERS))
+    assert len(fake.sends) == 2
+
+
+def test_clean_plan_now_does_not_clear_the_sunday_cause(db_path: Path) -> None:
+    conn = db.connect(db_path)
+    try:
+        sunday = MON - timedelta(hours=12)
+        sun = _run(conn, "week_plan", "fallback:no_bill", sunday)
+        _plan(conn, sun, "week_plan", sunday)
+        tue = MON + timedelta(days=1)
+        clean = _run(conn, "week_plan", "ok", tue)
+        _plan(conn, clean, "plan_now", tue)
+        nxt = sunday + timedelta(days=7)
+        nxt_run = _run(conn, "week_plan", "fallback:no_bill", nxt)
+        _plan(conn, nxt_run, "week_plan", nxt)
+        conn.execute(
+            "INSERT INTO fallback_notices (run_id, reasons, sent_at) VALUES (?, '[]', 'x')",
+            (sun,),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+    fake = Fake()
+    with app_clock.frozen(nxt + timedelta(minutes=2)):
+        asyncio.run(notify.send_due(db_path, fake, USERS))
+    assert fake.sends == []
+
+
+def test_run_that_stored_nothing_does_not_clear_the_sunday_cause(db_path: Path) -> None:
+    conn = db.connect(db_path)
+    try:
+        sunday = MON - timedelta(hours=12)
+        sun = _run(conn, "week_plan", "fallback:no_bill", sunday)
+        _plan(conn, sun, "week_plan", sunday)
+        conn.execute(
+            "INSERT INTO fallback_notices (run_id, reasons, sent_at) VALUES (?, '[]', 'x')",
+            (sun,),
+        )
+        _run(conn, "week_plan", "ok", MON + timedelta(days=1))  # plan_now, nothing left
+        nxt = sunday + timedelta(days=7)
+        nxt_run = _run(conn, "week_plan", "fallback:no_bill", nxt)
+        _plan(conn, nxt_run, "week_plan", nxt)
+        conn.commit()
+    finally:
+        conn.close()
+    fake = Fake()
+    with app_clock.frozen(nxt + timedelta(minutes=2)):
+        asyncio.run(notify.send_due(db_path, fake, USERS))
+    assert fake.sends == []
