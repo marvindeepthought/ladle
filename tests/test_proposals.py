@@ -136,13 +136,15 @@ def test_registering_an_action_twice_is_refused(db_path: Path) -> None:
     props = Proposals(db_path, FakeTelegram(), USERS)
     with pytest.raises(ValueError):
         props.register(bot_proposals.B3_SPECS[0])
-    # B8's skip_meal and unskip_meal come with the default specs (8.8).
+    # B8's skip_meal and unskip_meal (8.8) and B9's notes (8.9) come with the default specs.
     assert set(props.handlers()) == {
         "skip_day",
         "unskip_day",
         "set_meal_status",
         "skip_meal",
         "unskip_meal",
+        "add_note",
+        "cancel_note",
     }
 
 
@@ -321,6 +323,12 @@ def test_startup_wires_proposals_into_intent_and_the_poller(
         "correct_bill_line",
         "skip_meal",
         "unskip_meal",
+        # B9 (8.9): notes come with the default specs; bill actions and plan_now in app.main.
+        "add_note",
+        "cancel_note",
+        "plan_now",
+        "bill_save_anyway",
+        "bill_discard",
     }
     assert writes <= set(intent.handlers)
     assert set(intent.handlers) - writes == {

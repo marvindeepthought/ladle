@@ -43,6 +43,7 @@ PURPOSE = "bot_intent"
 RUN_KIND = "bot_message"
 TOOL_NAME = "choose_action"
 QUESTION_MAX = 200
+BILLS_SHOWN = 10  # most recent bills in the intent context (B9, 8.9)
 PENDING_FOR = timedelta(minutes=30)  # [guess], same as a proposal's life (prd 4.2)
 HELP_AFTER = 3  # the 3rd unclear turn in a row lists what the bot can do (prd 4.2)
 MODEL_DOWN_AGAIN = timedelta(hours=3)  # [guess] B4, tech-design 8.5: say "model down" again
@@ -197,6 +198,21 @@ def build_context(
     notes = actions.open_notes(conn, today)
     note_lines = "\n".join(f"{i} | {kind} | {body}" for i, kind, body in notes)
     lines.append("<open_notes>\n" + _esc(note_lines) + "\n</open_notes>")
+
+    # B9 (8.9): bill ids for typed bill actions. No store or line text from a bill (G2).
+    bill_lines = []
+    for bill_id, purchased_on, total, n, state in conn.execute(
+        "SELECT p.id, p.purchased_on, p.total,"
+        " (SELECT count(*) FROM purchase_lines l WHERE l.purchase_id = p.id), p.state"
+        " FROM purchases p WHERE p.deleted = 0 AND p.state IN ('applied', 'valid', 'invalid')"
+        " ORDER BY p.id DESC LIMIT ?",
+        (BILLS_SHOWN,),
+    ):
+        when = str(purchased_on)[:10] if purchased_on else "no date"
+        amount = f"{float(total):.2f}" if total is not None else "no total"
+        status = "needs a look" if state == "invalid" else "saved"
+        bill_lines.append(f"{bill_id} | {when} | {amount} | {n} lines | {status}")
+    lines.append("<bills>\n" + _esc("\n".join(bill_lines)) + "\n</bills>")
 
     if earlier is not None:
         lines.append(
