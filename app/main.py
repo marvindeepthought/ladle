@@ -3,7 +3,8 @@
 Startup reads LADLE_DB_PATH, restores a backup into a fresh volume when LADLE_RESTORE is set
 (A3), and applies pending migrations before the app serves anything,
 so a fresh volume works. With TELEGRAM_BOT_TOKEN and BOT_USERS set it also starts the bot
-poller (B1) and the alerts loop (A1). Later issues add the scheduler and the routes.
+poller (B1), the alerts loop (A1) and the weekly cost line loop (B7). Later issues add the
+scheduler and the routes.
 
 FastAPI's /docs, /redoc and /openapi.json are switched off: every route is declared on
 purpose (tech-design 9, default deny), and the app is on a public host.
@@ -35,10 +36,25 @@ from fastapi.responses import (
     Response,
 )
 
-from app import __version__, alerts, backup, db, events, kitchen, kitchen_auth, llm
+from app import (
+    __version__,
+    alerts,
+    backup,
+    clock,
+    cost_line,
+    db,
+    events,
+    kitchen,
+    kitchen_auth,
+    llm,
+)
 from app.bot import intent as bot_intent
 from app.bot import poller as bot_poller
+from app.bot import proposals as bot_proposals
+from app.bot import replies as bot_replies
 from app.bot import telegram as bot_telegram
+
+log = logging.getLogger(__name__)
 
 
 @asynccontextmanager
@@ -59,22 +75,38 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         return
     users = bot_poller.load_users(users_raw)
     client = bot_telegram.PTBClient(token)
-    # Intent (B2, tech-design 8.3) needs the model key; without it every message gets the
-    # "can't read messages" reply and slash commands (B4) still work.
+    # Intent (B2, tech-design 8.2) needs the model key; without it the first message gets the
+    # "can't read messages" reply and slash commands still work (B4, 8.5).
     model = llm.LLM(path, llm.make_client()) if os.environ.get("ANTHROPIC_API_KEY") else None
-    intent = bot_intent.Intent(path, model, client)
+    # Proposals and Confirm (B3, tech-design 8.4): write actions become proposals, taps decide.
+    proposals = bot_proposals.Proposals(path, client, users)
+    # Read replies and slash commands (B4, 8.5).
+    holder: list[bot_poller.Poller] = []
+    reads = bot_replies.Reads(path, client, dropped=lambda: holder[0].dropped if holder else 0)
+    intent = bot_intent.Intent(
+        path, model, client, handlers={**proposals.handlers(), **reads.handlers()}, commands=reads
+    )
     stop = asyncio.Event()
-    poller = bot_poller.Poller(path, client, users, on_text=intent.on_text)
+    poller = bot_poller.Poller(
+        path, client, users, on_text=intent.on_text, on_callback=proposals.on_callback
+    )
+    holder.append(poller)
     task = asyncio.create_task(poller.run(stop))
+    # Proposal expiry every 5 minutes beside the poller until the scheduler exists (B3, 6).
+    expiry_task = asyncio.create_task(proposals.run_loop(stop))
     # Alerts every 15 minutes beside the poller until the scheduler exists (A1, 11.2).
     alerts_task = asyncio.create_task(alerts.run_loop(path, client, users, stop))
+    # The Sunday 21:30 cost line, checked every 5 minutes (B7, tech-design 7.3).
+    cost_task = asyncio.create_task(cost_line.run_loop(path, client, users, stop))
     try:
         yield
     finally:
         stop.set()
         task.cancel()  # a long poll can hold for up to 50 s; don't wait it out
         alerts_task.cancel()  # don't wait out a Telegram send; the next start resends
-        for running in (task, alerts_task):
+        expiry_task.cancel()  # expiry is stateless; the next start catches up
+        cost_task.cancel()
+        for running in (task, alerts_task, expiry_task, cost_task):
             try:
                 await running
             except asyncio.CancelledError:
@@ -94,6 +126,7 @@ ROUTE_ROLES: dict[str, frozenset[str]] = {
     "/kitchen/week.json": frozenset({"kitchen"}),
     "/kitchen/photo/{dish_id}": frozenset({"kitchen"}),
     "/kitchen/audio/{dish_id}": frozenset({"kitchen"}),
+    "/kitchen/sw.js": frozenset({"kitchen"}),
     "/events": frozenset({"kitchen"}),
 }
 
@@ -124,9 +157,24 @@ KITCHEN_TEMPLATE = (Path(__file__).parent / "templates" / "kitchen.html").read_t
 )
 KITCHEN_CSP = (
     "default-src 'self'; script-src 'nonce-{nonce}'; style-src 'nonce-{nonce}'; "
-    "img-src 'self'; media-src 'self'; connect-src 'self'; object-src 'none'; "
+    "img-src 'self'; media-src 'self'; connect-src 'self'; worker-src 'self'; object-src 'none'; "
     "base-uri 'none'; frame-ancestors 'none'; form-action 'none'"
 )
+
+# The kitchen's service worker (K3, tech-design 8.3 "Offline cache"). Its scope is /kitchen,
+# wider than its own folder, so it needs Service-Worker-Allowed. The app version in it makes
+# a deploy change its bytes, so the browser installs the new worker.
+KITCHEN_SW = (
+    (Path(__file__).parent / "templates" / "kitchen-sw.js")
+    .read_text(encoding="utf-8")
+    .replace("__APP_VERSION__", __version__)
+)
+KITCHEN_SW_HEADERS = {
+    "Cache-Control": "no-cache",
+    "Service-Worker-Allowed": "/kitchen",
+    "Content-Security-Policy": "default-src 'self'",
+    "X-Content-Type-Options": "nosniff",
+}
 
 # Photos and clips change rarely; the page asks again within the hour.
 MEDIA_CACHE_CONTROL = "private, max-age=3600"
@@ -209,10 +257,34 @@ async def kitchen_not_paired(request: Request, exc: KitchenNotPaired) -> Respons
     return response
 
 
+PROBE_HEADER = "X-Ladle-Probe"
+FLY_PROBE = "fly"  # sent by fly.toml's check: app-only answer (tech-design 11.3)
+
+
 @app.get("/healthz", response_class=PlainTextResponse)
-def healthz() -> str:
-    """Liveness for Fly and the uptime checker; no auth, no data in the body (tech-design 8)."""
-    return "ok"
+def healthz(request: Request) -> Response:
+    """Health for the uptime checker and Fly (tech-design 11.3); fixed text, no auth.
+
+    Fly's probe gets 200 while the process answers. Anyone else gets 503 while the kitchen is
+    offline (alerts.kitchen_offline), or when the database can't be read.
+    """
+    if request.headers.get(PROBE_HEADER) == FLY_PROBE:
+        return PlainTextResponse("ok")
+    try:
+        # Read only: a missing file must stay missing (A3's restore refuses an existing one).
+        uri = f"{Path(request.app.state.db_path).resolve().as_uri()}?mode=ro"
+        conn = sqlite3.connect(uri, uri=True)
+        try:
+            conn.execute("PRAGMA busy_timeout = 5000")
+            offline = alerts.kitchen_offline(conn, clock.now())
+        finally:
+            conn.close()
+    except (sqlite3.Error, OSError, RuntimeError) as exc:
+        log.warning("healthz: database unreadable (%s)", type(exc).__name__)
+        return PlainTextResponse("unavailable", status_code=503)
+    if offline:
+        return PlainTextResponse("kitchen offline", status_code=503)
+    return PlainTextResponse("ok")
 
 
 @app.get("/k/{secret}")
@@ -248,6 +320,12 @@ def kitchen_page() -> Response:
             "X-Content-Type-Options": "nosniff",
         },
     )
+
+
+@app.get("/kitchen/sw.js", dependencies=[Depends(require_kitchen)])
+def kitchen_service_worker() -> Response:
+    """The kitchen's offline cache worker (K3, tech-design 8.3); no plan data in it."""
+    return Response(KITCHEN_SW, media_type="text/javascript", headers=KITCHEN_SW_HEADERS)
 
 
 def _kitchen_conn(request: Request) -> sqlite3.Connection:

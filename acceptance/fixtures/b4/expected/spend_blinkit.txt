@@ -1,0 +1,29 @@
+Spend Dec 2026 by category (Blinkit)
+dairy  ₹101.00
+other  ₹40.00
+veg  ₹30.00
+Total  ₹171.00
+Sources: Blinkit
+
+Spend Dec 2026 by store (Blinkit)
+Store B  ₹131.00
+unknown  ₹40.00
+Total  ₹171.00
+Sources: Blinkit
+
+Spend Nov 2026 by category (Blinkit)
+veg  ₹77.00
+Total  ₹77.00
+Sources: Blinkit
+
+Spend Nov 2026 by store (Blinkit)
+Store B  ₹77.00
+Total  ₹77.00
+Sources: Blinkit
+
+Orders (Blinkit)
+#10 Sat 12 Dec unknown ₹40.00
+#3 Sat 12 Dec Store B ₹45.00
+#2 Wed 9 Dec Store B ₹86.00
+#7 Sat 28 Nov Store B ₹77.00
+Send /bill <number> to see its lines.

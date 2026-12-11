@@ -60,12 +60,19 @@ def window(today: date) -> list[date]:
 
 def resolve(kind: Kind, stored: str | None) -> Path | None:
     """The file a stored photo or clip path names, or None when it counts as missing."""
+    if not stored:  # no media folder needed (nor LADLE_DB_PATH) for a dish without media
+        return None
+    return resolve_in(media_dir(), kind, stored)
+
+
+def resolve_in(media: Path, kind: Kind, stored: str | None) -> Path | None:
+    """`resolve` against a given media folder (K4's clip maker is handed its folder)."""
     if not stored:
         return None
     relative = Path(stored)
     if relative.is_absolute() or relative.suffix.lower() not in MEDIA_TYPES[kind]:
         return None
-    folder = (media_dir() / FOLDERS[kind]).resolve()
+    folder = (media / FOLDERS[kind]).resolve()
     try:
         target = (folder / relative).resolve(strict=True)
     except (OSError, RuntimeError):  # missing, or a link loop

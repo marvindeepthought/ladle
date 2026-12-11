@@ -1,0 +1,4 @@
+Purchase #11: Veg Stall A, no date, veg bill
+1. beans 0.25 kg ₹20.00
+Total ₹20.00
+Not counted in spend (extracted)

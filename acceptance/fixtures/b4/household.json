@@ -1,0 +1,88 @@
+{
+  "_about": "Synthetic household for the B4 acceptance tests (issue #33). Today is Tue 15 Dec 2026 IST. Dish, store and item names are invented; amounts are made up.",
+  "items": [
+    {"item": "quillberry", "category": "veg", "shelf_days": 4, "perishable": 1, "always_stocked": 0},
+    {"item": "driftseed", "category": "veg", "shelf_days": 5, "perishable": 1, "always_stocked": 0},
+    {"item": "moonpetal", "category": "veg", "shelf_days": 10, "perishable": 0, "always_stocked": 0},
+    {"item": "sunroot", "category": "veg", "shelf_days": 10, "perishable": 0, "always_stocked": 0},
+    {"item": "tomato", "category": "veg", "shelf_days": 6, "perishable": 1, "always_stocked": 0},
+    {"item": "spinach", "category": "veg", "shelf_days": 2, "perishable": 1, "always_stocked": 0},
+    {"item": "toor dal", "category": "staple", "shelf_days": null, "perishable": 0, "always_stocked": 1},
+    {"item": "rice", "category": "staple", "shelf_days": null, "perishable": 0, "always_stocked": 1},
+    {"item": "oil", "category": "staple", "shelf_days": null, "perishable": 0, "always_stocked": 1}
+  ],
+  "dishes": [
+    {"id": 1, "name_en": "Quillberry Kootu", "name_ta": "குயில்பழ கூட்டு", "slots": ["lunch", "dinner"], "main_items": ["quillberry", "toor dal"], "side": 0},
+    {"id": 2, "name_en": "Driftseed Poriyal", "name_ta": "மிதவிதை பொரியல்", "slots": ["lunch", "dinner"], "main_items": ["driftseed"], "side": 1},
+    {"id": 3, "name_en": "Moonpetal Rasam", "name_ta": "நிலவிதழ் ரசம்", "slots": ["dinner"], "main_items": ["moonpetal", "tomato"], "side": 0},
+    {"id": 4, "name_en": "Sunroot Sambar", "name_ta": "சூரியவேர் சாம்பார்", "slots": ["lunch", "dinner"], "main_items": ["sunroot", "toor dal"], "side": 0}
+  ],
+  "plans": [
+    {"version": 1, "created_at": "2026-12-13T15:30:00+00:00", "job": "week_plan", "inputs": {}}
+  ],
+  "meals": [
+    {"date": "2026-12-14", "slot": "lunch", "position": 0, "dish_id": 4, "plan_version": 1, "status": "planned"},
+    {"date": "2026-12-15", "slot": "lunch", "position": 0, "dish_id": 1, "plan_version": 1, "status": "planned"},
+    {"date": "2026-12-15", "slot": "lunch", "position": 1, "dish_id": 2, "plan_version": 1, "status": "planned"},
+    {"date": "2026-12-15", "slot": "dinner", "position": 0, "dish_id": 3, "plan_version": 1, "status": "planned"},
+    {"date": "2026-12-16", "slot": "lunch", "position": 0, "dish_id": 4, "plan_version": 1, "status": "planned"},
+    {"date": "2026-12-16", "slot": "dinner", "position": 0, "dish_id": 1, "plan_version": 1, "status": "skipped"},
+    {"date": "2026-12-17", "slot": "dinner", "position": 0, "dish_id": 3, "plan_version": 1, "status": "changed"},
+    {"date": "2026-12-18", "slot": "lunch", "position": 0, "dish_id": 1, "plan_version": 1, "status": "skipped"},
+    {"date": "2026-12-19", "slot": "lunch", "position": 0, "dish_id": 4, "plan_version": 1, "status": "planned"},
+    {"date": "2026-12-19", "slot": "dinner", "position": 0, "dish_id": 3, "plan_version": 1, "status": "planned"},
+    {"date": "2026-12-21", "slot": "lunch", "position": 0, "dish_id": 1, "plan_version": 1, "status": "planned"},
+    {"date": "2026-12-21", "slot": "dinner", "position": 0, "dish_id": 4, "plan_version": 1, "status": "planned"}
+  ],
+  "days": [
+    {"date": "2026-12-18", "skipped_reason": "guests"}
+  ],
+  "pantry_items": [
+    {"item": "quillberry", "qty": 1, "unit": "kg", "bought_on": "2026-12-13", "expires_on": "2026-12-17", "status": "in_stock"},
+    {"item": "moonpetal", "qty": 1, "unit": "kg", "bought_on": "2026-12-13", "expires_on": "2026-12-30", "status": "in_stock"},
+    {"item": "tomato", "qty": 1, "unit": "kg", "bought_on": "2026-12-13", "expires_on": null, "status": "in_stock"},
+    {"item": "sunroot", "qty": 1, "unit": "kg", "bought_on": "2026-12-06", "expires_on": "2026-12-30", "status": "used"}
+  ],
+  "usual_haul": [
+    {"item": "tomato", "qty": 1.0, "unit": "kg"},
+    {"item": "spinach", "qty": 0.5, "unit": "kg"},
+    {"item": "sunroot", "qty": 2.0, "unit": "kg"},
+    {"item": "rice", "qty": 5.0, "unit": "kg"}
+  ],
+  "notes": [
+    {"id": 1, "text": "oil is out", "type": "item_out", "payload": {"item": "oil"}, "effective_from": "2026-12-14", "expires_on": null, "created_by_role": "k"},
+    {"id": 2, "text": "moonpetal is out", "type": "item_out", "payload": {"item": "moonpetal"}, "effective_from": "2026-12-14", "expires_on": null, "created_by_role": "w"},
+    {"id": 3, "text": "guests on Friday", "type": "other", "payload": {}, "effective_from": null, "expires_on": "2026-12-19", "created_by_role": "w"},
+    {"id": 4, "text": "no sunroot", "type": "exclude_item", "payload": {"item": "sunroot", "cancelled_on": "2026-12-14"}, "effective_from": null, "expires_on": null, "created_by_role": "k"},
+    {"id": 5, "text": "no driftseed", "type": "exclude_item", "payload": {"item": "driftseed"}, "effective_from": null, "expires_on": "2026-12-14", "created_by_role": "k"},
+    {"id": 6, "text": "no rasam from Wednesday", "type": "exclude_dish", "payload": {"dish_id": 3}, "effective_from": "2026-12-16", "expires_on": null, "created_by_role": "w"}
+  ],
+  "purchases": [
+    {"id": 1, "source": "photo", "store": "Veg Stall A", "purchased_on": "2026-12-06", "state": "applied", "deleted": 0},
+    {"id": 2, "source": "blinkit", "store": "Store B", "purchased_on": "2026-12-09", "state": "valid", "deleted": 0},
+    {"id": 3, "source": "blinkit", "store": "Store B", "purchased_on": "2026-12-12", "state": "applied", "deleted": 0},
+    {"id": 4, "source": "instamart", "store": "Store C", "purchased_on": "2026-12-03", "state": "valid", "deleted": 0},
+    {"id": 5, "source": "blinkit", "store": "Store B", "purchased_on": "2026-12-10", "state": "invalid", "deleted": 0},
+    {"id": 6, "source": "blinkit", "store": "Store B", "purchased_on": "2026-12-11", "state": "valid", "deleted": 1},
+    {"id": 7, "source": "blinkit", "store": "Store B", "purchased_on": "2026-11-28", "state": "applied", "deleted": 0},
+    {"id": 8, "source": "note", "store": null, "purchased_on": "2026-12-12", "state": "applied", "deleted": 0},
+    {"id": 9, "source": "blinkit", "store": "Store B", "purchased_on": "2026-10-20", "state": "valid", "deleted": 0},
+    {"id": 10, "source": "blinkit", "store": "", "purchased_on": "2026-12-12", "state": "valid", "deleted": 0},
+    {"id": 11, "source": "photo", "store": "Veg Stall A", "purchased_on": null, "state": "extracted", "deleted": 0}
+  ],
+  "purchase_lines": [
+    {"id": 1, "purchase_id": 1, "raw_name": "TOMATO LOCAL", "item": "tomato", "qty": 1, "unit": "kg", "price": 40.00, "category": "veg"},
+    {"id": 2, "purchase_id": 1, "raw_name": "SUNROOT", "item": "sunroot", "qty": 0.5, "unit": "kg", "price": 35.50, "category": "veg"},
+    {"id": 3, "purchase_id": 2, "raw_name": "MILK 1L", "item": "milk", "qty": 2, "unit": "pc", "price": 56.00, "category": "dairy"},
+    {"id": 4, "purchase_id": 2, "raw_name": "CARROT 500G", "item": "carrot", "qty": 1, "unit": "pc", "price": 30.00, "category": "veg"},
+    {"id": 5, "purchase_id": 3, "raw_name": "CURD 400G", "item": "curd", "qty": 1, "unit": "pc", "price": 45.00, "category": "dairy"},
+    {"id": 6, "purchase_id": 4, "raw_name": "APPLE 1KG", "item": "apple", "qty": 1, "unit": "kg", "price": 120.25, "category": "fruit"},
+    {"id": 7, "purchase_id": 5, "raw_name": "PANEER 200G", "item": null, "qty": 1, "unit": "pc", "price": 400.00, "category": "dairy"},
+    {"id": 8, "purchase_id": 6, "raw_name": "GHEE", "item": "ghee", "qty": 1, "unit": "pc", "price": 900.00, "category": "dairy"},
+    {"id": 9, "purchase_id": 7, "raw_name": "ONION", "item": "onion", "qty": 1, "unit": "kg", "price": 77.00, "category": "veg"},
+    {"id": 10, "purchase_id": 8, "raw_name": "coriander", "item": "coriander", "qty": null, "unit": null, "price": 10.00, "category": "veg"},
+    {"id": 11, "purchase_id": 9, "raw_name": "GRAPES", "item": "grapes", "qty": 1, "unit": "kg", "price": 500.00, "category": "fruit"},
+    {"id": 12, "purchase_id": 10, "raw_name": "BREAD", "item": "bread", "qty": 1, "unit": "pc", "price": 40.00, "category": null},
+    {"id": 13, "purchase_id": 11, "raw_name": "BEANS", "item": "beans", "qty": 0.25, "unit": "kg", "price": 20.00, "category": "veg"}
+  ]
+}

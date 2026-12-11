@@ -266,7 +266,8 @@ def _parse_date(value: str) -> date:
         raise Rejected("bad_fields") from None
 
 
-def _in_window(spec: ActionSpec, d: date, today: date) -> bool:
+def in_window(spec: ActionSpec, d: date, today: date) -> bool:
+    """Whether `d` is in the action's date window for `today` (8.2 Date window)."""
     start, end = window_start(today), today + timedelta(days=7)
     if spec.window == "ahead":
         ok = today <= d <= end
@@ -343,7 +344,7 @@ def validate(conn: sqlite3.Connection, raw: Any, *, today: date) -> Choice:
     for key in DATE_FIELDS & set(values):
         values[key] = _parse_date(values[key])
     for key in DATE_FIELDS & set(values):
-        if not _in_window(spec, values[key], today):
+        if not in_window(spec, values[key], today):
             raise Rejected("date_window")
     if name == "show_plan" and values["from_date"] > values["to_date"]:
         raise Rejected("date_window")

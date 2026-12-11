@@ -33,6 +33,9 @@ primary_region = "sin"
     interval = "30s"
     timeout = "5s"
     grace_period = "10s"
+    # App-only answer: a stale kitchen heartbeat must not fail Fly's check (tech-design 11.3).
+    [http_service.checks.headers]
+      X-Ladle-Probe = "fly"
 
 [[vm]]
   size = "shared-cpu-1x"
