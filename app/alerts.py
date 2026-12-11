@@ -63,6 +63,7 @@ PURPOSE_CHECK_FROM_DAY = 7
 PURPOSE_FACTOR = 2.0
 BOT_LOOP_LIMIT = 50
 BOT_RUN_KIND = "bot_message"
+BOT_LOOP_GUARD_ACTION = "loop_guard"  # bot_message action when B4's guard refuses
 CAPTURE_DUE = time(9, 0)  # Monday
 
 # Monthly estimate per group, USD (cost-estimate.md table), and the purposes in each group.
@@ -96,7 +97,7 @@ _FIXED_MESSAGES: Mapping[str, str] = MappingProxyType(
         COST_50: f"Cost: model spend this month passed 50% of the ${llm.MONTH_CAP_USD:g} cap.",
         COST_80: f"Cost: model spend this month passed 80% of the ${llm.MONTH_CAP_USD:g} cap.",
         SPEND_LIMIT: "Spend limit hit: the model API refused a call for a spend limit.",
-        BOT_LOOP: f"Bot loop: more than {BOT_LOOP_LIMIT} bot model calls in an hour.",
+        BOT_LOOP: f"Bot loop: {BOT_LOOP_LIMIT} bot model calls in an hour; model calls stopped.",
         CAPTURE_MISSING: "Capture didn't run: no capture run in the last week.",
     }
 )
@@ -308,6 +309,19 @@ def _newest_heartbeat(conn: sqlite3.Connection) -> tuple[datetime, int] | None:
     return at, int(row[1] or 0)
 
 
+def kitchen_offline(conn: sqlite3.Connection, now_utc: datetime) -> bool:
+    """The `kitchen_offline` raise condition (11.2); /healthz answers 503 on it (11.3).
+
+    True when the IST time is 10:00 to 21:00, a heartbeat was ever stored, and the newest one
+    by `server_ts` is 2 hours old or more. Read only.
+    """
+    newest = _newest_heartbeat(conn)
+    if newest is None:
+        return False
+    in_window = KITCHEN_WINDOW[0] <= now_utc.astimezone(clock.IST).time() <= KITCHEN_WINDOW[1]
+    return in_window and now_utc - newest[0] >= KITCHEN_OFFLINE_AFTER
+
+
 def _kitchen(conn: sqlite3.Connection, now_utc: datetime, now_ist: datetime) -> None:
     newest = _newest_heartbeat(conn)
     if newest is None:
@@ -315,10 +329,9 @@ def _kitchen(conn: sqlite3.Connection, now_utc: datetime, now_ist: datetime) -> 
         clear_alert(conn, KITCHEN_STALE)
         return
     at, cache_age_s = newest
-    old = now_utc - at >= KITCHEN_OFFLINE_AFTER
-    if not old:
+    if now_utc - at < KITCHEN_OFFLINE_AFTER:
         clear_alert(conn, KITCHEN_OFFLINE)
-    elif KITCHEN_WINDOW[0] <= now_ist.time() <= KITCHEN_WINDOW[1]:
+    elif kitchen_offline(conn, now_utc):
         raise_alert(conn, KITCHEN_OFFLINE, _FIXED_MESSAGES[KITCHEN_OFFLINE])
     _set(conn, KITCHEN_STALE, cache_age_s > KITCHEN_STALE_S, _FIXED_MESSAGES[KITCHEN_STALE])
 
@@ -370,11 +383,26 @@ def bot_calls_last_hour(conn: sqlite3.Connection, now: datetime | None = None) -
     return int(row[0])
 
 
+def fixed_message(kind: str) -> str:
+    """The fixed alert text for a kind without a variable part (B4's loop guard uses it)."""
+    return _FIXED_MESSAGES[kind]
+
+
+def _guard_refused_last_hour(conn: sqlite3.Connection, now_utc: datetime) -> bool:
+    """B4's loop guard refused a message in the last 60 minutes (tech-design 8.5, 11.2)."""
+    row = conn.execute(
+        "SELECT 1 FROM events WHERE type = 'bot_message' AND server_ts > ? "
+        "AND json_extract(payload, '$.action') = ? LIMIT 1",
+        (_stamp(now_utc - timedelta(hours=1)), BOT_LOOP_GUARD_ACTION),
+    ).fetchone()
+    return row is not None
+
+
 def _bot_loop(conn: sqlite3.Connection, now_utc: datetime) -> None:
     count = bot_calls_last_hour(conn, now_utc)
     if count > BOT_LOOP_LIMIT:
         raise_alert(conn, BOT_LOOP, _FIXED_MESSAGES[BOT_LOOP])
-    else:
+    elif not _guard_refused_last_hour(conn, now_utc):
         clear_alert(conn, BOT_LOOP)
 
 
