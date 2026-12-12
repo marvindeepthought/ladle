@@ -106,7 +106,7 @@ def test_messages_hold_no_exception_text(db_path: Path) -> None:
     assert message == "Job failed: unit (ValueError)."
 
 
-def test_run_loop_checks_sends_and_stops(db_path: Path) -> None:
+def test_run_loop_sends_and_stops(db_path: Path) -> None:
     users = bot_poller.load_users(USERS_RAW)
     client = Fake()
     with clock.frozen(datetime(2026, 12, 16, 11, 0, tzinfo=IST)):
