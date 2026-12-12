@@ -110,6 +110,8 @@ class Step:
     score_case: Callable[[Case, Any], Mapping[str, bool | None]]
     # E2: called on every case (held out included) before anything is sent; ValueError refuses.
     check_case: Callable[[Case], None] | None = None
+    # E1 tuning: codes per case for the report (16.7 "Case codes"); never free text.
+    case_codes: Callable[[Case, Any], Mapping[str, str]] | None = None
 
 
 # --- week_plan (P2, tech-design 6.5 and 16.7) -----------------------------------------------
@@ -630,6 +632,8 @@ def _intent_case(call: CaseCall, case: Case) -> dict[str, Any]:
                 tool_choice={"type": "auto"},
             )
             blocks, stop = bot_intent.tool_blocks(result.message)
+            first: Any = None
+            rejected = "none"
             try:
                 first, _rest = bot_intent.read_reply(blocks, stop)
                 choice = bot_actions.validate(conn, first, today=today)
@@ -639,8 +643,10 @@ def _intent_case(call: CaseCall, case: Case) -> dict[str, Any]:
                     for k, v in choice.fields.items()
                     if k not in INTENT_FREE_TEXT
                 }
-            except bot_actions.Rejected:
+            except bot_actions.Rejected as exc:
                 got_action, got_fields = "unclear", {}  # prod asks a clarify question
+                rejected = exc.reason
+            chose, wrong = _first_codes(conn, first, want_fields)
         finally:
             conn.close()
     return {
@@ -649,7 +655,35 @@ def _intent_case(call: CaseCall, case: Case) -> dict[str, Any]:
         "action": got_action,
         "fields": got_fields,
         "keyword": keyword_action(text),
+        "codes": {"chose": chose, "rejected": rejected, "wrong_fields": wrong},
     }
+
+
+def _first_codes(
+    conn: sqlite3.Connection, first: Any, want_fields: Mapping[str, Any]
+) -> tuple[str, str]:
+    """`chose` and `wrong_fields` (16.7 case codes) from the model's first choose_action,
+    whatever its action and whether or not validate took it."""
+    if not isinstance(first, Mapping):
+        return "none", "none"
+    named = first.get("action")
+    named = named.strip().lower() if isinstance(named, str) else None
+    chose = named if isinstance(named, str) and named in bot_actions.ACTIONS else "invalid"
+    scored = [k for keys in INTENT_FIELD_METRICS.values() for k in keys if k in want_fields]
+    wrong = []
+    for key in scored:
+        value = first.get(key)
+        try:
+            got = None if value in (None, "", 0) else _norm_field(conn, key, value)
+        except (ValueError, TypeError):
+            got = None
+        if got != want_fields[key]:
+            wrong.append(key)
+    return chose, "+".join(sorted(wrong)) or "none"
+
+
+def _intent_codes(case: Case, output: Any) -> Mapping[str, str]:
+    return {**output["codes"], "keyword": output["keyword"]}
 
 
 def _intent_score(case: Case, output: Any) -> Mapping[str, bool | None]:
@@ -683,6 +717,7 @@ BOT_INTENT = Step(
     metrics=INTENT_METRICS,
     run_case=_intent_case,
     score_case=_intent_score,
+    case_codes=_intent_codes,
 )
 
 
@@ -862,6 +897,20 @@ STEPS: Mapping[str, Step] = {
     BOT_INTENT.name: BOT_INTENT,
     BILL_EXTRACTION.name: BILL_EXTRACTION,
 }
+
+
+_CODE = re.compile(r"[a-z0-9_+]{1,60}")
+
+
+def safe_codes(raw: Mapping[str, str]) -> dict[str, str]:
+    """Case codes as the report may hold them (16.7): a name outside the pattern is dropped,
+    a value outside it becomes `other`, so no free text reaches the report."""
+    out: dict[str, str] = {}
+    for name, value in raw.items():
+        if isinstance(name, str) and _CODE.fullmatch(name):
+            ok = isinstance(value, str) and _CODE.fullmatch(value)
+            out[name] = value if ok else "other"
+    return out
 
 
 class Refused(Exception):
@@ -1157,11 +1206,15 @@ def _execute(plan: Plan, client: Any, held_out: bool, now: Callable[[], datetime
     not_run: list[str] = []
     errors: dict[str, str] = {}
     passes: dict[str, dict[str, bool | None]] = {}
+    case_codes: dict[str, dict[str, str]] = {}
     stopped: str | None = None
     try:
         for index, case in enumerate(cases):
+            codes: dict[str, str] | None = None
             try:
                 output = step.run_case(call, case)
+                if step.case_codes is not None:
+                    codes = safe_codes(step.case_codes(case, output))
                 result = step.score_case(case, output)
                 if set(result) != set(step.metrics):
                     raise ValueError("score_case returned other metrics than the step declares")
@@ -1176,12 +1229,15 @@ def _execute(plan: Plan, client: Any, held_out: bool, now: Callable[[], datetime
             except Exception as exc:  # a case error fails that case on every metric; go on
                 errors[case.id] = type(exc).__name__
                 outcome = dict.fromkeys(step.metrics, False)
+                codes = safe_codes({"error": type(exc).__name__.lower()})
             if call.stopped:  # also when the step caught CapExceeded and fell back
                 stopped = call.stopped
                 errors.pop(case.id, None)
                 not_run = [c.id for c in cases[index:]]
                 break
             passes[case.id] = outcome
+            if step.case_codes is not None:
+                case_codes[case.id] = codes or {}
             ran.append(case)
     except BaseException:
         llm.end_run(llm_run_id, "interrupted")
@@ -1242,6 +1298,8 @@ def _execute(plan: Plan, client: Any, held_out: bool, now: Callable[[], datetime
         "started_at": _stamp(started),
         "ended_at": _stamp(ended),
     }
+    if step.case_codes is not None:
+        report["case_codes"] = case_codes
     path = plan.out_dir / f"{run_id}.json"
     path.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
 
