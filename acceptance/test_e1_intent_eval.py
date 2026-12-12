@@ -62,6 +62,13 @@ Case codes (16.7 "Case codes (E1 tuning, 12 Dec)"), test-author choices:
   The keyword code is `run.keyword_action` on the case text (t17: the full or the cut text).
 - A second run (`VARIANT_REPLIES`) covers `invalid` (an action name not in 8.2), an action
   name in other casing (`chose` is the 8.2 name) and several wrong fields joined by `+`.
+- `bad_field` (16.7 and 8.2 `Rejected.field`, 12 Dec): a third run (`BAD_FIELD_REPLIES`) has
+  validate refuse one tuning case per kind: an unknown dish (`dish`), an unknown note
+  (`note_id`), a set field the action doesn't take (that field), an enum value outside the enum
+  (that field) and an extra key (`keys`). A refusal while reading the reply (no tool call,
+  refusal stop) and `unknown_action` give `none`. A date outside the window names `date`.
+- The call's max_tokens is bot_intent's 2,000 (7.1, his card 12 Dec), so the cap test's figures
+  use a $0.0218 estimate per call.
 
 Every model call goes to a fake; no key is read and no network is used (the H7 plugin would
 fail the run). Dishes, notes, bills and phrasings are synthetic.
@@ -128,6 +135,7 @@ TUNING_IDS = [i for i in ALL_IDS if i not in HELD_OUT_IDS]
 ERROR_IDS = ("t14", "t15", "t16")  # label errors: each a ValueError case error
 CUT_ID = "t17"
 MAX_TEXT_CHARS = 1000  # poller.MAX_TEXT_CHARS (8.1)
+BOT_INTENT_MAX_TOKENS = 2000  # llm.PURPOSES bot_intent (tech-design 7.1; was 1,000 until 12 Dec)
 PAST_CUT_MARKER = "E1PASTCUT"
 
 CASE_TEXT_MARKER = "E1CASETEXT"
@@ -623,6 +631,10 @@ def test_B9_one_prod_shaped_call_per_case_and_held_out_never_sent(e1: E1) -> Non
             "B9: the system prompt must be app/prompts/bot_intent.md, the prompt prod uses"
         )
         assert len(request["messages"]) == 1, "B9: one user message per case, as in prod"
+        assert request.get("max_tokens") == BOT_INTENT_MAX_TOKENS, (
+            f"B9: the call must use bot_intent's max_tokens of {BOT_INTENT_MAX_TOKENS:,} "
+            f"(tech-design 7.1, his card 12 Dec); got {request.get('max_tokens')!r}"
+        )
 
     report = outcome.report
     assert report is not None
@@ -897,14 +909,18 @@ def test_B9_case_codes_keep_only_safe_codes_and_name_case_errors(e1: E1) -> None
 
 
 def test_B9_case_codes_leave_out_cases_not_run(e1: E1) -> None:
-    # bot_intent's estimate per call is 900 * $2/MTok + 1,000 * $10/MTok = $0.0118 and a call
-    # costs $0.003 (120 tokens out), so under $0.012 the first call fits and the second does not.
+    # bot_intent's estimate per call is 900 * $2/MTok + 2,000 * $10/MTok = $0.0218 (max_tokens
+    # 2,000, tech-design 7.1, 12 Dec) and a call costs $0.003 (120 tokens out), so under $0.022
+    # the first call fits and the second ($0.003 + $0.0218) does not.
     step = _toy_step(e1, call_model=True)
-    outcome = e1.main("--cap", "0.012", client=FakeClient(), steps={STEP: step})
+    outcome = e1.main("--cap", "0.022", client=FakeClient(), steps={STEP: step})
     assert outcome.code == 3, f"B9: the capped toy run should stop with exit 3: {outcome.err}"
     report = outcome.report
     assert report is not None
-    assert report["case_ids"] == ["t01"], "B9 test setup: only t01 should fit under the cap"
+    assert report["case_ids"] == ["t01"], (
+        "B9: only t01 fits under the cap when each call reserves bot_intent's max_tokens of "
+        "2,000 (7.1)"
+    )
     _assert_codes_shape(report, ["t01"])
 
 
@@ -929,6 +945,10 @@ CODES: dict[str, tuple[str | set[str], str, str]] = {
     "t13": ({NONE, "show_shopping_list"}, "refusal", NONE),
     "t17": ("help", NONE, NONE),
 }
+
+# bad_field (16.7, 12 Dec): Rejected.field when validate refused the first choice, else none.
+# Only t07 is refused by validate in MODEL_REPLIES (t06 and t13 are refused reading the reply).
+BAD_FIELD: dict[str, str] = {"t07": "date"}
 
 VARIANT_REPLIES = dict(MODEL_REPLIES)
 VARIANT_REPLIES.update(
@@ -957,11 +977,62 @@ VARIANT_CODES.update(
 )
 
 
+# Each kind of validate refusal, one per tuning case (8.2 Validation, `Rejected.field`): the
+# label stays as in the fixture, so wrong_fields is worked out against it as above.
+BAD_FIELD_REPLIES = dict(MODEL_REPLIES)
+BAD_FIELD_REPLIES.update(
+    {
+        # unknown_ref on dish: the name is no active dish; as a field it differs from the label.
+        "t03": (
+            [tool_use(raw("swap_meal", date="2026-12-18", slot="lunch", dish="Sunleaf kurma"))],
+            "tool_use",
+        ),
+        # bad_fields: a set field skip_day doesn't take (the label, out_of_scope, has no fields).
+        "t05": ([tool_use(raw("skip_day", date="2026-12-19", slot="lunch"))], "tool_use"),
+        # unknown_ref on note_id: no such open note (note_id is not a scored label field).
+        "t08": ([tool_use(raw("cancel_note", note_id=4242))], "tool_use"),
+        # bad_fields: a status outside the enum (status is not a scored label field).
+        "t10": (
+            [
+                tool_use(
+                    raw(
+                        "set_meal_status",
+                        date="2026-12-15",
+                        slot="lunch",
+                        status="eaten",
+                        actual_dish="Tomato rice",
+                    )
+                )
+            ],
+            "tool_use",
+        ),
+        # bad_fields: the key set itself is wrong (an extra key) -> `keys`.
+        "t11": (
+            [tool_use({**raw("add_note", note_type="exclude_item", item="beans"), "force": True})],
+            "tool_use",
+        ),
+    }
+)
+BAD_FIELD_CODES = dict(CODES)
+BAD_FIELD_CODES.update(
+    {
+        "t03": ("swap_meal", "unknown_ref", "dish"),
+        "t05": ("skip_day", "bad_fields", NONE),
+        "t08": ("cancel_note", "unknown_ref", NONE),
+        "t10": ("set_meal_status", "bad_fields", NONE),
+        "t11": ("add_note", "bad_fields", NONE),
+    }
+)
+BAD_FIELD_VARIANT = {**BAD_FIELD, "t03": "dish", "t05": "slot", "t08": "note_id"}
+BAD_FIELD_VARIANT.update({"t10": "status", "t11": "keys"})
+
+
 def _assert_bot_intent_codes(
     e1: E1,
     report: dict[str, Any],
     ids: list[str],
     table: dict[str, tuple[str | set[str], str, str]],
+    bad_field: dict[str, str] = BAD_FIELD,
 ) -> None:
     codes = _assert_codes_shape(report, ids)
     for case_id in ids:
@@ -972,9 +1043,14 @@ def _assert_bot_intent_codes(
                 f"got {got}"
             )
             continue
-        assert set(got) == {"chose", "rejected", "wrong_fields", "keyword"}, (
-            f"B9: bot_intent codes are chose, rejected, wrong_fields and keyword; case "
-            f"{case_id} has {sorted(got)}"
+        assert set(got) == {"chose", "rejected", "wrong_fields", "keyword", "bad_field"}, (
+            f"B9: bot_intent codes are chose, rejected, wrong_fields, keyword and bad_field; "
+            f"case {case_id} has {sorted(got)}"
+        )
+        want_field = bad_field.get(case_id, NONE)
+        assert got["bad_field"] == want_field, (
+            f"B9: case {case_id} bad_field={got['bad_field']!r}, 16.7 gives {want_field!r} "
+            "(Rejected.field when validate refused the first choice, else none)"
         )
         chose, rejected, wrong = table[case_id]
         allowed = chose if isinstance(chose, set) else {chose}
@@ -1013,3 +1089,18 @@ def test_B9_bot_intent_case_codes_name_invalid_actions_and_join_wrong_fields(e1:
     _assert_bot_intent_codes(e1, outcome.report, TUNING_IDS, VARIANT_CODES)
     dumped = json.dumps(outcome.report, ensure_ascii=False)
     assert "book_taxi" not in dumped, "B9: an action name the model made up reached the report"
+
+
+def test_B9_bot_intent_case_codes_name_the_field_validate_refused(e1: E1) -> None:
+    """16.7 bad_field: Rejected.field (8.2) for bad_fields and unknown_ref, `keys` for a wrong
+    key set; none for every case validate did not refuse (an unknown action included)."""
+    outcome = e1.main(client=FakeClient(BAD_FIELD_REPLIES))
+    assert outcome.code == 0, f"B9: the run did not complete: {outcome.err}"
+    assert outcome.report is not None
+    _assert_bot_intent_codes(
+        e1, outcome.report, TUNING_IDS, BAD_FIELD_CODES, bad_field=BAD_FIELD_VARIANT
+    )
+    dumped = json.dumps(outcome.report, ensure_ascii=False)
+    assert "Sunleaf" not in dumped and "eaten" not in dumped, (
+        "B9: a value the model gave reached the report through bad_field"
+    )

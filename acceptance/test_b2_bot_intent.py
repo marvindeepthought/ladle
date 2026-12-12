@@ -36,6 +36,10 @@ Test-author choices where the contract is open (stated so a reviewer can check t
   `bot_messages`, `bot_offset` and `schema_migrations` is the same before and after.
 - show_plan with from_date after to_date is taken to be `date_window` (it is in the date-window
   paragraph); a string over 200 characters is taken to be `bad_fields`.
+- `Rejected.field` (8.2, E1 tuning, 12 Dec): a missing key or an extra key is a wrong key set
+  (`keys`); a null or empty required field, a set field the action doesn't take, a wrong type or
+  enum value names that field; a reversed show_plan range may name either date; a bill line on
+  an unknown bill names `bill_id`; an unknown action has None.
 
 Every model and Telegram call goes to a fake that records calls; no network (the H7 plugin would
 fail the run). Dish names, IDs and texts below are synthetic.
@@ -598,6 +602,77 @@ def test_B5_validate_rejects_with_reason(env: Env, case: str) -> None:
     with env.connect() as conn, pytest.raises(env.actions_mod.Rejected) as caught:
         env.actions_mod.validate(conn, dict(payload), today=TODAY)
     assert reason_of(caught.value) == expected
+
+
+# 8.2 Validation (E1 tuning, 12 Dec): `Rejected.field` names the choose_action field that failed
+# for bad_fields, date_window and unknown_ref (`keys` when the key set itself is wrong), else
+# None. A set means the contract leaves the choice among those fields open.
+REJECT_FIELDS: dict[str, str | set[str] | None] = {
+    "unknown_action": None,
+    "action_null": None,
+    "action_not_text": None,
+    "extra_key": "keys",
+    "field_action_does_not_take": "slot",
+    "read_action_with_field": "date",
+    "missing_required_null": "slot",
+    "missing_required_empty": "date",
+    "missing_key": "keys",
+    "slot_enum": "slot",
+    "date_not_text": "date",
+    "date_not_iso": "date",
+    "group_by_enum": "group_by",
+    "month_format": "month",
+    "answer_enum": "answer",
+    "status_enum": "status",
+    "note_type_enum": "note_type",
+    "exclude_dish_needs_dish": "dish",
+    "use_soon_needs_item": "item",
+    "item_bought_needs_price": "price",
+    "event_needs_date": "date",
+    "unclear_needs_question": "question",
+    "string_over_200": "reason",
+    "skip_day_today_plus_8": "date",
+    "skip_day_sunday": "date",
+    "skip_day_yesterday": "date",
+    "unskip_day_past": "date",
+    "swap_meal_yesterday": "date",
+    "swap_meal_sunday": "date",
+    "skip_meal_today_plus_8": "date",
+    "unskip_meal_sunday": "date",
+    "set_meal_status_future": "date",
+    "set_meal_status_before_window": "date",
+    "set_meal_status_sunday": "date",
+    "told_cook_future": "date",
+    "told_cook_before_window": "date",
+    "show_plan_before_window": "from_date",
+    "show_plan_after_window": "to_date",
+    "show_plan_reversed": {"from_date", "to_date"},
+    "show_spend_12_months_back": "month",
+    "show_spend_next_month": "month",
+    "add_note_date_past_window": "date",
+    "unknown_dish": "dish",
+    "inactive_dish": "dish",
+    "unknown_actual_dish": "actual_dish",
+    "unknown_note": "note_id",
+    "unknown_bill_discard": "bill_id",
+    "unknown_bill_save": "bill_id",
+    "unknown_bill_line": "bill_id",
+}
+
+
+@pytest.mark.parametrize("case", sorted(REJECT_CASES))
+def test_B5_rejected_names_the_failed_field(env: Env, case: str) -> None:
+    payload, expected_reason = REJECT_CASES[case]
+    with env.connect() as conn, pytest.raises(env.actions_mod.Rejected) as caught:
+        env.actions_mod.validate(conn, dict(payload), today=TODAY)
+    assert reason_of(caught.value) == expected_reason
+    assert hasattr(caught.value, "field"), "8.2: Rejected carries `field` (E1 tuning, 12 Dec)"
+    got = caught.value.field
+    want = REJECT_FIELDS[case]
+    if isinstance(want, set):
+        assert got in want, f"8.2: Rejected.field for {case} is {got!r}, expected one of {want}"
+    else:
+        assert got == want, f"8.2: Rejected.field for {case} is {got!r}, expected {want!r}"
 
 
 def test_B5_validate_never_writes(env: Env) -> None:

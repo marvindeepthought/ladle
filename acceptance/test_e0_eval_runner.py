@@ -58,7 +58,8 @@ RUN_PY = REPO / "evals" / "run.py"
 FIXTURE = Path(__file__).resolve().parent / "fixtures" / "e0" / "toy_set.jsonl"
 
 STEP = "bot_intent"  # in evals/caps.yaml per_run_usd and evals/bars.yaml
-PURPOSE = "bot_intent"  # app.llm.PURPOSES (tech-design 7.1): max_tokens 1,000
+PURPOSE = "bot_intent"  # app.llm.PURPOSES (tech-design 7.1): max_tokens 2,000 (12 Dec)
+MAX_TOKENS = 2000
 CAPS_YAML_CAP = 0.50  # evals/caps.yaml per_run_usd.bot_intent (Kirushanth's, locked 8 Dec)
 SONNET = "claude-sonnet-5-5"
 SET_FILE = "toy/set.jsonl"
@@ -114,10 +115,10 @@ RUN_ID_RE = re.compile(r"^eval-\d{8}T\d{6}Z-[0-9a-f]{8}$")
 
 FIXED_NOW = datetime(2026, 12, 15, 6, 0, tzinfo=UTC)
 
-# Fake usage per call: 100 tokens counted and sent in, 1,000 out. With bot_intent's
-# max_tokens of 1,000 the estimate and the charge are both 100 * $2/MTok + 1000 * $10/MTok.
+# Fake usage per call: 100 tokens counted and sent in, 2,000 out. With bot_intent's
+# max_tokens of 2,000 the estimate and the charge are both 100 * $2/MTok + 2000 * $10/MTok.
 COUNTED = 100
-PER_CALL_USD = COUNTED * 2.0 / 1_000_000 + 1000 * 10.0 / 1_000_000  # 0.0102
+PER_CALL_USD = COUNTED * 2.0 / 1_000_000 + MAX_TOKENS * 10.0 / 1_000_000  # 0.0202
 
 
 # ---------------------------------------------------------------------------------------------
@@ -183,7 +184,7 @@ class FakeMessages:
             stop_sequence=None,
             usage=SimpleNamespace(
                 input_tokens=COUNTED,
-                output_tokens=1000,
+                output_tokens=MAX_TOKENS,
                 cache_read_input_tokens=0,
                 cache_creation_input_tokens=0,
             ),
@@ -685,9 +686,9 @@ def test_E0c_custom_caps_file_value_bounds_the_cap(e0: E0) -> None:
 
 
 def test_E0_contract_cap_reached_stops_the_run_with_exit_3(e0: E0) -> None:
-    # Room for one call only: est 0.0102 fits under 0.015, a second one does not.
+    # Room for one call only: est 0.0202 fits under 0.03, a second one (0.0404) does not.
     client = FakeClient()
-    outcome = e0.main(e0.argv("--held-out", "--cap", "0.015"), client)
+    outcome = e0.main(e0.argv("--held-out", "--cap", "0.03"), client)
 
     assert outcome.code == 3, f"16.7: a cap stop exits 3, got {outcome.code}\n{outcome.err}"
     assert client.messages.case_ids_sent() == ["c01"], "16.7: nothing is sent past the cap"

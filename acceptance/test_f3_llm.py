@@ -50,9 +50,11 @@ OUT_PRICE = 10.0 / 1_000_000
 CACHE_READ_PRICE = 0.10 / 1_000_000
 CACHE_WRITE_PRICE = 2.50 / 1_000_000
 
-# (purpose, effort, max_tokens), tech-design 7.1.
+# (purpose, effort, max_tokens), tech-design 7.1. bot_intent rose from 1,000 to 2,000 on his
+# card, 12 Dec (decisions.md).
+BOT_INTENT_MAX = 2000
 PURPOSE_TABLE = [
-    ("bot_intent", "low", 1000),
+    ("bot_intent", "low", BOT_INTENT_MAX),
     ("swap_preference", "low", 1000),
     ("note_parse", "low", 1000),
     ("normalization", "low", 1000),
@@ -334,7 +336,9 @@ def test_A2_successful_call_logs_tokens_and_cost(env: Env) -> None:
     assert (row["input_tokens"], row["output_tokens"]) == (1000, 200), "A2: tokens not logged"
     assert (row["cache_read"], row["cache_write"]) == (5000, 400), "A2: cache tokens not logged"
     assert row["cost_usd"] == approx(cost(u), abs=1e-9), "A2: cost_usd is not priced from usage"
-    assert row["est_cost_usd"] == approx(est(1200, 1000), abs=1e-9), "A2: est_cost_usd wrong"
+    assert row["est_cost_usd"] == approx(est(1200, BOT_INTENT_MAX), abs=1e-9), (
+        "A2: est_cost_usd wrong"
+    )
     assert row["ok"] == 1
     assert not row["error"]
     assert row["latency_ms"] is not None and row["latency_ms"] >= 0
@@ -369,7 +373,7 @@ def test_A2_failed_call_logged_at_estimate(env: Env, error: Exception) -> None:
     rows = env.rows()
     assert len(rows) == 1, "A2: a failed call must still write exactly one llm_calls row"
     row = rows[0]
-    expected = est(800, 1000)
+    expected = est(800, BOT_INTENT_MAX)
     assert row["ok"] == 0
     assert row["est_cost_usd"] == approx(expected, abs=1e-9)
     assert row["cost_usd"] == approx(expected, abs=1e-9), (
@@ -400,10 +404,10 @@ def test_A2_overloaded_retried_once_each_attempt_logged(env: Env) -> None:
     assert len(rows) == 2, f"A2: each attempt writes its own row, got {len(rows)}"
     first, second = rows
     assert first["ok"] == 0 and "529" in str(first["error"])
-    assert first["cost_usd"] == approx(est(900, 1000), abs=1e-9)
+    assert first["cost_usd"] == approx(est(900, BOT_INTENT_MAX), abs=1e-9)
     assert second["ok"] == 1 and second["cost_usd"] == approx(cost(u), abs=1e-9)
     assert result.call_id == second["id"]
-    assert env.run_row(run_id)["spent_usd"] == approx(est(900, 1000) + cost(u), abs=1e-9)
+    assert env.run_row(run_id)["spent_usd"] == approx(est(900, BOT_INTENT_MAX) + cost(u), abs=1e-9)
 
 
 def test_A2_overloaded_twice_raises_after_two_rows(env: Env) -> None:
@@ -457,7 +461,7 @@ def test_A2_spend_limit_error_logged_and_raised(env: Env) -> None:
 def test_A3_run_cap_refuses_before_send(env: Env) -> None:
     client = FakeClient(counted_tokens=1000, outcomes=[message(usage(1, 1))])
     llm = env.make(client)
-    run_id = llm.start_run("test", cap_usd=0.01)  # estimate is 0.012
+    run_id = llm.start_run("test", cap_usd=0.01)  # estimate is 0.022
 
     with pytest.raises(env.llm_mod.CapExceeded):
         _call(llm, env, run_id)
@@ -467,38 +471,41 @@ def test_A3_run_cap_refuses_before_send(env: Env) -> None:
     assert row["ok"] == 0
     assert row["error"] == "cap_run"
     assert row["cost_usd"] == 0
-    assert row["est_cost_usd"] == approx(est(1000, 1000), abs=1e-9)
+    assert row["est_cost_usd"] == approx(est(1000, BOT_INTENT_MAX), abs=1e-9)
     assert env.run_row(run_id)["spent_usd"] == approx(0.0, abs=1e-12)
 
 
 def test_A3_run_cap_counts_earlier_spend(env: Env) -> None:
-    u = usage(1000, 1000)  # costs 0.012, same as the estimate
-    client = FakeClient(counted_tokens=1000, outcomes=[message(u) for _ in range(5)])
+    u = usage(1000, BOT_INTENT_MAX)  # costs 0.022, same as the estimate
+    client = FakeClient(counted_tokens=1000, outcomes=[message(u) for _ in range(3)])
     llm = env.make(client)
     run_id = llm.start_run("bot_message")
     assert env.run_row(run_id)["cap_usd"] == approx(0.05), "A3: bot_message run cap is $0.05"
 
-    for _ in range(4):  # spent 0.012, 0.024, 0.036, 0.048
+    for _ in range(2):  # spent 0.022, 0.044
         _call(llm, env, run_id)
-    with pytest.raises(env.llm_mod.CapExceeded):  # 0.048 + 0.012 > 0.05
+    with pytest.raises(env.llm_mod.CapExceeded):  # 0.044 + 0.022 > 0.05
         _call(llm, env, run_id)
 
-    assert len(client.messages.created) == 4, "A3: the fifth call should not have been sent"
+    assert len(client.messages.created) == 2, "A3: the third call should not have been sent"
     rows = env.rows()
-    assert [r["ok"] for r in rows] == [1, 1, 1, 1, 0]
+    assert [r["ok"] for r in rows] == [1, 1, 0]
     assert rows[-1]["error"] == "cap_run"
-    assert env.run_row(run_id)["spent_usd"] == approx(4 * cost(u), abs=1e-9)
+    assert rows[-1]["est_cost_usd"] == approx(est(1000, BOT_INTENT_MAX), abs=1e-9), (
+        "A3: bot_intent's estimate reserves its max_tokens of 2,000 (tech-design 7.1)"
+    )
+    assert env.run_row(run_id)["spent_usd"] == approx(2 * cost(u), abs=1e-9)
 
 
 def test_A3_month_cap_refuses_before_send(env: Env) -> None:
-    u = usage(1000, 1000)  # 0.012
+    u = usage(1000, BOT_INTENT_MAX)  # 0.022, same as the estimate
     client = FakeClient(counted_tokens=1000, outcomes=[message(u), message(u)])
-    llm = env.make(client, month_cap_usd=0.02)
+    llm = env.make(client, month_cap_usd=0.04)
     run_a = llm.start_run("test", cap_usd=1.0)
     _call(llm, env, run_a)
     run_b = llm.start_run("test", cap_usd=1.0)  # a fresh run: only the month cap can refuse
 
-    with pytest.raises(env.llm_mod.CapExceeded):  # 0.012 + 0.012 > 0.02
+    with pytest.raises(env.llm_mod.CapExceeded):  # 0.022 + 0.022 > 0.04
         _call(llm, env, run_b)
 
     assert len(client.messages.created) == 1, "A3: a call over the month cap was sent"
@@ -509,10 +516,10 @@ def test_A3_month_cap_refuses_before_send(env: Env) -> None:
 
 
 def test_A3_month_is_calendar_month_in_kolkata(env: Env) -> None:
-    u = usage(1000, 1000)  # 0.012
+    u = usage(1000, BOT_INTENT_MAX)  # 0.022, same as the estimate
     clock = Clock(datetime(2026, 11, 30, 18, 0, tzinfo=UTC))  # 30 Nov, 23:30 IST
     client = FakeClient(counted_tokens=1000, outcomes=[message(u), message(u)])
-    llm = env.make(client, month_cap_usd=0.02, now=clock)
+    llm = env.make(client, month_cap_usd=0.04, now=clock)
     run_id = llm.start_run("test", cap_usd=1.0)
     _call(llm, env, run_id)
 
@@ -535,7 +542,7 @@ def test_A3_overload_retry_rechecks_cap(env: Env) -> None:
         counted_tokens=1000, outcomes=[FakeAPIError(529, "overloaded"), message(usage(1, 1))]
     )
     llm = env.make(client)
-    run_id = llm.start_run("test", cap_usd=0.02)  # first attempt charged 0.012; retry needs 0.024
+    run_id = llm.start_run("test", cap_usd=0.04)  # first attempt charged 0.022; retry needs 0.044
 
     with pytest.raises(env.llm_mod.CapExceeded):
         _call(llm, env, run_id)
