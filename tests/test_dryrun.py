@@ -152,3 +152,31 @@ def test_kitchen_page_shows_dry_run_when_the_switch_is_on_at_offset_zero(
         html = client.get("/kitchen").text
     assert '<meta name="ladle-dry-run" content="1">' in html
     assert '<meta name="ladle-clock-offset" content="0">' in html
+
+
+def test_status_spend_leaves_out_preload(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The sitting's $3 cap is read from `status`: real calls count, the preload doesn't."""
+    path = tmp_path / "ladle.db"
+    db.migrate(path)
+    monkeypatch.setenv("LADLE_DB_PATH", str(path))
+    monkeypatch.setenv("LADLE_DRY_RUN", "1")
+    assert dryrun.main(["preload-spend", "5"]) == 0
+    stamp = "2031-03-01T00:00:00.000+00:00"
+    c = sqlite3.connect(path)
+    with c:
+        run_id = c.execute(
+            "INSERT INTO runs (kind, started_at, cap_usd, spent_usd) VALUES ('test', ?, 1, 0.25)",
+            (stamp,),
+        ).lastrowid
+        c.execute(
+            "INSERT INTO llm_calls (run_id, purpose, model, prompt_name, prompt_sha256,"
+            " cost_usd, est_cost_usd, ok, created_at)"
+            " VALUES (?, 'bot_intent', 'm', 'p', 'x', 0.25, 0.25, 1, ?)",
+            (run_id, stamp),
+        )
+    c.close()
+    capsys.readouterr()
+    assert dryrun.main(["status"]) == 0
+    assert "model spend 0.2500 USD" in capsys.readouterr().out

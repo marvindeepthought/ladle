@@ -11,7 +11,7 @@ One sitting, about 90 minutes [guess], two phones (his and a second Telegram acc
 - Venue: the prod Fly app `ladle-kitchen` before go-live (his decision card, 12 Dec, decisions.md; prod holds no household data yet).
 - The build with this kit deployed (`fly deploy` from main after wave 4 merges).
 - A4 (#113, scheduler) and F6 (#112, items seed) merged. Without A4, run each timed job by hand with `job` at the time shown (marked "pre-A4" below); without F6, D3 can't run (no `items` rows, so rule 2 fails every dish).
-- A dry-run spend cap of $3 for the test key across the sitting (his "okay", 12 Dec, decisions.md), separate from the $2 wave 4 smoke-run cap. Read the spend with `check D5` or `status`; stop the sitting at $3. The test workspace's own Console limit is the backstop.
+- A dry-run spend cap of $3 for the test key across the sitting (his "okay", 12 Dec, decisions.md), separate from the $2 wave 4 smoke-run cap. `D status` prints `model spend <usd> USD` (every logged call, the preload left out; `/spend` and the cost line include the preload, so don't use them for this); read it at the start of each part and stop the sitting at $3. The test workspace's own Console limit is the backstop.
 - Private files on his laptop: the seed files (`ladle/drafts/seed/catalog.json`, `usual_haul.json`, `items.json`, or his edited copies), one old veg-bill photo on his phone (any past bill from the private eval folder), his list of recorded phrasings (`ladle/evals/intent-phrasings.md`). None of them goes into the repo.
 
 **Secrets for the sitting** (test values only; prd 13: never the household chats or the prod key):
@@ -50,7 +50,9 @@ D clips         # a silent clip per dish, so D1 can play audio from the cache
 
 **Pair the kitchen device:** open `https://ladle-kitchen.fly.dev/k/<KITCHEN_SECRET>` once on it. The header shows a red **DRY RUN** label once the clock is set; if a screen ever shows it after go-live, the switch was left on.
 
-**Pick the fake dates.** The clock only moves forward, so pick `SUN0` = the first Sunday at least 2 days after the sitting, and `SUN1` = `SUN0` + 7. Below, `MON1` is `SUN0` + 1, `TUE1` `SUN0` + 2, and so on to `SAT1`. After every clock step, reload the kitchen screen while it is online (the offset is read at page load), and allow up to 5 minutes for the loops beside the poller (8 PM question, fallback notices, cost line) to notice the new time. With A4, a jump runs each job's latest due slot once if the new time is inside its catch-up window and skips the slots jumped over (A4 thread, 11 Dec), so the steps land a few minutes before each job time and wait. A forced `D job ...` is an extra run beside the scheduler's, never a replacement: keep it at least a few minutes away from a scheduled slot.
+**Pick the fake dates.** The clock only moves forward, so pick `SUN0` = the first Sunday at least 2 days after the sitting, and `SUN1` = `SUN0` + 7. Below, `MON1` is `SUN0` + 1, `TUE1` `SUN0` + 2, and so on to `SAT1`. After every clock step, reload the kitchen screen while it is online (the offset is read at page load), and allow up to 5 minutes for the loops beside the poller (8 PM question, fallback notices, cost line) to notice the new time. With A4, a jump runs each job's latest due slot once if the new time is inside its catch-up window and skips the slots jumped over (A4 thread, 11 Dec), so the steps land a few minutes before each job time and wait. A forced `D job ...` is an extra run beside the scheduler's, never a replacement: keep it at least a few minutes away from a scheduled slot, and never inside a slot's catch-up window before the scheduler has run it.
+
+**Alerts after a jump.** A jump into the day makes the 15-minute `alerts` job run at once, and the screen's last heartbeat is then hours old in fake time, so phone 1 (admin) may get a "kitchen offline" alert, cleared once the reloaded screen heartbeats again. That is expected. Below, "no message" means no fallback notice; alerts are not counted.
 
 ## The sitting
 
@@ -100,12 +102,12 @@ D4 forces each fallback once; D5 lowers the headroom under the month cap so the 
 
 | Step | Do | You see |
 | --- | --- | --- |
-| 1 | `D clock set WED1T19:55:00+05:30`; `D job daily_check --force model_error` | **you see:** within 5 minutes one two-line notice on both phones: the model failed, code planned alone |
-| 2 | Let the 20:00 scheduled daily check run (pre-A4: `D clock set WED1T20:00:00+05:30`; `D job daily_check`) | a notice only if it has a new cause |
-| 3 | `D clock set THU1T19:55:00+05:30`; `D job daily_check --force model_error` | **you see:** no message (same cause as the last run: decided quiet) |
-| 4 | `D clock set FRI1T12:00:00+05:30`. Read the month total with `/spend` or the cost line; then `D preload-spend <14 minus that total minus 0.05>` | |
+| 1 | `D clock set WED1T20:10:00+05:30` and wait 5 minutes: the scheduler runs the 20:00 daily check on the jump (pre-A4: `D job daily_check`) | a notice only if that run has a fallback cause |
+| 2 | `D clock set WED1T20:15:00+05:30`. From phone 1 add a note that takes out the main item of a dish planned for Thursday (`no <item> this week`) and Confirm; then `D clock set WED1T20:20:00+05:30`; `D job daily_check --force model_error` | **you see:** within 5 minutes one two-line notice on both phones: the model failed, code planned alone |
+| 3 | `D clock set WED1T20:30:00+05:30`. Add a second such note for another Thursday dish and Confirm; then `D clock set WED1T20:40:00+05:30`; `D job daily_check --force model_error` | **you see:** no message (same causes as the run before: decided quiet) |
+| 4 | `D clock set FRI1T12:00:00+05:30`. Add a note that takes out the main item of a dish planned for Saturday and Confirm (so tonight's check needs the model). Then take the month total from the cost line or `/spend` (these include any preload) and `D preload-spend <14 minus that total minus 0.05>` | |
 | 5 | Send bot messages until one is refused | **you see:** the bot says it can't read messages now and offers the slash commands (cut order step 4); slash commands still work |
-| 6 | `D clock set FRI1T22:25:00+05:30`; `D job daily_check` (after 22:00 on purpose: the quiet hours) | **you see:** nothing tonight |
+| 6 | `D clock set FRI1T22:25:00+05:30`: the scheduler runs the 20:00 daily check on the jump (its window runs to 23:00), now inside the quiet hours; no `D job` here (pre-A4: `D job daily_check`) | **you see:** nothing tonight |
 | 7 | `D clock set SAT1T07:10:00+05:30` | **you see:** one notice on both phones: the model budget ran out, code planned alone (held through the quiet hours) |
 | 8 | Do not send a bill this week. `D clock set SUN1T09:00:00+05:30`; reload the screen | **you see (D1, part 2):** the Sunday message, no blank screen |
 | 9 | `D clock set SUN1T20:58:00+05:30`; wait for 21:00 (pre-A4: `D job week_plan` at 21:00) | **you see:** one notice: no bill by 9 PM, planned from the pantry and the usual haul (sent even in quiet hours later, as it is a week plan) |
@@ -113,7 +115,7 @@ D4 forces each fallback once; D5 lowers the headroom under the month cap so the 
 | 11 | `D check D4 --since WED1T19:00:00+05:30` | **check:** no_bill, model_error, cap and a relaxed or code-filled run each seen; one notice row per fallback run; both users got each sent notice; none in quiet hours except week_plan; repeats quiet |
 | 12 | `D check D5 --since MON1T08:00:00+05:30` | **check:** every run's spend is the sum of its calls; every ok call has a cost; a cap refusal and no ok call after it this month; a job cut to code by the cap; the weekly line adds up |
 
-If no run shows `relaxation` or `filled_by_code`, the forced model error in step 1 should already be code-filled (`filled_by_code`); if not, skip a planned dish's main item with a note (`add a note: no <item> this week`) before step 3 so the daily check has to relax a rule.
+The notes in steps 2 to 4 give the daily check a slot that breaks a rule, so it calls the model (and fails, or is refused by the cap); without one it ends `ok` without a model call. A forced run code-fills that slot, so it also gives `filled_by_code` or `relaxation`. Whether two forced runs list exactly the same causes depends on the seeded week [guess]: if step 3 sends a notice, the D4 check's repeat line says so, and the step is repeated once with the same kind of note.
 
 ### 6. D1 Kitchen day check and D6 Restore (`SUN1` night)
 
@@ -135,7 +137,7 @@ LADLE_DB_PATH=/tmp/fresh/ladle.db python -m app.dryrun fingerprint
 wait; rm -rf /tmp/fresh; exit
 ```
 
-[unverified: not run on Fly; the 256 MB machine holding two copies for 25 seconds is the risk. If the live app is killed for memory, Fly restarts it and the step is run again after `fly scale memory 512 -a ladle-kitchen` for the sitting.] The copy has no bot secrets (it must not poll the test bot) and no model key, and `/healthz` is called without the Fly probe header so it reads the restored database. `dryrun.json` is copied so the fresh copy reads the same fake date (the fingerprint covers meals from yesterday on). Steps 3 to 5 restore through the same code a new volume's startup runs (tech-design 11.1), from the backups on this volume. A restore onto a brand-new Fly volume needs the bucket as its store (a new volume can't reach `/data/dryrun-backups`); whether that also happens in the sitting is Kirushanth's call (decision card, 11 Dec), because it puts a fake-dated backup in the real bucket that then has to be deleted before go-live.
+[unverified: not run on Fly; the 256 MB machine holding two copies for 25 seconds is the risk. If the live app is killed for memory, Fly restarts it and the step is run again after `fly scale memory 512 -a ladle-kitchen` for the sitting.] The copy has no bot secrets (it must not poll the test bot) and no model key, and `/healthz` is called without the Fly probe header so it reads the restored database. `dryrun.json` is copied so the fresh copy reads the same fake date (the fingerprint covers meals from yesterday on). Steps 3 to 5 restore through the same code a new volume's startup runs (tech-design 11.1), from the backups on this volume. A restore onto a brand-new Fly volume needs the bucket as its store (a new volume can't reach `/data/dryrun-backups`); it is rehearsed once after go-live, not in the sitting (his decision card, 12 Dec, decisions.md), because in the sitting it would put a fake-dated backup in the real bucket.
 
 ## Sign-off
 

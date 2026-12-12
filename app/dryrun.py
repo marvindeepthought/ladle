@@ -186,7 +186,28 @@ def cmd_status(args: argparse.Namespace) -> int:
         _out(f"fake time {_ist(real + offset)}; offset {offset.total_seconds():.0f} s")
     for name in SECRET_NAMES:
         _out(f"{name}: {'set' if os.environ.get(name, '').strip() else 'not set'}")
+    spent = sitting_spend()
+    if spent is not None:
+        _out(f"model spend {spent:.4f} USD (all logged calls, preload left out)")
     return 0
+
+
+def sitting_spend() -> float | None:
+    """Real model spend logged in this database: every `llm_calls` cost except the
+    `preload-spend` rows. For the dry-run cap (decisions.md 12 Dec); None without a
+    database. Refused and failed calls cost 0, so they add nothing."""
+    raw = os.environ.get("LADLE_DB_PATH", "").strip()
+    if not raw or not Path(raw).is_file():
+        return None
+    try:
+        with contextlib.closing(_connect(Path(raw), readonly=True)) as conn:
+            row = conn.execute(
+                "SELECT COALESCE(SUM(cost_usd), 0) FROM llm_calls WHERE purpose != ?",
+                (PRELOAD,),
+            ).fetchone()
+    except sqlite3.Error:
+        return None
+    return float(row[0])
 
 
 # --------------------------------------------------------------------------- seed, job, clips
