@@ -109,6 +109,55 @@ def test_blank_lines_in_set_are_ignored(run: ModuleType, tmp_path: Path) -> None
     assert [(c.id, c.held_out, dict(c.data)) for c in loaded.cases] == [("a", False, {"x": 1})]
 
 
+_TWO = '{"id": "a", "held_out": false}\n{"id": "b", "held_out": true}\n'
+
+
+@pytest.mark.parametrize(
+    "marker",
+    [
+        '{"complete": true}',
+        '{"complete": true, "n": 2, "held_out": 1}',
+        '{"complete": true, "n": 2}',
+    ],
+)
+def test_marker_may_carry_matching_counts(run: ModuleType, tmp_path: Path, marker: str) -> None:
+    path = tmp_path / "s.jsonl"
+    path.write_text(_TWO + marker + "\n", encoding="utf-8")
+    assert [c.id for c in run.load_set(path).cases] == ["a", "b"]
+
+
+@pytest.mark.parametrize(
+    ("marker", "reason"),
+    [
+        ('{"complete": true, "n": 3}', "marker n does not match"),
+        ('{"complete": true, "n": 2, "held_out": 0}', "marker held_out does not match"),
+        ('{"complete": true, "note": "x"}', 'no {"complete": true} marker'),
+        ('{"complete": true, "n": "2"}', 'no {"complete": true} marker'),
+        ('{"complete": true, "n": true}', 'no {"complete": true} marker'),
+        ('{"complete": false, "n": 2}', 'no {"complete": true} marker'),
+    ],
+)
+def test_marker_with_wrong_or_unknown_counts_is_refused(
+    run: ModuleType, tmp_path: Path, marker: str, reason: str
+) -> None:
+    path = tmp_path / "s.jsonl"
+    path.write_text(_TWO + marker + "\n", encoding="utf-8")
+    with pytest.raises(run.Refused, match=reason) as caught:
+        run.load_set(path)
+    assert "line 3" in str(caught.value) or "(3)" in str(caught.value)
+
+
+def test_counted_marker_before_the_last_line_is_refused(run: ModuleType, tmp_path: Path) -> None:
+    path = tmp_path / "s.jsonl"
+    path.write_text(
+        '{"id": "a", "held_out": false}\n{"complete": true, "n": 1}\n'
+        '{"id": "b", "held_out": false}\n{"complete": true}\n',
+        encoding="utf-8",
+    )
+    with pytest.raises(run.Refused, match="line 2: complete marker before the last line"):
+        run.load_set(path)
+
+
 def test_score_case_with_undeclared_metrics_is_a_case_error(
     run: ModuleType, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
