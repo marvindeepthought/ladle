@@ -1,0 +1,26 @@
+{
+  "dishes": [
+    {
+      "name_en": "Sunsalt Rice",
+      "name_ta": "சூரிய உப்பு சாதம்",
+      "slots": ["lunch", "dinner"],
+      "main_items": ["rice", "sunsalt"],
+      "repeat_gap_days": 3
+    },
+    {
+      "name_en": "Moonbean Stew",
+      "name_ta": "நிலவுப்பயறு குழம்பு",
+      "slots": ["lunch"],
+      "main_items": ["moonbean", "glimmer onion"],
+      "repeat_gap_days": 2
+    },
+    {
+      "name_en": "Cloudleaf Fry",
+      "name_ta": "மேகஇலை பொரியல்",
+      "slots": ["lunch", "dinner"],
+      "main_items": ["cloudleaf"],
+      "repeat_gap_days": 3,
+      "side": true
+    }
+  ]
+}

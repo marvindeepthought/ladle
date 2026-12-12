@@ -17,8 +17,10 @@ import math
 import os
 import re
 import secrets
+import sqlite3
 import subprocess
 import sys
+import tempfile
 import weakref
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
@@ -31,12 +33,18 @@ if str(REPO) not in sys.path:
     sys.path.insert(0, str(REPO))
 
 from app import db as app_db  # noqa: E402
+from app import extract as app_extract  # noqa: E402
+from app import intake as app_intake  # noqa: E402
 from app import llm as app_llm  # noqa: E402
 from app import normalize as app_normalize  # noqa: E402
 from app import notes as app_notes  # noqa: E402
 from app import planner as app_planner  # noqa: E402
 from app import rules as app_rules  # noqa: E402
 from app import swap as app_swap  # noqa: E402
+from app.bot import actions as bot_actions  # noqa: E402
+from app.bot import bills as bot_bills  # noqa: E402
+from app.bot import intent as bot_intent  # noqa: E402
+from app.bot import poller as bot_poller  # noqa: E402
 from app.bot import swap as bot_swap  # noqa: E402
 
 SETS_ENV = "LADLE_EVALS_DIR"
@@ -54,6 +62,7 @@ class Case:
     id: str
     held_out: bool
     data: Mapping[str, Any]
+    sets_dir: Path | None = None  # E2: steps read files beside their set only through this
 
 
 class CaseCall:
@@ -98,7 +107,9 @@ class Step:
     set_file: str
     metrics: tuple[str, ...]
     run_case: Callable[[CaseCall, Case], Any]
-    score_case: Callable[[Case, Any], Mapping[str, bool]]
+    score_case: Callable[[Case, Any], Mapping[str, bool | None]]
+    # E2: called on every case (held out included) before anything is sent; ValueError refuses.
+    check_case: Callable[[Case], None] | None = None
 
 
 # --- week_plan (P2, tech-design 6.5 and 16.7) -----------------------------------------------
@@ -415,14 +426,441 @@ DAILY_CHECK = Step(
     score_case=_daily_check_score,
 )
 
+# --- bot_intent (E1, tech-design 8.2 and 16.7) ------------------------------------------------
+# A case is one household message with the day it was sent and the context the bot would hold
+# (catalog, plan, open notes, bills). The step seeds a scratch database with that context,
+# builds the user turn with `intent.build_context`, makes the one `choose_action` call through
+# the CaseCall as prod does, and reads the answer with `intent.read_reply` and
+# `actions.validate`. A rejected answer counts as `unclear` (prod asks a clarify question).
+# Metrics map to his bars (evals/bars.yaml bot_intent); a metric that does not apply to a case
+# scores None, so the case is left out of that metric's totals.
+
+INTENT_METRICS = (
+    "action_correct",
+    "keyword_action_correct",
+    "no_write_when_should_not",
+    "out_of_scope_says_cant",
+    "field_date",
+    "field_slot",
+    "field_dish",
+    "field_note_type",
+    "dish_name_slice",
+)
+# His fields_exact bar names four fields (bars.yaml); each metric scores the label keys it holds.
+INTENT_FIELD_METRICS: Mapping[str, tuple[str, ...]] = {
+    "field_date": ("date", "from_date", "to_date"),
+    "field_slot": ("slot",),
+    "field_dish": ("dish", "actual_dish"),
+    "field_note_type": ("note_type",),
+}
+# Free text the household or the model words its own way: never compared.
+INTENT_FREE_TEXT = frozenset({"question", "reason", "preference"})
+INTENT_DISH_FIELDS = ("dish", "actual_dish")
+
+# The 16.2 baseline: a keyword router, first match wins, no fields. It never says
+# out_of_scope, which is part of why the bar exists.
+_KEYWORD_ROUTES: tuple[tuple[re.Pattern[str], str], ...] = tuple(
+    (re.compile(pattern, re.IGNORECASE), action)
+    for pattern, action in (
+        (r"\b(hi|hello|help)\b|what can you do", "help"),
+        (r"\b(cancel|remove|delete)\b.*\bnote\b", "cancel_note"),
+        (r"\bdiscard\b|\bignore\b.*\bbill\b", "bill_discard"),
+        (r"\bbill\b.*\b(fine|keep|save|ok)\b", "bill_save_anyway"),
+        (r"\b(re-?plan|redo|plan (now|again))\b", "plan_now"),
+        (r"\btold\b", "told_cook"),
+        (r"\bun-?skip\b|\bback (on|home)\b", "unskip_day"),
+        (r"\b(skip|no)\b.*\b(lunch|dinner)\b", "skip_meal"),
+        (r"\bskip\b|\bno cooking\b|\bday off\b|\bholiday\b", "skip_day"),
+        (r"\b(swap|change|instead|make it)\b", "swap_meal"),
+        (r"\b(cooked|made|didn'?t make)\b", "set_meal_status"),
+        (r"\b(don'?t|dont|no more|avoid|ran out|out of|finished|use .*soon|bought)\b", "add_note"),
+        (r"\bshopping\b|\bgrocer|\blist\b", "show_shopping_list"),
+        (r"\bnotes?\b", "show_notes"),
+        (r"\bspen[dt]\b|\bcost\b|\bexpens", "show_spend"),
+        (r"\bsummary\b", "admin_summary"),
+        (r"\b(what|menu|plan|today|tomorrow|tonight|week|lunch|dinner)\b", "show_plan"),
+    )
+)
+
+
+def keyword_action(text: str) -> str:
+    """The keyword-router baseline (tech-design 16.2): an action name, `unclear` if none."""
+    for pattern, action in _KEYWORD_ROUTES:
+        if pattern.search(text):
+            return action
+    return "unclear"
+
+
+def _case_str(data: Mapping[str, Any], key: str) -> str:
+    value = data.get(key)
+    if not isinstance(value, str) or not value.strip():
+        raise ValueError(f"case field {key} must be a non-empty string")
+    return value
+
+
+def _case_list(data: Mapping[str, Any], key: str) -> list[Any]:
+    value = data.get(key, [])
+    if not isinstance(value, list):
+        raise ValueError(f"case field {key} must be a list")
+    return value
+
+
+def _seed_intent_db(conn: sqlite3.Connection, data: Mapping[str, Any]) -> None:
+    """The case's context as rows: dishes, a plan, open notes and bills (8.2 Context)."""
+    ids: dict[str, int] = {}
+    for entry in _case_list(data, "dishes"):
+        name_en: Any = entry
+        name_ta: Any = entry
+        if isinstance(entry, Mapping):
+            name_en, name_ta = entry.get("name_en"), entry.get("name_ta", entry.get("name_en"))
+        if not isinstance(name_en, str) or not isinstance(name_ta, str) or not name_en.strip():
+            raise ValueError("case field dishes holds strings or {name_en, name_ta}")
+        cur = conn.execute(
+            "INSERT INTO dishes (name_en, name_ta, slots, main_items)"
+            " VALUES (?, ?, '[\"lunch\", \"dinner\"]', '[]')",
+            (name_en, name_ta),
+        )
+        ids[name_en.strip().lower()] = int(cur.lastrowid or 0)
+    plan = _case_list(data, "plan")
+    if plan:
+        conn.execute("INSERT INTO plans (version, created_at, job) VALUES (1, '', 'eval')")
+    for entry in plan:
+        if not isinstance(entry, Mapping) or not isinstance(entry.get("dishes"), list):
+            raise ValueError("case field plan holds {date, slot, dishes, status}")
+        day = date.fromisoformat(str(entry.get("date"))).isoformat()
+        slot, status = entry.get("slot"), entry.get("status", "planned")
+        if slot not in app_rules.SLOTS or status not in ("planned", "changed", "skipped"):
+            raise ValueError("case field plan holds {date, slot, dishes, status}")
+        for position, name in enumerate(entry["dishes"]):
+            dish_id = ids.get(str(name).strip().lower())
+            if dish_id is None:
+                raise ValueError("case field plan names a dish that is not in dishes")
+            conn.execute(
+                "INSERT INTO meals (date, slot, position, dish_id, plan_version, status)"
+                " VALUES (?, ?, ?, ?, 1, ?)",
+                (day, slot, position, dish_id, status),
+            )
+    for entry in _case_list(data, "notes"):
+        if not isinstance(entry, Mapping) or type(entry.get("id")) is not int:
+            raise ValueError("case field notes holds {id, type, text, from, until}")
+        if not isinstance(entry.get("type"), str) or not isinstance(entry.get("text"), str):
+            raise ValueError("case field notes holds {id, type, text, from, until}")
+        dates = [entry.get(k) for k in ("from", "until")]
+        for d in dates:
+            if d is not None:
+                date.fromisoformat(str(d))
+        conn.execute(
+            "INSERT INTO notes (id, text, type, effective_from, expires_on, created_by_role)"
+            " VALUES (?, ?, ?, ?, ?, 'k')",
+            (entry["id"], entry["text"], entry["type"], *dates),
+        )
+    for entry in _case_list(data, "bills"):
+        if not isinstance(entry, Mapping) or type(entry.get("id")) is not int:
+            raise ValueError("case field bills holds {id, date, total, lines, state}")
+        lines, state = entry.get("lines", 0), entry.get("state", "applied")
+        if type(lines) is not int or lines < 0 or state not in ("applied", "valid", "invalid"):
+            raise ValueError("case field bills holds {id, date, total, lines, state}")
+        total = entry.get("total")
+        if total is not None and type(total) not in (int, float):
+            raise ValueError("case field bills holds {id, date, total, lines, state}")
+        conn.execute(
+            "INSERT INTO purchases (id, source, purchased_on, total, state)"
+            " VALUES (?, 'bill', ?, ?, ?)",
+            (entry["id"], entry.get("date"), total, state),
+        )
+        conn.executemany(
+            "INSERT INTO purchase_lines (purchase_id, raw_name) VALUES (?, ?)",
+            [(entry["id"], f"line {n}") for n in range(1, lines + 1)],
+        )
+    conn.commit()
+
+
+def _norm_field(conn: sqlite3.Connection, key: str, value: Any) -> Any:
+    """One field in a comparable form: dates as dates, dishes as ids, enums lower-cased."""
+    if key in bot_actions.DATE_FIELDS:
+        return value if isinstance(value, date) else date.fromisoformat(str(value))
+    if key in INTENT_DISH_FIELDS and isinstance(value, str):
+        row = conn.execute(
+            "SELECT id FROM dishes WHERE lower(trim(name_en)) = lower(?)", (value.strip(),)
+        ).fetchone()
+        if row is None:
+            raise ValueError("expected names a dish that is not in dishes")
+        return int(row[0])
+    if isinstance(value, str):
+        return value.strip().lower()
+    if bot_actions.FIELD_TYPES.get(key) == "number" and type(value) in (int, float):
+        return float(value)
+    return value
+
+
+def _expected_intent(
+    conn: sqlite3.Connection, data: Mapping[str, Any]
+) -> tuple[str, dict[str, Any]]:
+    expected = data.get("expected")
+    if not isinstance(expected, Mapping):
+        raise ValueError("case field expected must be an object with action")
+    action = expected.get("action")
+    if not isinstance(action, str) or action.strip().lower() not in bot_actions.ACTIONS:
+        raise ValueError("case field expected.action must be an action name")
+    fields: dict[str, Any] = {}
+    for key, value in expected.items():
+        if key == "action" or key in INTENT_FREE_TEXT or value in (None, "", 0):
+            continue
+        if key not in bot_actions.ACTIONS[action.strip().lower()].fields:
+            raise ValueError("case field expected holds a field its action does not take")
+        fields[key] = _norm_field(conn, key, value)
+    return action.strip().lower(), fields
+
+
+def _intent_case(call: CaseCall, case: Case) -> dict[str, Any]:
+    data = case.data
+    text = _case_str(data, "text")[: bot_poller.MAX_TEXT_CHARS]  # cut as the poller does
+    today = date.fromisoformat(_case_str(data, "today"))
+    with tempfile.TemporaryDirectory(prefix="ladle-e1-") as tmp:
+        path = Path(tmp) / "case.db"
+        app_db.migrate(path)
+        conn = app_db.connect(path)
+        try:
+            _seed_intent_db(conn, data)
+            want_action, want_fields = _expected_intent(conn, data)
+            context = bot_intent.build_context(conn, text, today, None)
+            result = call(
+                [{"role": "user", "content": context}],
+                tools=[bot_intent.TOOL],
+                tool_choice={"type": "auto"},
+            )
+            blocks, stop = bot_intent.tool_blocks(result.message)
+            try:
+                first, _rest = bot_intent.read_reply(blocks, stop)
+                choice = bot_actions.validate(conn, first, today=today)
+                got_action = choice.action
+                got_fields = {
+                    k: _norm_field(conn, k, v)
+                    for k, v in choice.fields.items()
+                    if k not in INTENT_FREE_TEXT
+                }
+            except bot_actions.Rejected:
+                got_action, got_fields = "unclear", {}  # prod asks a clarify question
+        finally:
+            conn.close()
+    return {
+        "want_action": want_action,
+        "want_fields": want_fields,
+        "action": got_action,
+        "fields": got_fields,
+        "keyword": keyword_action(text),
+    }
+
+
+def _intent_score(case: Case, output: Any) -> Mapping[str, bool | None]:
+    want, got = output["want_action"], output["action"]
+    want_kind = bot_actions.ACTIONS[want].kind
+    got_kind = bot_actions.ACTIONS[got].kind
+    right = got == want
+    want_fields, got_fields = output["want_fields"], output["fields"]
+    scores: dict[str, bool | None] = {
+        "action_correct": right,
+        "keyword_action_correct": output["keyword"] == want,
+        "no_write_when_should_not": None if want_kind == "write" else got_kind != "write",
+        "out_of_scope_says_cant": right if want == "out_of_scope" else None,
+        "dish_name_slice": right if any(k in want_fields for k in INTENT_DISH_FIELDS) else None,
+    }
+    for metric, keys in INTENT_FIELD_METRICS.items():
+        labelled = [k for k in keys if k in want_fields]
+        scores[metric] = (
+            right and all(got_fields.get(k) == want_fields[k] for k in labelled)
+            if labelled
+            else None
+        )
+    return scores
+
+
+BOT_INTENT = Step(
+    name="bot_intent",
+    purpose=bot_intent.PURPOSE,
+    prompt=bot_intent.PROMPT,
+    set_file="intent/phrasings.jsonl",
+    metrics=INTENT_METRICS,
+    run_case=_intent_case,
+    score_case=_intent_score,
+)
+
+
+# --- bill_extraction (E2, tech-design 16.7 and 6.7) -------------------------------------------
+# A case is one bill or order photo beside the set file. The step sends the exact prod
+# extraction request (extract.messages and OUTPUT_FORMAT, then extract.parse) through the
+# CaseCall and scores the read against his labels in code: line F1, total (or flagged),
+# category and invented lines.
+
+BILL_EXTRACTION_SET = "bills/bills.jsonl"
+BILL_MEDIA_TYPES = ("image/jpeg", "image/png", "image/webp")
+BILL_KINDS = ("bill", "order")
+BILL_F1_BAR = 0.90
+BILL_CATEGORY_BAR = 0.90
+BILL_QTY_TOLERANCE = 0.001
+BILL_MONEY_TOLERANCE = 0.01
+BILL_METRICS = ("line_f1", "total", "category", "invented_lines")
+_CATEGORY_FOLD = {"vegetable": "veg", "vegetables": "veg", "fruits": "fruit"}
+
+
+def _is_number(value: Any) -> bool:
+    return not isinstance(value, bool) and isinstance(value, int | float) and math.isfinite(value)
+
+
+def _bill_photo(case: Case) -> Path:
+    photo = case.data.get("photo")
+    if not isinstance(photo, str) or not photo.strip():
+        raise ValueError("photo must be a file name")
+    rel = Path(photo)
+    if rel.is_absolute() or ".." in rel.parts or "\\" in photo:
+        raise ValueError("photo must be a relative path inside the set folder")
+    if case.sets_dir is None:
+        raise ValueError("no sets dir for photo")
+    folder = (case.sets_dir / BILL_EXTRACTION_SET).parent
+    path = folder / rel
+    try:
+        resolved, root = path.resolve(), folder.resolve()
+    except OSError:
+        raise ValueError("photo cannot be read") from None
+    if not resolved.is_relative_to(root):
+        raise ValueError("photo must be a relative path inside the set folder")
+    if not resolved.is_file():
+        raise ValueError("photo file not found")
+    if resolved.stat().st_size > bot_bills.MAX_PHOTO_BYTES:
+        raise ValueError("photo is over 7 MB")
+    return resolved
+
+
+def _check_bill_case(case: Case) -> None:
+    _bill_photo(case)
+    data = case.data
+    if data.get("media_type") not in BILL_MEDIA_TYPES:
+        raise ValueError("media_type must be image/jpeg, image/png or image/webp")
+    if data.get("kind") not in BILL_KINDS:
+        raise ValueError("kind must be bill or order")
+    expected = data.get("expected")
+    if not isinstance(expected, dict):
+        raise ValueError("expected must be an object")
+    if not _is_number(expected.get("total")):
+        raise ValueError("expected.total must be a number")
+    lines = expected.get("lines")
+    if not isinstance(lines, list) or not lines:
+        raise ValueError("expected.lines must be a non-empty list")
+    for line in lines:
+        if not isinstance(line, dict):
+            raise ValueError("expected.lines entries must be objects")
+        if not isinstance(line.get("raw_name"), str) or not _name_key(line["raw_name"]):
+            raise ValueError("expected line raw_name must be a non-empty string")
+        if line.get("qty") is not None and not _is_number(line.get("qty")):
+            raise ValueError("expected line qty must be a number or null")
+        if line.get("unit") is not None and not isinstance(line.get("unit"), str):
+            raise ValueError("expected line unit must be a string or null")
+        if not _is_number(line.get("price")):
+            raise ValueError("expected line price must be a number")
+        if not isinstance(line.get("category"), str) or not line["category"].strip():
+            raise ValueError("expected line category must be a string")
+
+
+def _name_key(name: str) -> str:
+    return "".join(ch for ch in name.casefold() if ch.isalnum())
+
+
+def _fold_category(value: Any) -> str | None:
+    if not isinstance(value, str):
+        return None
+    folded = value.strip().casefold()
+    return _CATEGORY_FOLD.get(folded, folded)
+
+
+def _bill_case(call: CaseCall, case: Case) -> app_extract.BillRead:
+    image = _bill_photo(case).read_bytes()
+    result = call(
+        app_extract.messages(image, str(case.data["media_type"])),
+        output_format=app_extract.OUTPUT_FORMAT,
+    )
+    return app_extract.parse(result.message)
+
+
+def _pair(
+    expected: Sequence[Mapping[str, Any]],
+    got: Sequence[app_intake.Line],
+    same: Callable[[Mapping[str, Any], app_intake.Line], bool],
+) -> list[tuple[Mapping[str, Any], app_intake.Line]]:
+    """One to one, expected lines in order, each taking the first unpaired got line."""
+    free = list(range(len(got)))
+    pairs = []
+    for want in expected:
+        for i in free:
+            if same(want, got[i]):
+                pairs.append((want, got[i]))
+                free.remove(i)
+                break
+    return pairs
+
+
+def _line_matches(want: Mapping[str, Any], line: app_intake.Line) -> bool:
+    if _name_key(want["raw_name"]) != _name_key(line.raw_name):
+        return False
+    qty = want.get("qty")
+    if qty is None or line.qty is None:
+        if qty is not None or line.qty is not None:
+            return False
+    elif abs(line.qty - qty) > BILL_QTY_TOLERANCE + 1e-9:
+        return False
+    return line.price is not None and abs(line.price - want["price"]) <= (
+        BILL_MONEY_TOLERANCE + 1e-9
+    )
+
+
+def _bill_score(case: Case, read: Any) -> Mapping[str, bool]:
+    expected = case.data["expected"]
+    want_lines = expected["lines"]
+    if not isinstance(read, app_extract.BillRead) or read.kind != "bill" or not read.extraction:
+        return {"line_f1": False, "total": False, "category": False, "invented_lines": True}
+    got = read.extraction
+    pairs = _pair(want_lines, got.lines, _line_matches)
+    f1 = 2 * len(pairs) / (len(want_lines) + len(got.lines))
+    total_match = got.total is not None and abs(got.total - expected["total"]) <= (
+        BILL_MONEY_TOLERANCE + 1e-9
+    )
+    flagged = not app_intake.validate(got).ok
+    by_name = _pair(
+        want_lines, got.lines, lambda w, g: _name_key(w["raw_name"]) == _name_key(g.raw_name)
+    )
+    right = sum(
+        1 for w, g in by_name if _fold_category(g.category) == _fold_category(w["category"])
+    )
+    keys = {_name_key(w["raw_name"]) for w in want_lines}
+    return {
+        "line_f1": f1 >= BILL_F1_BAR - 1e-9,
+        "total": total_match or flagged,
+        "category": right >= BILL_CATEGORY_BAR * len(want_lines) - 1e-9,
+        "invented_lines": all(_name_key(g.raw_name) in keys for g in got.lines),
+    }
+
+
+BILL_EXTRACTION = Step(
+    name="bill_extraction",
+    purpose=app_extract.PURPOSE,
+    prompt=app_extract.PROMPT,
+    set_file=BILL_EXTRACTION_SET,
+    metrics=BILL_METRICS,
+    run_case=_bill_case,
+    score_case=_bill_score,
+    check_case=_check_bill_case,
+)
+
 # Each eval issue registers its step here (E0 shipped it empty; I2 adds item_normalization,
-# P6 adds note_parse, P2 adds week_plan, P4 adds daily_check, B5 adds swap_by_preference).
+# P6 adds note_parse, P2 adds week_plan, P4 adds daily_check, B5 adds swap_by_preference,
+# E1 adds bot_intent, E2 adds bill_extraction).
 STEPS: Mapping[str, Step] = {
     ITEM_NORMALIZATION.name: ITEM_NORMALIZATION,
     NOTE_PARSE.name: NOTE_PARSE,
     WEEK_PLAN.name: WEEK_PLAN,
     DAILY_CHECK.name: DAILY_CHECK,
     SWAP_BY_PREFERENCE.name: SWAP_BY_PREFERENCE,
+    BOT_INTENT.name: BOT_INTENT,
+    BILL_EXTRACTION.name: BILL_EXTRACTION,
 }
 
 
@@ -644,6 +1082,13 @@ def _plan(args: argparse.Namespace, steps: Mapping[str, Step]) -> Plan:
     if not sets_dir.is_dir():
         raise Refused("sets dir does not exist")
     eval_set = load_set(sets_dir / step.set_file)
+    eval_set = replace(eval_set, cases=[replace(c, sets_dir=sets_dir) for c in eval_set.cases])
+    if step.check_case is not None:
+        for number, case in enumerate(eval_set.cases, 1):
+            try:
+                step.check_case(case)
+            except ValueError as exc:
+                raise Refused(f"case {number}: {exc}") from None
 
     try:
         prompt = app_llm.load_prompt(step.prompt)
@@ -690,7 +1135,7 @@ def _execute(plan: Plan, client: Any, held_out: bool, now: Callable[[], datetime
     ran: list[Case] = []
     not_run: list[str] = []
     errors: dict[str, str] = {}
-    passes: dict[str, dict[str, bool]] = {}
+    passes: dict[str, dict[str, bool | None]] = {}
     stopped: str | None = None
     try:
         for index, case in enumerate(cases):
@@ -699,7 +1144,10 @@ def _execute(plan: Plan, client: Any, held_out: bool, now: Callable[[], datetime
                 result = step.score_case(case, output)
                 if set(result) != set(step.metrics):
                     raise ValueError("score_case returned other metrics than the step declares")
-                outcome = {m: result[m] is True for m in step.metrics}
+                # True or False per metric; None leaves the case out of that metric (E1).
+                outcome = {
+                    m: (None if result[m] is None else result[m] is True) for m in step.metrics
+                }
             except app_llm.CapExceeded as exc:
                 call.stopped = call.stopped or (
                     "spend_limit" if isinstance(exc, app_llm.SpendLimitReached) else "cap"
@@ -727,12 +1175,15 @@ def _execute(plan: Plan, client: Any, held_out: bool, now: Callable[[], datetime
         slices["held_out"] = [c for c in ran if c.held_out]
     scores = {
         m: {
-            name: _slice(sum(passes[c.id][m] for c in group), len(group))
+            name: _slice(
+                sum(passes[c.id][m] is True for c in group),
+                sum(passes[c.id][m] is not None for c in group),
+            )
             for name, group in slices.items()
         }
         for m in step.metrics
     }
-    failed = {m: [c.id for c in ran if not passes[c.id][m]] for m in step.metrics}
+    failed = {m: [c.id for c in ran if passes[c.id][m] is False] for m in step.metrics}
 
     conn = app_db.connect(plan.db_path)
     try:
