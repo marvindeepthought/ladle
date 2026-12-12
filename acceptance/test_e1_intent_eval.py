@@ -47,6 +47,22 @@ Test-author choices where the contract is open (stated so a reviewer can check t
   finding it empty after the run; the eval database (`--db`) must hold no seeded case rows.
 - bars.yaml is read with a small line reader (PyYAML is not a declared dependency).
 
+Case codes (16.7 "Case codes (E1 tuning, 12 Dec)"), test-author choices:
+- The runner part is checked with a toy step registered as `bot_intent` (so caps.yaml and
+  bars.yaml accept it) on the same fixture set: its `run_case` makes no model call unless the
+  test says so, and its `case_codes` returns codes the test picks, some breaking the pattern.
+- A name that breaks `^[a-z0-9_+]{1,60}$` is open (replaced or dropped): the test checks only
+  that every name in the report matches and the bad name is not there.
+- `bot_intent`'s codes per case (`CODES`) are worked out by hand from `MODEL_REPLIES` and 8.2.
+  "Wrong fields" compares the label's scored fields (date, from_date, to_date, slot, dish,
+  actual_dish, note_type) with the model's first `choose_action` as 16.7's field metrics do
+  (enums lower-cased, dishes by id), whatever the action: so h02 (wrong action, same date and
+  slot) is `none` and t07 (date outside the window) is `date`. t13 (a refusal stop with a tool
+  call) may give `chose` `none` or the named action: whether a refused call is "usable" is open.
+  The keyword code is `run.keyword_action` on the case text (t17: the full or the cut text).
+- A second run (`VARIANT_REPLIES`) covers `invalid` (an action name not in 8.2), an action
+  name in other casing (`chose` is the 8.2 name) and several wrong fields joined by `+`.
+
 Every model call goes to a fake; no key is read and no network is used (the H7 plugin would
 fail the run). Dishes, notes, bills and phrasings are synthetic.
 """
@@ -397,8 +413,9 @@ class E1:
             pytest.fail("B9: evals/run.py STEPS has no `bot_intent` step (tech-design 16.7)")
         return steps[STEP]
 
-    def main(self, *extra: str, client: Any) -> Outcome:
-        self.step()
+    def main(self, *extra: str, client: Any, steps: Any = None) -> Outcome:
+        if steps is None:
+            self.step()
         self.runs += 1
         out_dir = self.tmp / f"out{self.runs}"
         argv = [
@@ -414,7 +431,7 @@ class E1:
         ]
         self.capsys.readouterr()
         try:
-            code = self.run.main(argv, client=client, steps=None, now=Clock(FIXED_NOW))
+            code = self.run.main(argv, client=client, steps=steps, now=Clock(FIXED_NOW))
         except SystemExit as exc:
             code = exc.code if isinstance(exc.code, int) else 2
         captured = self.capsys.readouterr()
@@ -752,3 +769,247 @@ def test_B9_check_counts_the_set_without_a_model(e1: E1) -> None:
     assert code == 0, f"B9: --check on a valid set exited {code}"
     assert f"cases {len(ALL_IDS)}, held out {len(HELD_OUT_IDS)}" in out
     assert not client.touched, "B9: --check used the model client"
+
+
+# ---------------------------------------------------------------------------------------------
+# B9: case codes (tech-design 16.7 "Case codes (E1 tuning, 12 Dec)")
+
+CODE_RE = re.compile(r"^[a-z0-9_+]{1,60}$")
+CODE_TEXT_MARKER = "E1CODETEXT"
+BAD_NAME = "Bad Name E1CODENAME"
+
+
+class E1ToyCaseFailure(Exception):
+    """A toy step's own case error; its message carries a marker the report must not hold."""
+
+
+# Codes the toy step returns for every case it runs, and what the report must hold for them.
+TOY_CODES = {
+    "kept": "fine_code",
+    "joined": "date+slot",
+    "digits": "abc123",
+    "spaced": "has space",
+    "upper": "SHOW_PLAN",
+    "long": "x" * 61,
+    "empty": "",
+    "text": f"{CODE_TEXT_MARKER} free text",
+    BAD_NAME: "fine",
+}
+TOY_EXPECTED = {
+    "kept": "fine_code",
+    "joined": "date+slot",
+    "digits": "abc123",
+    "spaced": "other",
+    "upper": "other",
+    "long": "other",
+    "empty": "other",
+    "text": "other",
+}
+TOY_ERROR_ID = "t03"
+
+
+def _toy_step(e1: E1, *, codes: bool = True, call_model: bool = False) -> Any:
+    def run_case(call: Any, case: Any) -> Any:
+        if case.id == TOY_ERROR_ID:
+            raise E1ToyCaseFailure(f"{CODE_TEXT_MARKER} {case.data['text']}")
+        if call_model:
+            call([{"role": "user", "content": case.data["text"]}])
+        return case.id
+
+    def score_case(case: Any, output: Any) -> dict[str, bool]:
+        return {"ran": output == case.id}
+
+    kwargs: dict[str, Any] = {
+        "name": STEP,
+        "purpose": "bot_intent",
+        "prompt": "bot_intent",
+        "set_file": SET_FILE,
+        "metrics": ("ran",),
+        "run_case": run_case,
+        "score_case": score_case,
+    }
+    if codes:
+        kwargs["case_codes"] = lambda case, output: dict(TOY_CODES)
+    try:
+        return e1.run.Step(**kwargs)
+    except TypeError as exc:
+        pytest.fail(f"B9: Step has no `case_codes` field (16.7 case codes): {exc}")
+
+
+def _assert_codes_shape(report: dict[str, Any], ids: list[str]) -> dict[str, dict[str, str]]:
+    assert "case_codes" in report, "B9: a step with case_codes gives the report `case_codes`"
+    codes = report["case_codes"]
+    assert isinstance(codes, dict)
+    assert list(codes) == ids, (
+        f"B9: case_codes must hold every case run, in set order: {list(codes)} vs {ids}"
+    )
+    for case_id, per_case in codes.items():
+        assert isinstance(per_case, dict) and per_case, f"B9: no codes for case {case_id}"
+        for name, code in per_case.items():
+            assert isinstance(name, str) and CODE_RE.match(name), (
+                f"B9: case {case_id} has a code name outside ^[a-z0-9_+]{{1,60}}$"
+            )
+            assert isinstance(code, str) and CODE_RE.match(code), (
+                f"B9: case {case_id} code {name} is outside ^[a-z0-9_+]{{1,60}}$"
+            )
+    return dict(codes)
+
+
+def test_B9_case_codes_are_written_only_for_a_step_that_sets_them(e1: E1) -> None:
+    with_codes = e1.main(client=FakeClient(), steps={STEP: _toy_step(e1)})
+    assert with_codes.code == 0, f"B9: the toy run did not complete: {with_codes.err}"
+    assert with_codes.report is not None
+    _assert_codes_shape(with_codes.report, TUNING_IDS)
+
+    without = e1.main(client=FakeClient(), steps={STEP: _toy_step(e1, codes=False)})
+    assert without.code == 0, f"B9: the toy run did not complete: {without.err}"
+    assert without.report is not None
+    assert "case_codes" not in without.report, (
+        "B9: a step without case_codes leaves the report as before (no `case_codes` field)"
+    )
+
+
+def test_B9_case_codes_keep_only_safe_codes_and_name_case_errors(e1: E1) -> None:
+    outcome = e1.main("--held-out", client=FakeClient(), steps={STEP: _toy_step(e1)})
+    assert outcome.code == 0, f"B9: the toy run did not complete: {outcome.err}"
+    report = outcome.report
+    assert report is not None
+    codes = _assert_codes_shape(report, ALL_IDS)
+    assert codes[TOY_ERROR_ID] == {"error": "e1toycasefailure"}, (
+        "B9: a case error's codes are {'error': <exception class name, lower-cased>}; got "
+        f"{codes[TOY_ERROR_ID]}"
+    )
+    for case_id in ALL_IDS:
+        if case_id == TOY_ERROR_ID:
+            continue
+        got = codes[case_id]
+        for name, want in TOY_EXPECTED.items():
+            assert got.get(name) == want, (
+                f"B9: case {case_id} code {name!r} is {got.get(name)!r}, 16.7 gives {want!r} "
+                "(a code outside the pattern becomes `other`)"
+            )
+        assert BAD_NAME not in got, "B9: a code name outside the pattern reached the report"
+    dumped = json.dumps(report, ensure_ascii=False)
+    for marker in (CODE_TEXT_MARKER, "E1CODENAME", CASE_TEXT_MARKER):
+        assert marker not in dumped, "B9: free text reached the report through case codes"
+    for where, text in (("stdout", outcome.out), ("stderr", outcome.err)):
+        assert CODE_TEXT_MARKER not in text, f"B9: free text from case codes reached {where}"
+
+
+def test_B9_case_codes_leave_out_cases_not_run(e1: E1) -> None:
+    # bot_intent's estimate per call is 900 * $2/MTok + 1,000 * $10/MTok = $0.0118 and a call
+    # costs $0.003 (120 tokens out), so under $0.012 the first call fits and the second does not.
+    step = _toy_step(e1, call_model=True)
+    outcome = e1.main("--cap", "0.012", client=FakeClient(), steps={STEP: step})
+    assert outcome.code == 3, f"B9: the capped toy run should stop with exit 3: {outcome.err}"
+    report = outcome.report
+    assert report is not None
+    assert report["case_ids"] == ["t01"], "B9 test setup: only t01 should fit under the cap"
+    _assert_codes_shape(report, ["t01"])
+
+
+# bot_intent codes per case for MODEL_REPLIES: chose, rejected, wrong_fields (keyword apart).
+NONE = "none"
+CODES: dict[str, tuple[str | set[str], str, str]] = {
+    "t01": ("show_plan", NONE, "to_date"),
+    "h01": ("show_spend", NONE, NONE),
+    "t02": ("swap_meal", NONE, NONE),  # casing differs from the label, values equal
+    "t03": ("swap_meal", NONE, "dish"),  # dish missing
+    "t04": ("out_of_scope", NONE, NONE),
+    "t05": ("skip_day", NONE, NONE),  # wrong action; the label has no fields
+    "h02": ("swap_meal", NONE, NONE),  # wrong action, same date and slot
+    "t06": (NONE, "no_tool_call", NONE),
+    "t07": ("skip_day", "date_window", "date"),
+    "t08": ("cancel_note", NONE, NONE),
+    "t09": ("bill_save_anyway", NONE, NONE),
+    "h03": ("help", NONE, NONE),
+    "t10": ("set_meal_status", NONE, NONE),
+    "t11": ("add_note", NONE, NONE),  # the extra date is not a label field
+    "t12": ("show_notes", NONE, NONE),  # only the first block counts
+    "t13": ({NONE, "show_shopping_list"}, "refusal", NONE),
+    "t17": ("help", NONE, NONE),
+}
+
+VARIANT_REPLIES = dict(MODEL_REPLIES)
+VARIANT_REPLIES.update(
+    {
+        # An action name in other casing: validate lower-cases it; chose is the 8.2 name.
+        "t01": (
+            [tool_use(raw("Show_Plan", from_date="2026-12-16", to_date="2026-12-18"))],
+            "tool_use",
+        ),
+        # Three scored fields wrong (all valid in the window): joined by + in sorted order.
+        "t02": (
+            [tool_use(raw("swap_meal", date="2026-12-18", slot="lunch", dish="Tomato rice"))],
+            "tool_use",
+        ),
+        # An action name not in 8.2.
+        "t04": ([tool_use(raw("book_taxi"))], "tool_use"),
+    }
+)
+VARIANT_CODES = dict(CODES)
+VARIANT_CODES.update(
+    {
+        "t01": ("show_plan", NONE, "to_date"),
+        "t02": ("swap_meal", NONE, "date+dish+slot"),
+        "t04": ("invalid", "unknown_action", NONE),
+    }
+)
+
+
+def _assert_bot_intent_codes(
+    e1: E1,
+    report: dict[str, Any],
+    ids: list[str],
+    table: dict[str, tuple[str | set[str], str, str]],
+) -> None:
+    codes = _assert_codes_shape(report, ids)
+    for case_id in ids:
+        got = codes[case_id]
+        if case_id in ERROR_IDS:
+            assert got == {"error": "valueerror"}, (
+                f"B9: label-error case {case_id} must have codes {{'error': 'valueerror'}}, "
+                f"got {got}"
+            )
+            continue
+        assert set(got) == {"chose", "rejected", "wrong_fields", "keyword"}, (
+            f"B9: bot_intent codes are chose, rejected, wrong_fields and keyword; case "
+            f"{case_id} has {sorted(got)}"
+        )
+        chose, rejected, wrong = table[case_id]
+        allowed = chose if isinstance(chose, set) else {chose}
+        assert got["chose"] in allowed, (
+            f"B9: case {case_id} chose={got['chose']!r}, 16.7 gives {sorted(allowed)}"
+        )
+        assert got["rejected"] == rejected, (
+            f"B9: case {case_id} rejected={got['rejected']!r}, 16.7 gives {rejected!r}"
+        )
+        assert got["wrong_fields"] == wrong, (
+            f"B9: case {case_id} wrong_fields={got['wrong_fields']!r}, 16.7 gives {wrong!r}"
+        )
+        text = CASES[case_id]["text"]
+        keyword = {e1.run.keyword_action(text), e1.run.keyword_action(text[:MAX_TEXT_CHARS])}
+        assert got["keyword"] in keyword, (
+            f"B9: case {case_id} keyword={got['keyword']!r}, keyword_action gives {keyword}"
+        )
+
+
+def test_B9_bot_intent_case_codes_say_why_each_case_scored_as_it_did(e1: E1) -> None:
+    outcome = e1.main(client=FakeClient())
+    assert outcome.code == 0, f"B9: the run did not complete: {outcome.err}"
+    assert outcome.report is not None
+    _assert_bot_intent_codes(e1, outcome.report, TUNING_IDS, CODES)
+
+    held = e1.main("--held-out", client=FakeClient())
+    assert held.code == 0, f"B9: the held-out run did not complete: {held.err}"
+    assert held.report is not None
+    _assert_bot_intent_codes(e1, held.report, ALL_IDS, CODES)
+
+
+def test_B9_bot_intent_case_codes_name_invalid_actions_and_join_wrong_fields(e1: E1) -> None:
+    outcome = e1.main(client=FakeClient(VARIANT_REPLIES))
+    assert outcome.code == 0, f"B9: the run did not complete: {outcome.err}"
+    assert outcome.report is not None
+    _assert_bot_intent_codes(e1, outcome.report, TUNING_IDS, VARIANT_CODES)
+    dumped = json.dumps(outcome.report, ensure_ascii=False)
+    assert "book_taxi" not in dumped, "B9: an action name the model made up reached the report"
