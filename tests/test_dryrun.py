@@ -180,3 +180,19 @@ def test_status_spend_leaves_out_preload(
     capsys.readouterr()
     assert dryrun.main(["status"]) == 0
     assert "model spend 0.2500 USD" in capsys.readouterr().out
+
+
+def test_status_month_spend_counts_preload(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """`month spend` is what the cap sees in the fake month, so it includes the preload."""
+    path = tmp_path / "ladle.db"
+    db.migrate(path)
+    monkeypatch.setenv("LADLE_DB_PATH", str(path))
+    monkeypatch.setenv("LADLE_DRY_RUN", "1")
+    assert dryrun.main(["preload-spend", "5"]) == 0
+    capsys.readouterr()
+    assert dryrun.main(["status"]) == 0
+    out = capsys.readouterr().out
+    assert "model spend 0.0000 USD" in out
+    assert "month spend 5.0000 USD" in out

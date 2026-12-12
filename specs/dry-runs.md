@@ -10,8 +10,8 @@ One sitting, about 90 minutes [guess], two phones (his and a second Telegram acc
 
 - Venue: the prod Fly app `ladle-kitchen` before go-live (his decision card, 12 Dec, decisions.md; prod holds no household data yet).
 - The build with this kit deployed (`fly deploy` from main after wave 4 merges).
-- A4 (#113, scheduler) and F6 (#112, items seed) merged. Without A4, run each timed job by hand with `job` at the time shown (marked "pre-A4" below); without F6, D3 can't run (no `items` rows, so rule 2 fails every dish).
-- A dry-run spend cap of $3 for the test key across the sitting (his "okay", 12 Dec, decisions.md), separate from the $2 wave 4 smoke-run cap. `D status` prints `model spend <usd> USD` (every logged call, the preload left out; `/spend` and the cost line include the preload, so don't use them for this); read it at the start of each part and stop the sitting at $3. The test workspace's own Console limit is the backstop.
+- The deployed build has A4 (#113, scheduler) and F6 (#112, items seed): the scheduler runs the timed jobs as the fake clock passes them, and D3 needs the `items` rows (without them rule 2 fails every dish).
+- A dry-run spend cap of $3 for the test key across the sitting (his "okay", 12 Dec, decisions.md), separate from the $2 wave 4 smoke-run cap. `D status` prints `model spend <usd> USD`: every call logged in this database, the preload left out (a refused call costs 0; a call that failed after it was sent counts at its estimate). The cap is per sitting, not per database: before throwing a database away (a run repeated from a fresh one), write its `model spend` down and add it to every later reading. Read it at the start of each part and stop the sitting at $3. (`/spend` is grocery spend; `/admin` and the cost line include the preload, so neither reads the cap.)
 - Private files on his laptop: the seed files (`ladle/drafts/seed/catalog.json`, `usual_haul.json`, `items.json`, or his edited copies), one old veg-bill photo on his phone (any past bill from the private eval folder), his list of recorded phrasings (`ladle/evals/intent-phrasings.md`). None of them goes into the repo.
 
 **Secrets for the sitting** (test values only; prd 13: never the household chats or the prod key):
@@ -37,7 +37,7 @@ D() { fly ssh console -a ladle-kitchen -C "python -m app.dryrun $*"; }
 D status        # dry run: on; all four secret names "set"; real and fake time
 ```
 
-If `status` shows a secret as not set although `fly secrets list` names it, `fly ssh console` isn't passing the app's environment [unverified]; then prefix commands with `env $(cat /proc/1/environ | tr '\0' ' ')` or ask the coordinator for a fix before going on.
+If `status` shows a secret as not set although `fly secrets list` names it, `fly ssh console` isn't passing the app's environment [unverified]; then stop and ask the coordinator for a fix before going on. Don't paste the machine's environment onto a command line: that puts the secrets in the process list and the shell history.
 
 **Load the data** (fresh volume or freshly emptied database):
 
@@ -63,7 +63,7 @@ D clips         # a silent clip per dish, so D1 can play audio from the cache
 | 1 | `D clock set SUN0T17:00:00+05:30` | |
 | 2 | Send the old veg-bill photo to the test bot from phone 1 | the bill reply: store, date, total, line count; tap Show lines |
 | 3 | Compare every line with the paper bill; tap Looks right | **you see:** each line's item, quantity and price match the paper bill |
-| 4 | `D clock set SUN0T20:58:00+05:30`, then wait 3 minutes (pre-A4: `D job week_plan` after `D clock set SUN0T21:00:00+05:30`) | no fallback notice (there is a bill) |
+| 4 | `D clock set SUN0T20:58:00+05:30`, then wait 3 minutes | no fallback notice (there is a bill) |
 | 5 | `D check D3 --since SUN0T17:00:00+05:30` | **check:** bill applied with total_ok, week_plan run at or after 21:00 with a plan, no hard-rule break outside relaxed slots (sambar gap is rule 3), Monday lunch planned |
 
 ### 2. D1 Kitchen day, part 1 (`MON1`)
@@ -102,15 +102,15 @@ D4 forces each fallback once; D5 lowers the headroom under the month cap so the 
 
 | Step | Do | You see |
 | --- | --- | --- |
-| 1 | `D clock set WED1T20:10:00+05:30` and wait 5 minutes: the scheduler runs the 20:00 daily check on the jump (pre-A4: `D job daily_check`) | a notice only if that run has a fallback cause |
+| 1 | `D clock set WED1T20:10:00+05:30` and wait 5 minutes: the scheduler runs the 20:00 daily check on the jump | a notice only if that run has a fallback cause |
 | 2 | `D clock set WED1T20:15:00+05:30`. From phone 1 add a note that takes out the main item of a dish planned for Thursday (`no <item> this week`) and Confirm; then `D clock set WED1T20:20:00+05:30`; `D job daily_check --force model_error` | **you see:** within 5 minutes one two-line notice on both phones: the model failed, code planned alone |
 | 3 | `D clock set WED1T20:30:00+05:30`. Add a second such note for another Thursday dish and Confirm; then `D clock set WED1T20:40:00+05:30`; `D job daily_check --force model_error` | **you see:** no message (same causes as the run before: decided quiet) |
-| 4 | `D clock set FRI1T12:00:00+05:30`. Add a note that takes out the main item of a dish planned for Saturday and Confirm (so tonight's check needs the model). Then take the month total from the cost line or `/spend` (these include any preload) and `D preload-spend <14 minus that total minus 0.05>` | |
+| 4 | `D clock set FRI1T12:00:00+05:30`. Add a note that takes out the main item of a dish planned for Saturday and Confirm (so tonight's check needs the model). Then read `month spend` from `D status` (the month total the cap sees) and `D preload-spend <14 minus that total minus 0.05>` | |
 | 5 | Send bot messages until one is refused | **you see:** the bot says it can't read messages now and offers the slash commands (cut order step 4); slash commands still work |
-| 6 | `D clock set FRI1T22:25:00+05:30`: the scheduler runs the 20:00 daily check on the jump (its window runs to 23:00), now inside the quiet hours; no `D job` here (pre-A4: `D job daily_check`) | **you see:** nothing tonight |
+| 6 | `D clock set FRI1T22:25:00+05:30`: the scheduler runs the 20:00 daily check on the jump (its window runs to 23:00), now inside the quiet hours; no `D job` here | **you see:** nothing tonight |
 | 7 | `D clock set SAT1T07:10:00+05:30` | **you see:** one notice on both phones: the model budget ran out, code planned alone (held through the quiet hours) |
 | 8 | Do not send a bill this week. `D clock set SUN1T09:00:00+05:30`; reload the screen | **you see (D1, part 2):** the Sunday message, no blank screen |
-| 9 | `D clock set SUN1T20:58:00+05:30`; wait for 21:00 (pre-A4: `D job week_plan` at 21:00) | **you see:** one notice: no bill by 9 PM, planned from the pantry and the usual haul (sent even in quiet hours later, as it is a week plan) |
+| 9 | `D clock set SUN1T20:58:00+05:30`; wait for 21:00 | **you see:** one notice naming both causes: no bill by 9 PM (planned from the pantry and the usual haul) and the model budget ran out (the preloaded month is still capped), code planned alone (sent even in quiet hours later, as it is a week plan) |
 | 10 | Wait for 21:30 (the weekly cost line checks every 5 minutes) | **you see:** the cost line on phone 1 (admin) only; its figures add up |
 | 11 | `D check D4 --since WED1T19:00:00+05:30` | **check:** no_bill, model_error, cap and a relaxed or code-filled run each seen; one notice row per fallback run; both users got each sent notice; none in quiet hours except week_plan; repeats quiet |
 | 12 | `D check D5 --since MON1T08:00:00+05:30` | **check:** every run's spend is the sum of its calls; every ok call has a cost; a cap refusal and no ok call after it this month; a job cut to code by the cap; the weekly line adds up |
@@ -137,7 +137,7 @@ LADLE_DB_PATH=/tmp/fresh/ladle.db python -m app.dryrun fingerprint
 wait; rm -rf /tmp/fresh; exit
 ```
 
-[unverified: not run on Fly; the 256 MB machine holding two copies for 25 seconds is the risk. If the live app is killed for memory, Fly restarts it and the step is run again after `fly scale memory 512 -a ladle-kitchen` for the sitting.] The copy has no bot secrets (it must not poll the test bot) and no model key, and `/healthz` is called without the Fly probe header so it reads the restored database. `dryrun.json` is copied so the fresh copy reads the same fake date (the fingerprint covers meals from yesterday on). Steps 3 to 5 restore through the same code a new volume's startup runs (tech-design 11.1), from the backups on this volume. A restore onto a brand-new Fly volume needs the bucket as its store (a new volume can't reach `/data/dryrun-backups`); it is rehearsed once after go-live, not in the sitting (his decision card, 12 Dec, decisions.md), because in the sitting it would put a fake-dated backup in the real bucket.
+[unverified: not run on Fly; the 256 MB machine holding two copies for 25 seconds is the risk. If the live app is killed for memory, Fly restarts it and the step is run again after `fly scale memory 512 -a ladle-kitchen` for the sitting.] The second copy runs its own scheduler on `/tmp/fresh` (the copy takes the lease of its own database): a job due at the fake time, such as `alerts`, may run there for those 25 seconds. That is expected and touches only the copy, except that a `backup` run would add a key under `/data/dryrun-backups`, which L1 wipes. The copy has no bot secrets (it must not poll the test bot) and no model key, and `/healthz` is called without the Fly probe header so it reads the restored database. `dryrun.json` is copied so the fresh copy reads the same fake date (the fingerprint covers meals from yesterday on). Steps 3 to 5 restore through the same code a new volume's startup runs (tech-design 11.1), from the backups on this volume. A restore onto a brand-new Fly volume needs the bucket as its store (a new volume can't reach `/data/dryrun-backups`); it is rehearsed once after go-live, not in the sitting (his decision card, 12 Dec, decisions.md), because in the sitting it would put a fake-dated backup in the real bucket.
 
 ## Sign-off
 
