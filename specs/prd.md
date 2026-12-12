@@ -10,7 +10,7 @@ Ladle plans lunch and dinner, Monday to Saturday, for one home in India with a T
 
 ## 2. Out of scope (v2 list)
 
-WhatsApp; voice notes to the bot (Tamil or English); a general house-manager bot beyond meals, groceries and spend (a later idea; the action set in 5.7 is built so new kinds of action can be added); group chats with the bot; e-ink or custom hardware; nutrient-gap check; payment alerts or bank SMS parsing; placing or drafting orders; per-person nutrition; breakfast; more than one household; Sunday meals; multi-language UI beyond Tamil dish names and English for the household; recipe steps; the "cook proposes, Ladle checks" flipped loop (fallback only if week 1 shows she wants to decide).
+WhatsApp; voice notes to the bot (Tamil or English); a general house-manager bot beyond meals, groceries and spend (a later idea; the action set in 5.7 is built so new kinds of action can be added); group chats with the bot; e-ink or custom hardware; nutrient-gap check; payment alerts or bank SMS parsing; placing or drafting orders; per-person nutrition; breakfast; more than one household; Sunday meals; multi-language UI beyond Tamil dish names and English for the household; recipe steps; the "cook proposes, Ladle checks" flipped loop (fallback only if week 1 shows she wants to decide). 🆕 Meat dishes, planned for lunch only and at most once a week, matched to the same-morning meat order (in v1 that lunch is skipped through the bot; Kirushanth, 12 Dec).
 
 ## 3. Terms
 
