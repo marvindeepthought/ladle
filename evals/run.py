@@ -965,7 +965,7 @@ def load_set(path: Path) -> EvalSet:
         marker = json.loads(last_line)
     except ValueError:
         marker = None
-    if marker != {"complete": True}:
+    if not _is_marker(marker):
         raise Refused(
             f'set file has no {{"complete": true}} marker as its last line ({last_number})'
         )
@@ -979,7 +979,7 @@ def load_set(path: Path) -> EvalSet:
             raise Refused(f"set file line {number}: not JSON") from None
         if not isinstance(obj, dict):
             raise Refused(f"set file line {number}: not a JSON object")
-        if obj == {"complete": True}:
+        if "complete" in obj:
             raise Refused(f"set file line {number}: complete marker before the last line")
         case_id = obj.get("id")
         if not isinstance(case_id, str) or not case_id:
@@ -992,7 +992,28 @@ def load_set(path: Path) -> EvalSet:
         seen.add(case_id)
         fields = {k: v for k, v in obj.items() if k not in ("id", "held_out")}
         cases.append(Case(case_id, held_out, fields))
+    counts = {"n": len(cases), "held_out": sum(c.held_out for c in cases)}
+    for key, actual in counts.items():
+        if key in marker and marker[key] != actual:
+            raise Refused(f"set file line {last_number}: marker {key} does not match the cases")
     return EvalSet(path, hashlib.sha256(data).hexdigest(), cases)
+
+
+_MARKER_COUNTS = ("n", "held_out")
+
+
+def _is_marker(obj: object) -> bool:
+    """The last line: `complete` true, plus optional whole-number counts `n` and `held_out`."""
+    if not isinstance(obj, dict) or obj.get("complete") is not True:
+        return False
+    for key, value in obj.items():
+        if key == "complete":
+            continue
+        if key not in _MARKER_COUNTS:
+            return False
+        if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+            return False
+    return True
 
 
 # --- Git ------------------------------------------------------------------------------------
