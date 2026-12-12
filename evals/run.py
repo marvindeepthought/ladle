@@ -110,6 +110,27 @@ class Step:
     score_case: Callable[[Case, Any], Mapping[str, bool | None]]
     # E2: called on every case (held out included) before anything is sent; ValueError refuses.
     check_case: Callable[[Case], None] | None = None
+    # E1: codes for a case that failed a metric (what the model chose and why), for the report's
+    # `diagnostics`. Values must be codes (DIAGNOSTIC_VALUE); anything else is left out.
+    diagnose: Callable[[Case, Any], Mapping[str, str | None]] | None = None
+
+
+# A diagnostic value is a code: lower-case names joined by commas, never case or model text.
+DIAGNOSTIC_VALUE = re.compile(r"[a-z0-9_]+(,[a-z0-9_]+)*")
+DIAGNOSTIC_KEY = re.compile(r"[a-z_]{1,30}")
+
+
+def _diagnostic(raw: Mapping[str, str | None]) -> dict[str, str | None]:
+    """Only code-shaped keys and values (at most 200 characters) reach the report."""
+    out: dict[str, str | None] = {}
+    for key, value in raw.items():
+        if not isinstance(key, str) or not DIAGNOSTIC_KEY.fullmatch(key):
+            continue
+        if value is None or (
+            isinstance(value, str) and len(value) <= 200 and DIAGNOSTIC_VALUE.fullmatch(value)
+        ):
+            out[key] = value
+    return out
 
 
 # --- week_plan (P2, tech-design 6.5 and 16.7) -----------------------------------------------
@@ -630,8 +651,16 @@ def _intent_case(call: CaseCall, case: Case) -> dict[str, Any]:
                 tool_choice={"type": "auto"},
             )
             blocks, stop = bot_intent.tool_blocks(result.message)
+            named: str | None = None
+            reason: str | None = None
             try:
                 first, _rest = bot_intent.read_reply(blocks, stop)
+                raw_action = first.get("action")
+                if (
+                    isinstance(raw_action, str)
+                    and raw_action.strip().lower() in bot_actions.ACTIONS
+                ):
+                    named = raw_action.strip().lower()
                 choice = bot_actions.validate(conn, first, today=today)
                 got_action = choice.action
                 got_fields = {
@@ -639,8 +668,9 @@ def _intent_case(call: CaseCall, case: Case) -> dict[str, Any]:
                     for k, v in choice.fields.items()
                     if k not in INTENT_FREE_TEXT
                 }
-            except bot_actions.Rejected:
+            except bot_actions.Rejected as exc:
                 got_action, got_fields = "unclear", {}  # prod asks a clarify question
+                reason = str(exc.reason)
         finally:
             conn.close()
     return {
@@ -649,6 +679,21 @@ def _intent_case(call: CaseCall, case: Case) -> dict[str, Any]:
         "action": got_action,
         "fields": got_fields,
         "keyword": keyword_action(text),
+        "named": named,
+        "reason": reason,
+    }
+
+
+def _intent_diagnose(case: Case, output: Any) -> Mapping[str, str | None]:
+    """Codes only: the action scored, the one the model named, the rejection, field names."""
+    want, got = output["want_fields"], output["fields"]
+    differ = sorted(k for k in want if got.get(k) != want[k])
+    return {
+        "expected": output["want_action"],
+        "chosen": output["action"],
+        "named": output["named"],
+        "rejected": output["reason"],
+        "fields_differ": ",".join(differ) or None,
     }
 
 
@@ -683,6 +728,7 @@ BOT_INTENT = Step(
     metrics=INTENT_METRICS,
     run_case=_intent_case,
     score_case=_intent_score,
+    diagnose=_intent_diagnose,
 )
 
 
@@ -1157,6 +1203,7 @@ def _execute(plan: Plan, client: Any, held_out: bool, now: Callable[[], datetime
     not_run: list[str] = []
     errors: dict[str, str] = {}
     passes: dict[str, dict[str, bool | None]] = {}
+    diagnostics: dict[str, dict[str, str | None]] = {}
     stopped: str | None = None
     try:
         for index, case in enumerate(cases):
@@ -1169,6 +1216,8 @@ def _execute(plan: Plan, client: Any, held_out: bool, now: Callable[[], datetime
                 outcome = {
                     m: (None if result[m] is None else result[m] is True) for m in step.metrics
                 }
+                if step.diagnose is not None and False in outcome.values():
+                    diagnostics[case.id] = _diagnostic(step.diagnose(case, output))
             except app_llm.CapExceeded as exc:
                 call.stopped = call.stopped or (
                     "spend_limit" if isinstance(exc, app_llm.SpendLimitReached) else "cap"
@@ -1236,6 +1285,7 @@ def _execute(plan: Plan, client: Any, held_out: bool, now: Callable[[], datetime
         "errors": errors,
         "scores": scores,
         "failed_case_ids": failed,
+        **({"diagnostics": diagnostics} if step.diagnose is not None else {}),
         "cap_usd": plan.cap,
         "cost_usd": cost,
         "stopped": stopped,

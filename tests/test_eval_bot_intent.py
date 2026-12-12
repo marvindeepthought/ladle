@@ -239,3 +239,56 @@ def test_message_is_cut_like_the_poller(run: ModuleType, tmp_path: Path) -> None
     report = _report(run, tmp_path, [_case("c1", text, {"action": "help"})], client)
     assert report["scores"]["action_correct"]["all"]["passed"] == 1
     assert "TAILMARK" not in client.turns[0]
+
+
+def test_failed_cases_get_code_only_diagnostics(run: ModuleType, tmp_path: Path) -> None:
+    cases = [
+        _case("ok", "whats for dinner", {"action": "show_plan", "from_date": TODAY,
+                                          "to_date": TODAY}),
+        _case("rej", "how much did we spend", {"action": "show_spend", "month": "2026-12"}),
+        _case("dish", "vatha kolambu tmrw lunch", {"action": "swap_meal", "date": "2026-12-15",
+                                                   "slot": "lunch", "dish": "Vatha kuzhambu"}),
+        _case("none", "hmm what", {"action": "show_notes"}),
+    ]  # fmt: skip
+    client = _Client(
+        {
+            "whats for dinner": _tool_input("show_plan", from_date=TODAY, to_date=TODAY),
+            "how much did we spend": _tool_input("show_spend", month="2026-12"),  # no group_by
+            "vatha kolambu tmrw lunch": _tool_input(
+                "swap_meal", date="2026-12-15", slot="lunch", dish="Rasam"
+            ),
+            "hmm what": None,
+        }
+    )
+    report = _report(run, tmp_path, cases, client)
+    assert report["diagnostics"] == {
+        "rej": {
+            "expected": "show_spend",
+            "chosen": "unclear",
+            "named": "show_spend",
+            "rejected": "bad_fields",
+            "fields_differ": "month",
+        },
+        "dish": {
+            "expected": "swap_meal",
+            "chosen": "swap_meal",
+            "named": "swap_meal",
+            "rejected": None,
+            "fields_differ": "dish",
+        },
+        "none": {
+            "expected": "show_notes",
+            "chosen": "unclear",
+            "named": None,
+            "rejected": "no_tool_call",
+            "fields_differ": None,
+        },
+    }
+    assert "spend" not in json.dumps(report["diagnostics"]).replace("show_spend", "")
+
+
+def test_diagnostic_values_that_are_not_codes_are_left_out(run: ModuleType) -> None:
+    got = run._diagnostic(
+        {"chosen": "skip_day", "text": "Skip Friday!", "x y": "a", "n": None, "long": "a" * 201}
+    )
+    assert got == {"chosen": "skip_day", "n": None}
