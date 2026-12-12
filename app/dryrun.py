@@ -188,26 +188,52 @@ def cmd_status(args: argparse.Namespace) -> int:
         _out(f"{name}: {'set' if os.environ.get(name, '').strip() else 'not set'}")
     spent = sitting_spend()
     if spent is not None:
-        _out(f"model spend {spent:.4f} USD (all logged calls, preload left out)")
+        _out(f"model spend {spent:.4f} USD (this database, preload left out)")
+    month = fake_month_spend()
+    if month is not None:
+        _out(f"month spend {month:.4f} USD (fake month, preload included)")
     return 0
 
 
-def sitting_spend() -> float | None:
-    """Real model spend logged in this database: every `llm_calls` cost except the
-    `preload-spend` rows. For the dry-run cap (decisions.md 12 Dec); None without a
-    database. Refused and failed calls cost 0, so they add nothing."""
+def _fake_month_bounds() -> tuple[datetime, datetime]:
+    """The IST calendar month holding the fake time: what `llm.py` counts against its
+    month cap, and where `preload-spend` dates its row."""
+    start = clock.now_ist().replace(day=1, hour=0, minute=0, second=0, microsecond=0)
+    end = (start + timedelta(days=32)).replace(day=1)
+    return start, end
+
+
+def _read_sum(sql: str, params: tuple[object, ...]) -> float | None:
     raw = os.environ.get("LADLE_DB_PATH", "").strip()
     if not raw or not Path(raw).is_file():
         return None
     try:
         with contextlib.closing(_connect(Path(raw), readonly=True)) as conn:
-            row = conn.execute(
-                "SELECT COALESCE(SUM(cost_usd), 0) FROM llm_calls WHERE purpose != ?",
-                (PRELOAD,),
-            ).fetchone()
+            row = conn.execute(sql, params).fetchone()
     except sqlite3.Error:
         return None
     return float(row[0])
+
+
+def fake_month_spend() -> float | None:
+    """Every `llm_calls` cost in the fake month, preload included: the month total the
+    cap sees, read before `preload-spend` (D4 step 4). None without a database."""
+    start, end = _fake_month_bounds()
+    return _read_sum(
+        "SELECT COALESCE(SUM(cost_usd), 0) FROM llm_calls WHERE created_at >= ? AND created_at < ?",
+        (_stamp(start), _stamp(end)),
+    )
+
+
+def sitting_spend() -> float | None:
+    """Model spend logged in this database: every `llm_calls` cost except the
+    `preload-spend` rows. The dry-run cap (decisions.md 12 Dec) is per sitting, so a
+    database thrown away mid-sitting must have its figure noted and added (runbook).
+    A call refused by a cap costs 0; one that failed after it was sent is logged at its
+    worst-case estimate (F3), so it counts. None without a database."""
+    return _read_sum(
+        "SELECT COALESCE(SUM(cost_usd), 0) FROM llm_calls WHERE purpose != ?", (PRELOAD,)
+    )
 
 
 # --------------------------------------------------------------------------- seed, job, clips
@@ -311,8 +337,7 @@ def cmd_preload(args: argparse.Namespace) -> int:
         raise UsageError(f"preload-spend: above the month cap (${llm.MONTH_CAP_USD:g})")
     path = _db_path()
     db.migrate(path)
-    local = clock.now_ist()
-    month_start = local.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
+    month_start, _ = _fake_month_bounds()
     at = _stamp(month_start)
     with contextlib.closing(_connect(path)) as conn, conn:
         run_id = conn.execute(
