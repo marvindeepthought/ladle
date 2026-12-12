@@ -1,0 +1,17 @@
+{
+  "items": [
+    {"item": "zqquill", "category": "fruit", "shelf_days": 0, "perishable": true},
+    {"category": "vegetables", "shelf_days": 3},
+    {"item": "", "category": "vegetables"},
+    {"item": 42, "category": "vegetables"},
+    {"item": "zqcat", "category": 7},
+    {"item": "zqneg", "shelf_days": -1},
+    {"item": "zqhalf", "shelf_days": 2.5},
+    {"item": "zqtext", "shelf_days": "zqfour"},
+    {"item": "zqbool", "shelf_days": true},
+    {"item": "zqper", "perishable": "zqyes"},
+    {"item": "zqstock", "always_stocked": "zqno"},
+    {"item": "zqextra", "shelf_life": "zqdays"},
+    {"item": "zqquill", "category": "fruit"}
+  ]
+}

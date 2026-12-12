@@ -1,0 +1,10 @@
+{
+  "items": [
+    {"item": "rice", "category": "staples", "shelf_days": null, "always_stocked": true},
+    {"item": "sunsalt", "category": "staples", "shelf_days": 365, "perishable": false, "always_stocked": true},
+    {"item": "glimmer onion", "category": "staples", "shelf_days": 30, "always_stocked": true},
+    {"item": "moonbean", "category": "vegetables", "shelf_days": 4, "perishable": true},
+    {"item": "cloudleaf", "category": "vegetables", "shelf_days": 3, "perishable": true, "always_stocked": false},
+    {"item": "starfruit", "category": null, "shelf_days": null}
+  ]
+}
