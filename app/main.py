@@ -2,10 +2,10 @@
 
 Startup reads LADLE_DB_PATH, restores a backup into a fresh volume when LADLE_RESTORE is set
 (A3), and applies pending migrations before the app serves anything,
-so a fresh volume works. With TELEGRAM_BOT_TOKEN and BOT_USERS set it also starts the bot
-poller (B1), the alerts loop (A1), the weekly cost line loop (B7) and the 8 PM
-told-cook question loop (B6). Later issues add the
-scheduler and the routes.
+so a fresh volume works. It always starts the scheduler (A4, tech-design 6.10), which waits for
+the single-runner lease before it runs a job. With TELEGRAM_BOT_TOKEN and BOT_USERS set, the
+bot poller (B1) and the loops beside it (alert sending A1, cost line B7, told-cook question B6,
+proposal expiry B3, fallback notices P5) start once this copy holds the lease.
 
 FastAPI's /docs, /redoc and /openapi.json are switched off: every route is declared on
 purpose (tech-design 9, default deny), and the app is on a public host.
@@ -48,6 +48,7 @@ from app import (
     kitchen,
     kitchen_auth,
     llm,
+    scheduler,
 )
 from app.bot import bills as bot_bills
 from app.bot import intent as bot_intent
@@ -62,6 +63,31 @@ from app.bot import told_cook as bot_told_cook
 
 log = logging.getLogger(__name__)
 
+# Tests only: `LADLE_SCHEDULER=off` (set by the root conftest) keeps the scheduler from running
+# jobs at the real time on a test database. It still takes the lease and starts the bot. Ignored
+# on Fly (FLY_APP_NAME is set there), so prod can't switch timed jobs off by mistake.
+SCHEDULER_ENV = "LADLE_SCHEDULER"
+
+
+def scheduler_paused() -> bool:
+    if os.environ.get(SCHEDULER_ENV, "").strip().lower() != "off":
+        return False
+    if os.environ.get("FLY_APP_NAME"):
+        log.warning("%s=off ignored on Fly", SCHEDULER_ENV)
+        return False
+    log.warning("scheduler paused (%s=off): no timed job runs", SCHEDULER_ENV)
+    return True
+
+
+async def _stop_tasks(tasks: list[asyncio.Task[None]]) -> None:
+    for running in tasks:
+        running.cancel()
+    for running in tasks:
+        try:
+            await running
+        except asyncio.CancelledError:
+            pass
+
 
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncIterator[None]:
@@ -72,13 +98,72 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     backup.restore_on_startup(path)
     db.migrate(path)
     app.state.db_path = path
+    stop = asyncio.Event()
+    bot_tasks: list[asyncio.Task[None]] = []
+    bot = _build_bot(path, stop, bot_tasks)
+    # The scheduler (A4, 6.10) runs whether or not the bot secrets are set; the bot starts only
+    # once this copy holds the lease (on_lease), so a second copy runs neither.
+    runner = scheduler.Scheduler(path, paused=scheduler_paused())
+    runner_task = asyncio.create_task(
+        runner.run(stop, on_lease=bot.start if bot is not None else None)
+    )
+    try:
+        yield
+    finally:
+        stop.set()
+        # A long poll can hold for up to 50 s, a Telegram send for a while: don't wait them out.
+        # Alerts resend on the next start, expiry is stateless, an undecided notice is sent on
+        # the next start.
+        await _stop_tasks(bot_tasks)
+        try:  # releases the lease; a job still running is marked interrupted at the next start
+            await asyncio.wait_for(runner_task, timeout=10)
+        except TimeoutError:
+            log.warning("scheduler did not stop in time")
+        if bot is not None:
+            await bot.close()
+
+
+class _Bot:
+    """The bot poller and its loops, started by the scheduler's on_lease (A4, 6.10)."""
+
+    def __init__(
+        self,
+        client: bot_telegram.PTBClient,
+        starters: list[Any],
+        tasks: list[asyncio.Task[None]],
+        drains: list[Any],
+    ) -> None:
+        self.client = client
+        self.starters = starters
+        self.tasks = tasks
+        self.drains = drains
+        self.started = False
+
+    def start(self) -> None:
+        if self.started:
+            return
+        self.started = True
+        for make in self.starters:
+            self.tasks.append(asyncio.create_task(make()))
+
+    async def close(self) -> None:
+        if self.started:
+            try:  # let a bill being read, or a plan_now run, finish its reply, briefly
+                await asyncio.wait_for(
+                    asyncio.gather(*(drain() for drain in self.drains)), timeout=10
+                )
+            except TimeoutError:
+                pass
+        await self.client.aclose()
+
+
+def _build_bot(path: Path, stop: asyncio.Event, tasks: list[asyncio.Task[None]]) -> _Bot | None:
     # The bot poller runs only when both secrets are set (B1, tech-design 8.1): CI, local runs
     # and the app before go-live start none, so nothing reaches Telegram.
     token = os.environ.get("TELEGRAM_BOT_TOKEN", "")
     users_raw = os.environ.get("BOT_USERS", "")
     if not (token and users_raw):
-        yield
-        return
+        return None
     users = bot_poller.load_users(users_raw)
     client = bot_telegram.PTBClient(token)
     # Intent (B2, tech-design 8.2) needs the model key; without it the first message gets the
@@ -118,8 +203,6 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         handlers={**proposals.handlers(), **reads.handlers(), "swap_meal": swaps.handler},
         commands=reads,
     )
-    stop = asyncio.Event()
-
     poller = bot_poller.Poller(
         path,
         client,
@@ -129,37 +212,20 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         on_photo=bills.on_photo,
     )
     holder.append(poller)
-    task = asyncio.create_task(poller.run(stop))
-    # Proposal expiry every 5 minutes beside the poller until the scheduler exists (B3, 6).
-    expiry_task = asyncio.create_task(proposals.run_loop(stop))
-    # Alerts every 15 minutes beside the poller until the scheduler exists (A1, 11.2).
-    alerts_task = asyncio.create_task(alerts.run_loop(path, client, users, stop))
-    # The Sunday 21:30 cost line, checked every 5 minutes (B7, tech-design 7.3).
-    cost_task = asyncio.create_task(cost_line.run_loop(path, client, users, stop))
-    # The 20:00 IST told-cook question, checked every 5 minutes (B6, tech-design 8.7).
-    told_task = asyncio.create_task(told_cook.run_loop(stop))
-    # Fallback notices for job runs, checked every 5 minutes (P5, tech-design 6.9).
-    notify_task = asyncio.create_task(bot_notify.run_loop(path, client, users, stop))
-    try:
-        yield
-    finally:
-        stop.set()
-        task.cancel()  # a long poll can hold for up to 50 s; don't wait it out
-        alerts_task.cancel()  # don't wait out a Telegram send; the next start resends
-        expiry_task.cancel()  # expiry is stateless; the next start catches up
-        cost_task.cancel()
-        notify_task.cancel()  # a run not yet decided is sent on the next start
-        told_task.cancel()
-        for running in (task, alerts_task, expiry_task, cost_task, told_task, notify_task):
-            try:
-                await running
-            except asyncio.CancelledError:
-                pass
-        try:  # let a bill being read, or a plan_now run, finish its reply, briefly
-            await asyncio.wait_for(asyncio.gather(bills.drain(), plan_now.drain()), timeout=10)
-        except TimeoutError:
-            pass
-        await client.aclose()
+    starters = [
+        lambda: poller.run(stop),
+        # Proposal expiry every 5 minutes (B3, 6).
+        lambda: proposals.run_loop(stop),
+        # Alert sending every minute; the scheduler runs job `alerts` (A1, 11.2; A4, 6.10).
+        lambda: alerts.run_loop(path, client, users, stop),
+        # The Sunday 21:30 cost line, checked every 5 minutes (B7, tech-design 7.3).
+        lambda: cost_line.run_loop(path, client, users, stop),
+        # The 20:00 IST told-cook question, checked every 5 minutes (B6, tech-design 8.7).
+        lambda: told_cook.run_loop(stop),
+        # Fallback notices for job runs, checked every 5 minutes (P5, tech-design 6.9).
+        lambda: bot_notify.run_loop(path, client, users, stop),
+    ]
+    return _Bot(client, starters, tasks, [bills.drain, plan_now.drain])
 
 
 # Roles per route (tech-design 9, default deny), read on every request by
