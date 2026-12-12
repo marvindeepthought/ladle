@@ -248,7 +248,7 @@ def test_calls_in_flight_count_against_the_cap(db_path: Path, prompt: str) -> No
 
     messages = _Slow()
     model = _llm(db_path, messages)
-    est = (100 * 2.0 + 1_000 * 10.0) / 1_000_000  # bot_intent: 100 counted, 1,000 max
+    est = (100 * 2.0 + 2_000 * 10.0) / 1_000_000  # bot_intent: 100 counted, 2,000 max
     run_id = model.start_run("test", cap_usd=est * 1.5)  # room for one call, not two
     errors: list[BaseException] = []
 

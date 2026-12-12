@@ -633,7 +633,7 @@ def _intent_case(call: CaseCall, case: Case) -> dict[str, Any]:
             )
             blocks, stop = bot_intent.tool_blocks(result.message)
             first: Any = None
-            rejected = "none"
+            rejected = bad_field = "none"
             try:
                 first, _rest = bot_intent.read_reply(blocks, stop)
                 choice = bot_actions.validate(conn, first, today=today)
@@ -646,6 +646,7 @@ def _intent_case(call: CaseCall, case: Case) -> dict[str, Any]:
             except bot_actions.Rejected as exc:
                 got_action, got_fields = "unclear", {}  # prod asks a clarify question
                 rejected = exc.reason
+                bad_field = exc.field or "none"  # read_reply's refusals carry no field
             chose, wrong = _first_codes(conn, first, want_fields)
         finally:
             conn.close()
@@ -655,7 +656,12 @@ def _intent_case(call: CaseCall, case: Case) -> dict[str, Any]:
         "action": got_action,
         "fields": got_fields,
         "keyword": keyword_action(text),
-        "codes": {"chose": chose, "rejected": rejected, "wrong_fields": wrong},
+        "codes": {
+            "chose": chose,
+            "rejected": rejected,
+            "wrong_fields": wrong,
+            "bad_field": bad_field,
+        },
     }
 
 
