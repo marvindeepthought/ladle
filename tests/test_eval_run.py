@@ -43,8 +43,9 @@ def test_real_bars_file_top_level_keys(run: ModuleType) -> None:
 
 def test_registry_holds_only_registered_steps(run: ModuleType) -> None:
     # E0 shipped it empty; I2 added item_normalization (16.7), P6 note_parse (6.4),
-    # P2 week_plan (6.5), P4 daily_check (6.6), B5 swap_by_preference (8.6).
+    # P2 week_plan (6.5), P4 daily_check (6.6), B5 swap_by_preference (8.6), E2 bill_extraction.
     assert set(run.STEPS) == {
+        "bill_extraction",
         "item_normalization",
         "note_parse",
         "week_plan",
@@ -285,3 +286,12 @@ def test_week_plan_step_scores_code_checks(
     assert scores["model_kept"]["all"]["passed"] == 1
     assert scores["reasons_true"]["all"]["passed"] == kept
     assert "Dish 7" not in report_path.read_text(encoding="utf-8")
+
+
+def test_bill_name_key_and_category_fold(run: ModuleType) -> None:
+    assert run._name_key("Snake Gourd (Pudalai) 2") == run._name_key("SNAKE GOURD(PUDALAI)-2")
+    assert run._name_key("beans h") != run._name_key("beans")
+    assert run._fold_category(" Vegetable ") == "veg"
+    assert run._fold_category("Fruits") == "fruit"
+    assert run._fold_category("dairy") == "dairy"
+    assert run._fold_category(None) is None
