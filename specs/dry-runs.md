@@ -8,10 +8,10 @@ One sitting, about 90 minutes [guess], two phones (his and a second Telegram acc
 
 **Needs (his, not the agents'):**
 
-- Venue: the prod Fly app `ladle-kitchen` before go-live (recommended on the decision card, 11 Dec; prod holds no household data yet). If he picks another venue, only the app name below changes.
+- Venue: the prod Fly app `ladle-kitchen` before go-live (his decision card, 12 Dec, decisions.md; prod holds no household data yet).
 - The build with this kit deployed (`fly deploy` from main after wave 4 merges).
 - A4 (#113, scheduler) and F6 (#112, items seed) merged. Without A4, run each timed job by hand with `job` at the time shown (marked "pre-A4" below); without F6, D3 can't run (no `items` rows, so rule 2 fails every dish).
-- A dry-run spend cap for the test key (proposed $3, his call). The test workspace's own Console limit is the backstop.
+- A dry-run spend cap of $3 for the test key across the sitting (his "okay", 12 Dec, decisions.md), separate from the $2 wave 4 smoke-run cap. Read the spend with `check D5` or `status`; stop the sitting at $3. The test workspace's own Console limit is the backstop.
 - Private files on his laptop: the seed files (`ladle/drafts/seed/catalog.json`, `usual_haul.json`, `items.json`, or his edited copies), one old veg-bill photo on his phone (any past bill from the private eval folder), his list of recorded phrasings (`ladle/evals/intent-phrasings.md`). None of them goes into the repo.
 
 **Secrets for the sitting** (test values only; prd 13: never the household chats or the prod key):

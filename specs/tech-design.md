@@ -428,7 +428,7 @@ The contract the P2 tests are written against (prd 5.3, W2, W8, G9). It builds o
   - D5: every `runs` row with `spent_usd` > 0 has `llm_calls` rows summing to it; every `ok` call has a cost above 0; at least one call refused by the month cap (F3's `error` `cap_month`, 7.1) and, in each fake month, the `ok` calls never add up to more than `llm.MONTH_CAP_USD` (a smaller call may still fit after a refusal, since each call is judged by its own worst case); at least one `week_plan` or `daily_check` run with outcome code `cap` (the cut order: code planned alone); a `cost_weekly` run whose week sum equals `cost_line.figures` recomputed from `llm_calls`.
   - D6: `fingerprint` of the live database equals that of the restored copy (this is `restore-check`); with the switch off it fails without restoring, since after go-live the store is the prod bucket.
   - D7: for a cook date since `--since`: a `told_cook_question` run, one delivered `bot_push` kind `told_cook_question` per user `told_cook: true`; a `told_cook_answered` with `via` `button` and no `previous_answer`; a later `told_cook_answered` for the same date with `via` `typed` and `previous_answer` set, matching `days.told_cook`; and an asked date with no answer counted as not followed in `v_followed_share_weekly`.
-- **Not here.** The scheduler (A4, #113, 6.10; merged): timed jobs run themselves as the fake clock passes their time, and `job` is for an extra run. The items seed (F6, #112): D3 needs it, so D3 waits for F6. Paid calls in a dry run use the test key under the dry-run cap Kirushanth sets.
+- **Not here.** The scheduler (A4, #113, 6.10; merged): timed jobs run themselves as the fake clock passes their time, and `job` is for an extra run. The items seed (F6, #112): D3 needs it, so D3 waits for F6. Paid calls in a dry run use the test key under the $3 dry-run cap (decisions.md 12 Dec).
 
 ## 7. AI calls and budget
 
@@ -802,7 +802,7 @@ The contract the B4 tests are written against. Read replies are plain text (no p
 
 - Alerts: bot messages per PRD 9 (raise and clear, never repeated), checked every 15 minutes, plus a free external uptime checker on `/healthz` that emails Kirushanth (new service, Gate D), because when the app is down the bot is down too.
 - Backups: nightly SQLite online backup, gzip, uploaded to the bucket, 30 days kept. Photos and audio are in the same backup (small).
-- Restore: `scripts/restore.py` into a fresh volume; rehearsed once before 13 Dec (acceptance A4).
+- Restore: `scripts/restore.py` into a fresh volume; rehearsed once before 13 Dec (acceptance A4). 🆕 For dry run D6 the restore goes into a fresh path on the same volume and a second app copy starts from it (6.11, `specs/dry-runs.md`); the restore onto a new Fly volume from the bucket is rehearsed once after go-live (decisions.md 12 Dec).
 - Rollback: `fly deploy --image <previous>`; migrations are forward-only, so a bad migration means restore from the night before.
 - Migration runner (F1, `app/db.py`): at startup, before serving, it applies each pending `migrations/NNN_name.sql` in order, each file plus its `schema_migrations` row in one transaction. It refuses to start when an applied file's text changed (SHA-256) or the database holds a migration the code doesn't know, so an image rollback after a migration needs the restore above.
 
