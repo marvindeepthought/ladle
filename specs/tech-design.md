@@ -912,7 +912,7 @@ Added 7 Dec after Kirushanth flagged it was missing. This section is the single 
 | Bot intent (action) | 30 phrasings from you two + 10 from real use after week 1; English, with a slice for dish-name spelling variants | Per-action recall; write-action precision; out-of-scope → "can't" rate | Recall ≥ 90% overall and ≥ 85% on the dish-name variant slice; write precision ≥ 95%; out-of-scope ≥ 90% | Keyword router | Buttons and slash commands | $0.50 |
 | Bot intent (fields) | same set | Exact match on date, slot, dish, note type | ≥ 85% each | none | Clarify question | in the above |
 | Swap by preference | 10 real "make it lighter"-style asks over replayed days | You rate each top-3: at least one fits | ≥ 80% | Top 3 by planner score | Planner-score order | $0.20 |
-| Bill extraction | 15 real bills and orders, 4 held out | Line F1 on (item, qty, price); total match; category; invented lines | F1 ≥ 0.90; total 100% or flagged; category ≥ 90%; invented lines 0 | none | Lines shown for correction | $1 |
+| Bill extraction | 15 real bills and orders, 4 held out (🆕 starts provisional on 4 real bills with no held-out slice and grows after go-live, decisions.md 12 Dec) | Line F1 on (item, qty, price); total match; category; invented lines | F1 ≥ 0.90; total 100% or flagged; category ≥ 90%; invented lines 0 | none | Lines shown for correction | $1 |
 | Order extraction | captured order pages from the bake-off | same | same | none | Gap flag | $1 |
 | Item normalization | every raw name from the bill set (~150) | Top-1 correct | ≥ 85% | Fuzzy match alone | Ask in the bill reply | $0.20 |
 | Note parse | 20 real notes | Type and date correct | ≥ 90% | Keyword rules | `other` | $0.20 |
