@@ -10,7 +10,7 @@ Ladle plans lunch and dinner, Monday to Saturday, for one home in India with a T
 
 ## 2. Out of scope (v2 list)
 
-WhatsApp; voice notes to the bot (Tamil or English); a general house-manager bot beyond meals, groceries and spend (a later idea; the action set in 5.7 is built so new kinds of action can be added); group chats with the bot; e-ink or custom hardware; nutrient-gap check; payment alerts or bank SMS parsing; placing or drafting orders; per-person nutrition; breakfast; more than one household; Sunday meals; multi-language UI beyond Tamil dish names and English for the household; recipe steps; the "cook proposes, Ladle checks" flipped loop (fallback only if week 1 shows she wants to decide).
+WhatsApp; voice notes to the bot (Tamil or English); a general house-manager bot beyond meals, groceries and spend (a later idea; the action set in 5.7 is built so new kinds of action can be added); group chats with the bot; e-ink or custom hardware; nutrient-gap check; payment alerts or bank SMS parsing; placing or drafting orders; per-person nutrition; breakfast; more than one household; Sunday meals; multi-language UI beyond Tamil dish names and English for the household; recipe steps; the "cook proposes, Ladle checks" flipped loop (fallback only if week 1 shows she wants to decide). 🆕 Meat dishes, planned for lunch only and at most once a week, matched to the same-morning meat order (in v1 that lunch is skipped through the bot; Kirushanth, 12 Dec).
 
 ## 3. Terms
 
@@ -123,7 +123,7 @@ Runs on Kirushanth's computer. Its only household-visible surface is a bot messa
 ### 5.2 Hard rules (code, never the model)
 
 1. Every planned dish is in the catalog and active.
-2. Every main ingredient of the dish is in the pantry, or is always stocked. 🆕 Every staple is always stocked (rice, dal, flours, oil, spices, salt, sugar, tea, milk and other non-produce items); only vegetables and fruits are tracked in the pantry. A staple marked out in a note stops counting until it is bought again (Kirushanth, 8 Dec).
+2. Every main ingredient of the dish is in the pantry, or is always stocked. 🆕 Every staple is always stocked (rice, dal, flours, oil, spices, salt, sugar, tea, milk and other non-produce items); only vegetables and fruits are tracked in the pantry. A staple marked out in a note stops counting until it is bought again (Kirushanth, 8 Dec). 🆕 Paneer is the one exception: it is tracked in the pantry like produce and bought in the usual haul (Kirushanth, 12 Dec).
 3. No dish repeats within its repeat gap, counting planned and cooked meals. The default gap is 3 cook days [guess]. Some mains have a shorter gap set in the catalog: sambar can be cooked on alternate days (gap 2) as long as its side dish is not repeated (Kirushanth, 7 Dec). Side dishes always keep the default gap, so sambar on Monday and Wednesday comes with two different sides. Which mains get the short gap is set at the catalog session.
 4. Every perishable that expires before the next shop is used by at least one meal before it expires, if any catalog dish uses it.
 5. A slot only gets dishes tagged for that slot.
