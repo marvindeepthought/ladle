@@ -4,6 +4,8 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="ladle-version" content="__APP_VERSION__">
+<meta name="ladle-clock-offset" content="__CLOCK_OFFSET_MS__">
+<meta name="ladle-dry-run" content="__DRY_RUN__">
 <title>Ladle</title>
 <style nonce="__NONCE__">
   html, body { margin: 0; height: 100%; background: #fff; color: #111;
@@ -13,6 +15,8 @@
   header { display: flex; align-items: center; gap: 12px; font-size: 20px; color: #444; }
   #status-dot { width: 14px; height: 14px; border-radius: 50%; margin-left: auto;
     visibility: hidden; }
+  #dry-run { font-weight: bold; color: #fff; background: #c62828; padding: 2px 8px;
+    border-radius: 6px; }
   #status-dot[data-state="offline"] { visibility: visible; background: #9e9e9e; }
   #status-dot[data-state="stale"] { visibility: visible; background: #ffa000; }
   #message { font-size: 48px; text-align: center; margin: auto; }
@@ -32,6 +36,7 @@
   <header>
     <span id="slot-label"></span>
     <span id="date-label"></span>
+    <span id="dry-run" hidden>DRY RUN</span>
     <span id="status-dot" data-state="online"></span>
   </header>
   <p id="message" hidden></p>
@@ -44,6 +49,12 @@
   const APP_VERSION = document.querySelector('meta[name="ladle-version"]').content;
   const CACHE_KEY = "ladle.week.v1";
   const IST_OFFSET_MS = 330 * 60 * 1000;
+  // Dry-run clock offset in ms (tech-design 6.11), 0 outside a dry run. It moves only the
+  // date and slot; staleness, heartbeats and device_ts keep the device clock.
+  const CLOCK_OFFSET_MS = (() => {
+    const value = Number(document.querySelector('meta[name="ladle-clock-offset"]')?.content);
+    return Number.isFinite(value) ? value : 0;
+  })();
   const DINNER_FROM_HOUR = 15;
   const STALE_AFTER_MS = 36 * 60 * 60 * 1000;
   const POLL_MS = 5 * 60 * 1000;
@@ -89,7 +100,7 @@
   }
 
   function istNow() {
-    const ist = new Date(Date.now() + IST_OFFSET_MS); // read with getUTC* only
+    const ist = new Date(Date.now() + CLOCK_OFFSET_MS + IST_OFFSET_MS); // getUTC* only
     const pad = (n) => String(n).padStart(2, "0");
     return {
       date: `${ist.getUTCFullYear()}-${pad(ist.getUTCMonth() + 1)}-${pad(ist.getUTCDate())}`,
@@ -328,6 +339,9 @@
     if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
   }
 
+  // Never mistaken for a live screen: shown whenever the switch is on or the clock is moved.
+  const DRY_RUN = document.querySelector('meta[name="ladle-dry-run"]')?.content === "1";
+  if (DRY_RUN || CLOCK_OFFSET_MS !== 0) el("dry-run").hidden = false;
   render();
   startWorker();
   fetchWeek().then(heartbeat); // the first heartbeat says whether the first fetch worked
