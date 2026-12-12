@@ -123,7 +123,7 @@ Runs on Kirushanth's computer. Its only household-visible surface is a bot messa
 ### 5.2 Hard rules (code, never the model)
 
 1. Every planned dish is in the catalog and active.
-2. Every main ingredient of the dish is in the pantry, or is always stocked. 🆕 Every staple is always stocked (rice, dal, flours, oil, spices, salt, sugar, tea, milk and other non-produce items); only vegetables and fruits are tracked in the pantry. A staple marked out in a note stops counting until it is bought again (Kirushanth, 8 Dec).
+2. Every main ingredient of the dish is in the pantry, or is always stocked. 🆕 Every staple is always stocked (rice, dal, flours, oil, spices, salt, sugar, tea, milk and other non-produce items); only vegetables and fruits are tracked in the pantry. A staple marked out in a note stops counting until it is bought again (Kirushanth, 8 Dec). 🆕 Paneer is the one exception: it is tracked in the pantry like produce and bought in the usual haul (Kirushanth, 12 Dec).
 3. No dish repeats within its repeat gap, counting planned and cooked meals. The default gap is 3 cook days [guess]. Some mains have a shorter gap set in the catalog: sambar can be cooked on alternate days (gap 2) as long as its side dish is not repeated (Kirushanth, 7 Dec). Side dishes always keep the default gap, so sambar on Monday and Wednesday comes with two different sides. Which mains get the short gap is set at the catalog session.
 4. Every perishable that expires before the next shop is used by at least one meal before it expires, if any catalog dish uses it.
 5. A slot only gets dishes tagged for that slot.
