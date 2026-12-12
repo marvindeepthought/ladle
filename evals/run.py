@@ -33,6 +33,8 @@ if str(REPO) not in sys.path:
     sys.path.insert(0, str(REPO))
 
 from app import db as app_db  # noqa: E402
+from app import extract as app_extract  # noqa: E402
+from app import intake as app_intake  # noqa: E402
 from app import llm as app_llm  # noqa: E402
 from app import normalize as app_normalize  # noqa: E402
 from app import notes as app_notes  # noqa: E402
@@ -40,6 +42,7 @@ from app import planner as app_planner  # noqa: E402
 from app import rules as app_rules  # noqa: E402
 from app import swap as app_swap  # noqa: E402
 from app.bot import actions as bot_actions  # noqa: E402
+from app.bot import bills as bot_bills  # noqa: E402
 from app.bot import intent as bot_intent  # noqa: E402
 from app.bot import poller as bot_poller  # noqa: E402
 from app.bot import swap as bot_swap  # noqa: E402
@@ -59,6 +62,7 @@ class Case:
     id: str
     held_out: bool
     data: Mapping[str, Any]
+    sets_dir: Path | None = None  # E2: steps read files beside their set only through this
 
 
 class CaseCall:
@@ -104,6 +108,8 @@ class Step:
     metrics: tuple[str, ...]
     run_case: Callable[[CaseCall, Case], Any]
     score_case: Callable[[Case, Any], Mapping[str, bool | None]]
+    # E2: called on every case (held out included) before anything is sent; ValueError refuses.
+    check_case: Callable[[Case], None] | None = None
 
 
 # --- week_plan (P2, tech-design 6.5 and 16.7) -----------------------------------------------
@@ -679,9 +685,174 @@ BOT_INTENT = Step(
     score_case=_intent_score,
 )
 
+
+# --- bill_extraction (E2, tech-design 16.7 and 6.7) -------------------------------------------
+# A case is one bill or order photo beside the set file. The step sends the exact prod
+# extraction request (extract.messages and OUTPUT_FORMAT, then extract.parse) through the
+# CaseCall and scores the read against his labels in code: line F1, total (or flagged),
+# category and invented lines.
+
+BILL_EXTRACTION_SET = "bills/bills.jsonl"
+BILL_MEDIA_TYPES = ("image/jpeg", "image/png", "image/webp")
+BILL_KINDS = ("bill", "order")
+BILL_F1_BAR = 0.90
+BILL_CATEGORY_BAR = 0.90
+BILL_QTY_TOLERANCE = 0.001
+BILL_MONEY_TOLERANCE = 0.01
+BILL_METRICS = ("line_f1", "total", "category", "invented_lines")
+_CATEGORY_FOLD = {"vegetable": "veg", "vegetables": "veg", "fruits": "fruit"}
+
+
+def _is_number(value: Any) -> bool:
+    return not isinstance(value, bool) and isinstance(value, int | float) and math.isfinite(value)
+
+
+def _bill_photo(case: Case) -> Path:
+    photo = case.data.get("photo")
+    if not isinstance(photo, str) or not photo.strip():
+        raise ValueError("photo must be a file name")
+    rel = Path(photo)
+    if rel.is_absolute() or ".." in rel.parts or "\\" in photo:
+        raise ValueError("photo must be a relative path inside the set folder")
+    if case.sets_dir is None:
+        raise ValueError("no sets dir for photo")
+    folder = (case.sets_dir / BILL_EXTRACTION_SET).parent
+    path = folder / rel
+    try:
+        resolved, root = path.resolve(), folder.resolve()
+    except OSError:
+        raise ValueError("photo cannot be read") from None
+    if not resolved.is_relative_to(root):
+        raise ValueError("photo must be a relative path inside the set folder")
+    if not resolved.is_file():
+        raise ValueError("photo file not found")
+    if resolved.stat().st_size > bot_bills.MAX_PHOTO_BYTES:
+        raise ValueError("photo is over 7 MB")
+    return resolved
+
+
+def _check_bill_case(case: Case) -> None:
+    _bill_photo(case)
+    data = case.data
+    if data.get("media_type") not in BILL_MEDIA_TYPES:
+        raise ValueError("media_type must be image/jpeg, image/png or image/webp")
+    if data.get("kind") not in BILL_KINDS:
+        raise ValueError("kind must be bill or order")
+    expected = data.get("expected")
+    if not isinstance(expected, dict):
+        raise ValueError("expected must be an object")
+    if not _is_number(expected.get("total")):
+        raise ValueError("expected.total must be a number")
+    lines = expected.get("lines")
+    if not isinstance(lines, list) or not lines:
+        raise ValueError("expected.lines must be a non-empty list")
+    for line in lines:
+        if not isinstance(line, dict):
+            raise ValueError("expected.lines entries must be objects")
+        if not isinstance(line.get("raw_name"), str) or not _name_key(line["raw_name"]):
+            raise ValueError("expected line raw_name must be a non-empty string")
+        if line.get("qty") is not None and not _is_number(line.get("qty")):
+            raise ValueError("expected line qty must be a number or null")
+        if line.get("unit") is not None and not isinstance(line.get("unit"), str):
+            raise ValueError("expected line unit must be a string or null")
+        if not _is_number(line.get("price")):
+            raise ValueError("expected line price must be a number")
+        if not isinstance(line.get("category"), str) or not line["category"].strip():
+            raise ValueError("expected line category must be a string")
+
+
+def _name_key(name: str) -> str:
+    return "".join(ch for ch in name.casefold() if ch.isalnum())
+
+
+def _fold_category(value: Any) -> str | None:
+    if not isinstance(value, str):
+        return None
+    folded = value.strip().casefold()
+    return _CATEGORY_FOLD.get(folded, folded)
+
+
+def _bill_case(call: CaseCall, case: Case) -> app_extract.BillRead:
+    image = _bill_photo(case).read_bytes()
+    result = call(
+        app_extract.messages(image, str(case.data["media_type"])),
+        output_format=app_extract.OUTPUT_FORMAT,
+    )
+    return app_extract.parse(result.message)
+
+
+def _pair(
+    expected: Sequence[Mapping[str, Any]],
+    got: Sequence[app_intake.Line],
+    same: Callable[[Mapping[str, Any], app_intake.Line], bool],
+) -> list[tuple[Mapping[str, Any], app_intake.Line]]:
+    """One to one, expected lines in order, each taking the first unpaired got line."""
+    free = list(range(len(got)))
+    pairs = []
+    for want in expected:
+        for i in free:
+            if same(want, got[i]):
+                pairs.append((want, got[i]))
+                free.remove(i)
+                break
+    return pairs
+
+
+def _line_matches(want: Mapping[str, Any], line: app_intake.Line) -> bool:
+    if _name_key(want["raw_name"]) != _name_key(line.raw_name):
+        return False
+    qty = want.get("qty")
+    if qty is None or line.qty is None:
+        if qty is not None or line.qty is not None:
+            return False
+    elif abs(line.qty - qty) > BILL_QTY_TOLERANCE + 1e-9:
+        return False
+    return line.price is not None and abs(line.price - want["price"]) <= (
+        BILL_MONEY_TOLERANCE + 1e-9
+    )
+
+
+def _bill_score(case: Case, read: Any) -> Mapping[str, bool]:
+    expected = case.data["expected"]
+    want_lines = expected["lines"]
+    if not isinstance(read, app_extract.BillRead) or read.kind != "bill" or not read.extraction:
+        return {"line_f1": False, "total": False, "category": False, "invented_lines": True}
+    got = read.extraction
+    pairs = _pair(want_lines, got.lines, _line_matches)
+    f1 = 2 * len(pairs) / (len(want_lines) + len(got.lines))
+    total_match = got.total is not None and abs(got.total - expected["total"]) <= (
+        BILL_MONEY_TOLERANCE + 1e-9
+    )
+    flagged = not app_intake.validate(got).ok
+    by_name = _pair(
+        want_lines, got.lines, lambda w, g: _name_key(w["raw_name"]) == _name_key(g.raw_name)
+    )
+    right = sum(
+        1 for w, g in by_name if _fold_category(g.category) == _fold_category(w["category"])
+    )
+    keys = {_name_key(w["raw_name"]) for w in want_lines}
+    return {
+        "line_f1": f1 >= BILL_F1_BAR - 1e-9,
+        "total": total_match or flagged,
+        "category": right >= BILL_CATEGORY_BAR * len(want_lines) - 1e-9,
+        "invented_lines": all(_name_key(g.raw_name) in keys for g in got.lines),
+    }
+
+
+BILL_EXTRACTION = Step(
+    name="bill_extraction",
+    purpose=app_extract.PURPOSE,
+    prompt=app_extract.PROMPT,
+    set_file=BILL_EXTRACTION_SET,
+    metrics=BILL_METRICS,
+    run_case=_bill_case,
+    score_case=_bill_score,
+    check_case=_check_bill_case,
+)
+
 # Each eval issue registers its step here (E0 shipped it empty; I2 adds item_normalization,
 # P6 adds note_parse, P2 adds week_plan, P4 adds daily_check, B5 adds swap_by_preference,
-# E1 adds bot_intent).
+# E1 adds bot_intent, E2 adds bill_extraction).
 STEPS: Mapping[str, Step] = {
     ITEM_NORMALIZATION.name: ITEM_NORMALIZATION,
     NOTE_PARSE.name: NOTE_PARSE,
@@ -689,6 +860,7 @@ STEPS: Mapping[str, Step] = {
     DAILY_CHECK.name: DAILY_CHECK,
     SWAP_BY_PREFERENCE.name: SWAP_BY_PREFERENCE,
     BOT_INTENT.name: BOT_INTENT,
+    BILL_EXTRACTION.name: BILL_EXTRACTION,
 }
 
 
@@ -910,6 +1082,13 @@ def _plan(args: argparse.Namespace, steps: Mapping[str, Step]) -> Plan:
     if not sets_dir.is_dir():
         raise Refused("sets dir does not exist")
     eval_set = load_set(sets_dir / step.set_file)
+    eval_set = replace(eval_set, cases=[replace(c, sets_dir=sets_dir) for c in eval_set.cases])
+    if step.check_case is not None:
+        for number, case in enumerate(eval_set.cases, 1):
+            try:
+                step.check_case(case)
+            except ValueError as exc:
+                raise Refused(f"case {number}: {exc}") from None
 
     try:
         prompt = app_llm.load_prompt(step.prompt)
