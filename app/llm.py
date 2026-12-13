@@ -72,7 +72,7 @@ PURPOSES: Mapping[str, Purpose] = MappingProxyType(
     {
         p.name: p
         for p in (
-            Purpose("bot_intent", SONNET, "low", 1_000),
+            Purpose("bot_intent", SONNET, "low", 2_000),
             Purpose("swap_preference", SONNET, "low", 1_000),
             Purpose("note_parse", SONNET, "low", 1_000),
             Purpose("normalization", SONNET, "low", 1_000),

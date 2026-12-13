@@ -436,17 +436,20 @@ def _week_of_20_dec(env: Env) -> None:
     env.spend(ist(2026, 12, 16, 20, 0), "daily_check", 0.031)
     env.spend(ist(2026, 12, 16, 10, 0), "extraction", 0.054)
     env.spend(ist(2026, 12, 16, 10, 1), "normalization", 0.006)
-    env.failed_call(ist(2026, 12, 17, 9, 0), "bot_intent")  # charged at its estimate, $0.01
+    env.failed_call(ist(2026, 12, 17, 9, 0), "bot_intent")  # estimate 0 in + 2,000 out: $0.02
     env.spend_other(ist(2026, 12, 18, 11, 0), 0.10)  # extraction 0.10 + capture_step 0.10
     env.spend(ist(2026, 12, 20, 21, 29, 59), "extraction", 0.01)
 
 
-MAIN_BY_GROUP = {"bot": 0.0288, "planner": 0.071, "intake": 0.17, "other": 0.10}
-MAIN_WEEK = 0.3698
-MAIN_MONTH = 1.0698
+# bot_intent max_tokens is 2,000 (tech-design 7.1, his card 12 Dec), so the failed call is $0.02.
+# bot 0.0123 + 0.0045 + 0.002 + 0.02; planner 0.04 + 0.031; intake 0.054 + 0.006 + 0.10 + 0.01;
+# other 0.10. Month = week + 0.20 (1 Dec) + 0.50 (13 Dec 21:29).
+MAIN_BY_GROUP = {"bot": 0.0388, "planner": 0.071, "intake": 0.17, "other": 0.10}
+MAIN_WEEK = 0.3798
+MAIN_MONTH = 1.0798
 MAIN_LINE = (
-    "Ladle this week: $0.37 (bot $0.03, planner $0.07, intake $0.17, other $0.10)."
-    " Month: $1.07 of $14."
+    "Ladle this week: $0.38 (bot $0.04, planner $0.07, intake $0.17, other $0.10)."
+    " Month: $1.08 of $14."
 )
 
 

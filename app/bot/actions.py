@@ -171,9 +171,12 @@ Reason = Literal[
 class Rejected(ValueError):
     """The model's choice failed a check. `reason` is a code, never text from the message."""
 
-    def __init__(self, reason: Reason) -> None:
+    def __init__(self, reason: Reason, field: str | None = None) -> None:
         super().__init__(reason)
         self.reason: Reason = reason
+        # The choose_action field that failed, or "keys" for a wrong key set (8.2, E1 tuning).
+        # Only the eval's case codes read it; code, logs and events use `reason`.
+        self.field: str | None = field
 
 
 @dataclass(frozen=True)
@@ -309,66 +312,80 @@ def validate(conn: sqlite3.Connection, raw: Any, *, today: date) -> Choice:
         raise Rejected("unknown_action")
     spec = ACTIONS[name]
     if set(raw) != {"action", *FIELD_TYPES}:
-        raise Rejected("bad_fields")  # an extra key, or a key the strict schema requires
+        raise Rejected("bad_fields", "keys")  # an extra key, or a key the strict schema requires
 
     values: dict[str, Any] = {}
     for key in FIELD_TYPES:
         value = raw[key]
         if value is None:
             continue
-        cleaned = _clean(key, value)  # "" and 0 mean "not set", like null
+        try:
+            cleaned = _clean(key, value)  # "" and 0 mean "not set", like null
+        except Rejected as exc:
+            raise Rejected(exc.reason, key) from None
         if cleaned is None:
             continue
         if key not in spec.fields:
-            raise Rejected("bad_fields")  # a field this action doesn't take
+            raise Rejected("bad_fields", key)  # a field this action doesn't take
         values[key] = cleaned
     for key in spec.required:
         if key not in values:
-            raise Rejected("bad_fields")
+            raise Rejected("bad_fields", key)
     for key, allowed in ENUMS.items():
         if key in values:
             values[key] = values[key].lower()  # strict mode doesn't guarantee enum casing
             if values[key] not in allowed:
-                raise Rejected("bad_fields")
+                raise Rejected("bad_fields", key)
     if name == "add_note":
         for key in NOTE_NEEDS.get(values["note_type"], ()):
             if key not in values:
-                raise Rejected("bad_fields")
+                raise Rejected("bad_fields", key)
     if "line" in values and values["line"] < 1:
-        raise Rejected("bad_fields")
+        raise Rejected("bad_fields", "line")
     for key in ("qty", "price"):
         if key in values and values[key] < 0:
-            raise Rejected("bad_fields")
+            raise Rejected("bad_fields", key)
 
     # Dates: format first (bad_fields), then the window (date_window).
-    for key in DATE_FIELDS & set(values):
-        values[key] = _parse_date(values[key])
-    for key in DATE_FIELDS & set(values):
+    for key in sorted(DATE_FIELDS & set(values)):
+        try:
+            values[key] = _parse_date(values[key])
+        except Rejected as exc:
+            raise Rejected(exc.reason, key) from None
+    for key in sorted(DATE_FIELDS & set(values)):
         if not in_window(spec, values[key], today):
-            raise Rejected("date_window")
+            raise Rejected("date_window", key)
     if name == "show_plan" and values["from_date"] > values["to_date"]:
-        raise Rejected("date_window")
-    if "month" in values and not _month_ok(values["month"], today):
-        raise Rejected("date_window")
+        raise Rejected("date_window", "to_date")
+    if "month" in values:
+        try:
+            month_ok = _month_ok(values["month"], today)
+        except Rejected as exc:
+            raise Rejected(exc.reason, "month") from None
+        if not month_ok:
+            raise Rejected("date_window", "month")
 
     # References.
     for key in ("dish", "actual_dish"):
         if key in values:
-            values[key] = _dish_id(conn, values[key])
+            try:
+                values[key] = _dish_id(conn, values[key])
+            except Rejected as exc:
+                raise Rejected(exc.reason, key) from None
     if "note_id" in values and values["note_id"] not in {n[0] for n in open_notes(conn, today)}:
-        raise Rejected("unknown_ref")
+        raise Rejected("unknown_ref", "note_id")
     if "bill_id" in values:
         row = conn.execute(
             "SELECT 1 FROM purchases WHERE id = ? AND deleted = 0", (values["bill_id"],)
         ).fetchone()
         if row is None:
-            raise Rejected("unknown_ref")
+            raise Rejected("unknown_ref", "bill_id")
         if "line" in values:
             (count,) = conn.execute(
                 "SELECT count(*) FROM purchase_lines WHERE purchase_id = ?", (values["bill_id"],)
             ).fetchone()
             if values["line"] > count:
-                raise Rejected("unknown_ref")
+                raise Rejected("unknown_ref", "line")
     return Choice(name, MappingProxyType(values))
 
 

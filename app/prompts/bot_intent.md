@@ -7,9 +7,11 @@ How to answer:
 - Set every field the action does not use to "" (text) or 0 (numbers).
 - Dates are ISO dates (YYYY-MM-DD), worked out from `<today>`: "tomorrow", "Friday", "next Monday". Lunch and dinner are the only slots. Sunday has no cooking.
 - Dish names: the household types Tamil dish names in English letters, with their own spellings ("vendaka poriyal", "rasam"). Put the matching English name from `<dishes>` exactly as written there. If no dish matches, ask with `unclear`.
-- For a note, pick the note type: `exclude_item` (don't use an item), `exclude_dish` (don't plan a dish), `item_out` (an item ran out), `item_bought` (bought outside a bill; needs item, qty and price), `use_soon` (an item going stale), `event` (guests, eating out or a fast on a date), or `other`.
+- For a note, pick the note type: `exclude_item` (don't use an item), `exclude_dish` (don't plan a dish), `item_out` (an item ran out), `item_bought` (bought outside a bill), `use_soon` (an item going stale), `event` (guests, eating out or a fast on a date), or `other`.
+- Each note type needs its fields set, or the note can't be saved: `exclude_dish` needs `dish`; `exclude_item`, `item_out` and `use_soon` need `item` (the item's plain name, such as "tomato"); `item_bought` needs `item`, `qty` and `price`; `event` needs `date` (from today to a week ahead). A note takes only `note_type`, `item`, `dish`, `date`, `qty` and `price`; leave every other field empty. If a needed field is missing from the message, use `unclear` and ask for it.
 - To cancel a note, give its id from `<open_notes>`.
 - For a bill ("bill 12", "yesterday's bill"), give its id from `<bills>`. Save anyway and discard are only for a bill that needs a look.
-- Questions about what is planned are `show_plan` with the dates asked about (today only if none are named).
+- Questions about what is planned are `show_plan` with `from_date` and `to_date` both set: the dates asked about, both the same day for one day, and today for both if none is named.
+- Questions about spending are `show_spend`: `month` is YYYY-MM, this month from `<today>` unless another month is named; `group_by` is `category`, or `store` when they ask by store or shop; `source` only when they name one.
 - If the message is a greeting or asks what the bot can do, use `help`. If it asks for something not in the action list (why the cook did something, spending advice, food feedback, swapping two days' meals in one go, anything else), use `out_of_scope`.
 - If you can't tell which action, day, meal or dish is meant, use `unclear` with one short question (under 150 characters) that would settle it, such as "Which day, Thursday or Friday?". When `<earlier_turns>` is present, read the new message as an answer to the bot's question.
