@@ -67,11 +67,13 @@ WhatsApp; voice notes to the bot (Tamil or English); a general house-manager bot
   - not allowed: unknown user → no reply.
   - understood, read: answers at once.
   - understood, write: sends a proposal; Confirm applies it, Cancel or 30 minutes [guess] of silence drops it.
-  - unclear: one short question with buttons ("Which day? Thu / Fri"); after two unclear turns it lists what it can do.
+  - unclear: one short question with buttons ("Which day? Thu / Fri"); after two unclear turns it lists what it can do. 🆕 Each clarify question ends with "Send /help to see examples." On the third unclear turn in a row the bot sends the guide reply below (opening "I'm not sure what you mean.") instead of a bare list (B10, Kirushanth 18 Dec).
   - can't: the request breaks a hard rule ("No beans in stock until Sunday"). It says why and offers up to 3 dishes that pass.
   - stale: the meal or day this proposal touches changed between proposal and Confirm → "That meal changed, here's the new one" and one fresh proposal (never more than one). Changes to other meals don't make it stale.
   - late: a message that reaches the bot more than 2 hours [guess] after it was sent (the app was down) → "I was offline. Still want this?" as a proposal, with dates read from the time it was sent.
   - out of scope: anything outside 5.7 → "I can't do that yet" and the list of what it can. 🆕 This includes "why" questions about the cook, spending advice, food feedback and swapping two days' meals in one message (seen in the phrasings, 8 Dec).
+  - 🆕 **guide reply** (B10, Kirushanth 18 Dec: a household member who didn't build the bot must be able to learn where its edges are). Sent for out of scope and the third unclear turn. Three parts, all written by code, no extra model call: (1) what it can't do, in plain words: "I can't do that one. I handle meals, notes, the shopping list, bills and spend. I can't explain the cook's choices, give advice, set reminders or do two changes in one message."; (2) up to 4 example asks it can do, picked by code to fit the words she typed (a dish name → swap examples first, "spent" → spend examples first; nothing matched → a fixed mix), each one a message the bot really understands, using a dish or item name from the current plan or catalog; (3) an offer to keep her message as a note, so nothing she asked is lost: a normal add_note proposal (type `other`, her own words quoted, Confirm or Cancel; the note is open for 7 days and shows in /notes for both).
+  - 🆕 **help**: "what can you do", "hi" and `/help` or `/start` get one example ask per area (plan, swap, skip, what was cooked, told the cook, notes, shopping list, spend, bills), a line saying every change waits for Confirm, and the slash commands. Same examples as the guide reply, so both teach the same words.
   - voice note: "I can't hear voice notes yet, please type."
   - model unavailable or over cap: slash commands still work (/today, /week, /list, /spend, /swap via buttons); the bot says so once.
   - offline (app down): Telegram holds messages for up to 24 hours (search result, unverified) and the bot answers them when it comes back; older ones are lost (known limit).
@@ -175,7 +177,7 @@ The model never edits anything. It turns one message into one action from this f
 | correct_bill_line | bill reference, line number, field, value | write | proposal |
 | plan_now | none | write | proposal (replans only unlocked meals) |
 | bill_save_anyway / bill_discard | bill reference | write | proposal; for a bill that failed its check |
-| help / unclear | question to ask | none | asks one question or lists the actions |
+| help / unclear | question to ask | none | asks one question or lists the actions 🆕 (help and the third unclear turn: the guide reply and help in 4.2, B10) |
 
 Rules:
 1. Dates come back from the model as ISO dates; code rejects any date outside the last 7 cook days and the next 7 days, Sundays for meals, and locked rules (today's meals can be swapped; past meals only get a status).
@@ -237,7 +239,7 @@ Cut to 14 for a 26-hour build; now 20 with the bot and the bill events. Househol
 | line_corrected | server | purchase_id, line_id, field, old, new | AI in the loop |
 | capture_run | server | account_label, outcome, steps, orders_seen, orders_saved, cost_usd | AI in the loop |
 | client_error | kitchen | message (no personal data), load_ms | Quality |
-| bot_message | server | message_id, user_role (k or w), action, fields_ok, model_ok, clarify_turn, cost_usd | Intent, AI in the loop |
+| bot_message | server | message_id, user_role (k or w), action, fields_ok, model_ok, clarify_turn, cost_usd, 🆕 guide_topic (optional, B10: the area code the guide reply's examples were picked for, or `none`; set only when the guide reply or help was sent; a code, never text) | Intent, AI in the loop |
 | bot_proposal | server | proposal_id, action, row_version, outcome (confirmed, cancelled, expired, stale, late_declined); a dish refused by the rules is logged on bot_message as rules_refused, since no proposal is made | Intent, AI in the loop |
 | bot_push | server | kind (fallback, alert, told_cook_question, mirror, cost_weekly), job_run_id, delivered, 🆕 user_role (k or w, optional; one event per recipient, so 8.3 can count per person) | Exposure |
 
@@ -254,6 +256,7 @@ event_id (UUID, idempotent), device_role (kitchen/household/system; household no
 - **Screen used:** counted day with ≥ 1 audio_play between 9 and 11 AM or 5 and 7 PM.
 - **Swap rate:** meals swapped / meals planned, per week.
 - **Bot understood rate:** bot_messages whose first proposal was confirmed or whose read was not followed by a rephrase within 2 minutes / all bot_messages [guess definition].
+- 🆕 **Guide recovery** (B10): guide replies (bot_message with `guide_topic` set and action `out_of_scope` or `unclear`) followed within 10 minutes [guess] by a bot_message from the same role with `fields_ok` true and an action from 5.7 other than help, out_of_scope and unclear (a slash command counts) / all guide replies, per week, per role. Plus the share of guide replies whose note offer was confirmed. Read from events; no new view until a V issue adds one.
 - **Unprompted messages per person per week,** by kind (from bot_push); target ≤ 3 besides the 8 PM question [guess].
 - **Proposal outcomes:** confirmed, cancelled, expired, stale and rejected shares, per week.
 - **Kitchen uptime:** share of 15-minute windows from 8 AM to 9 PM with a heartbeat.
@@ -277,7 +280,7 @@ event_id (UUID, idempotent), device_role (kitchen/household/system; household no
 | Is capture worth its cost vs a scripted browser? | capture_run |
 | Should the cook propose instead (flipped loop)? | meal_status_set with status = changed and actual_dish, by day (the cook never records, so this is what the household reports she cooked instead) |
 | Does talking to the bot work, or do we need buttons or a page? | bot_message, bot_proposal |
-| Is a general house-manager bot worth building? | bot_message where action = help / unclear (what people asked for that it can't do) |
+| Is a general house-manager bot worth building? | bot_message where action = help / unclear (what people asked for that it can't do) 🆕 plus `guide_topic` and the `other` notes saved from a guide reply (their words stay in `notes`, never in events) |
 
 ### 8.6 Privacy rules
 
@@ -388,6 +391,8 @@ Bot
 - G9 Unit: a planner reason containing a URL, markup or a dish not in the plan → stripped or replaced by a code reason.
 - B13 Unit 🆕: skip_meal on Wednesday lunch → proposal; Confirm marks only that slot skipped, dinner unchanged, the day still counts if dinner is cooked; unskip_meal restores and replans the slot if its dishes now fail a rule.
 - B9 Eval: the intent set (🆕 32 phrasings, 8 held out) scores at or above the bars you set at stage 7.
+- 🆕 B14 Unit: an out_of_scope reply (mocked model) → the guide reply: the can't line, 2 to 4 example asks, the /help line, then one add_note proposal of type `other` quoting the message; a message naming a catalog dish gets swap examples first; Confirm saves the note once (B2 rules), Cancel saves nothing; no second model call; the third unclear turn in a row gets the same guide reply with "I'm not sure what you mean." first; `bot_message` carries `guide_topic`.
+- 🆕 B15 Unit: every example ask the guide or help can show, run through `actions.validate` as the action it stands for (with its fields filled as the example says), passes against a fixture plan; `/help`, `/start` and the `help` action give the same help text; with no model key `/help` still answers.
 
 Analytics, cost and ops
 - A1 Unit: an event with an unknown type or missing context field is rejected with 400; a repeated event_id is stored once.

@@ -111,6 +111,12 @@ Every criterion in the issue is a test in `acceptance/`, written by the test aut
 | 🆕 D1 to D7 kit | Dry-run kit and runbook (merged in the wave 4 PR, issue PR 119) | tech-design 6.11 `check` lines and the kit commands (acceptance `test_d1` to `test_d7`); each D issue closes only when Kirushanth signs off its run (`specs/dry-runs.md`) | A4, F6 for the sitting |
 | L1 | Go-live `needs-you` | D1 to D7 signed off by Kirushanth; prod bot token and the two allowed IDs in Fly secrets; after deploy, /healthz 200, the kitchen screen shows today's slot, and the 8 PM question reaches both phones | D1 to D7, 02, 🆕 F6, A4 |
 
+## 🆕 Wave 6: bot after go-live (proposed 18 Dec; `ready` is his)
+
+| ID | Title | Acceptance | Depends | Eval |
+| --- | --- | --- | --- | --- |
+| 🆕 B10 | Guide reply and help: out-of-scope and unclear replies say what the bot can't do, show up to 4 example asks fitted to the message and offer to keep it as a note; `/help` shows the same examples (tech-design 8.10) | B14, B15 | B2, B3, B4, B9, L1 | code only (no prompt or schema change; week-1 lines carry the help and out-of-scope cases, 8.10 Eval) |
+
 ## Wave 5: capture (after go-live)
 
 | ID | Title | Acceptance | Depends | Eval |
