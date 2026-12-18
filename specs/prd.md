@@ -67,7 +67,7 @@ WhatsApp; voice notes to the bot (Tamil or English); a general house-manager bot
   - not allowed: unknown user → no reply.
   - understood, read: answers at once.
   - understood, write: sends a proposal; Confirm applies it, Cancel or 30 minutes [guess] of silence drops it.
-  - unclear: one short question with buttons ("Which day? Thu / Fri"); after two unclear turns it lists what it can do. 🆕 Each clarify question ends with "Send /help to see examples." On the third unclear turn in a row the bot sends the guide reply below (opening "I'm not sure what you mean.") instead of a bare list (issue B16, Kirushanth 18 Dec).
+  - unclear: one short question with buttons ("Which day? Thu / Fri"); after two unclear turns it lists what it can do. 🆕 Each clarify question ends with "Send /help to see examples." On the third unclear turn in a row the bot sends the guide reply below (opening "I'm not sure what you mean.") instead of a bare list (issue B16, Kirushanth 18 Dec). 🆕 When the bot knows the action but a needed detail is missing (a day, a meal, a dish, an item), code asks for that one detail ("Which day?", "Lunch or dinner?"), and the model never writes the question; it can only ask about details the action takes. An answer that still doesn't fit gets the same detail asked again, never the generic reply, until B16's third-turn guide reply (issue B17, Kirushanth 18 Dec, after the dry-run sitting).
   - can't: the request breaks a hard rule ("No beans in stock until Sunday"). It says why and offers up to 3 dishes that pass.
   - stale: the meal or day this proposal touches changed between proposal and Confirm → "That meal changed, here's the new one" and one fresh proposal (never more than one). Changes to other meals don't make it stale.
   - late: a message that reaches the bot more than 2 hours [guess] after it was sent (the app was down) → "I was offline. Still want this?" as a proposal, with dates read from the time it was sent.
@@ -173,7 +173,7 @@ The model never edits anything. It turns one message into one action from this f
 | set_meal_status | date, slot, status (changed or skipped), actual_dish (optional) | write | proposal |
 | add_note | type (5.5), item or dish, date (optional), qty and price for item_bought | write | proposal |
 | cancel_note | note reference | write | matches an open note; proposal |
-| told_cook | date, answer | write | the 8 PM buttons need no model; a typed answer is proposed |
+| told_cook | date, answer | write | the 8 PM buttons need no model; a typed answer is proposed; 🆕 it is about a whole day, both meals: the bot never asks which meal (issue B17) |
 | correct_bill_line | bill reference, line number, field, value | write | proposal |
 | plan_now | none | write | proposal (replans only unlocked meals) |
 | bill_save_anyway / bill_discard | bill reference | write | proposal; for a bill that failed its check |
@@ -239,7 +239,7 @@ Cut to 14 for a 26-hour build; now 20 with the bot and the bill events. Househol
 | line_corrected | server | purchase_id, line_id, field, old, new | AI in the loop |
 | capture_run | server | account_label, outcome, steps, orders_seen, orders_saved, cost_usd | AI in the loop |
 | client_error | kitchen | message (no personal data), load_ms | Quality |
-| bot_message | server | message_id, user_role (k or w), action, fields_ok, model_ok, clarify_turn, cost_usd, 🆕 guide_topic (optional, issue B16: the area code the guide reply's examples were picked for, `none` when no area matched, or `all` for help; set only when the guide reply or help was sent; a code, never text) | Intent, AI in the loop |
+| bot_message | server | message_id, user_role (k or w), action, fields_ok, model_ok, clarify_turn, cost_usd, 🆕 guide_topic (optional, issue B16: the area code the guide reply's examples were picked for, `none` when no area matched, or `all` for help; set only when the guide reply or help was sent; a code, never text), 🆕 failed_field (optional, issue B17: the choose_action field name that made the message's answer refused, or `keys`; a code) | Intent, AI in the loop |
 | bot_proposal | server | proposal_id, action, row_version, outcome (confirmed, cancelled, expired, stale, late_declined); a dish refused by the rules is logged on bot_message as rules_refused, since no proposal is made | Intent, AI in the loop |
 | bot_push | server | kind (fallback, alert, told_cook_question, mirror, cost_weekly), job_run_id, delivered, 🆕 user_role (k or w, optional; one event per recipient, so 8.3 can count per person) | Exposure |
 
@@ -393,6 +393,9 @@ Bot
 - B9 Eval: the intent set (🆕 32 phrasings, 8 held out) scores at or above the bars you set at stage 7.
 - 🆕 B14 Unit: an out_of_scope reply (mocked model) → the guide reply: the can't line, 2 to 4 example asks, the /help line, then one add_note proposal of type `other` quoting the message; a message naming a catalog dish gets swap examples first; Confirm saves the note once (B2 rules), Cancel saves nothing; no second model call; the third unclear turn in a row gets the same guide reply with "I'm not sure what you mean." first, and a note offer only when that turn was `unclear` (not a rejected write); `bot_message` carries `guide_topic`.
 - 🆕 B15 Unit: on each of the 7 weekdays, every example ask the guide or help shows, run through `actions.validate` as the action it stands for (fields filled by the test as the example says) and, for a swap, `rules.check`, passes against a fixture plan; `/help`, `/start` and the `help` action give the same help text; with no model key `/help` still answers.
+- 🆕 B16 Unit (issue B17): a mocked told_cook choice with no date → the code question "Which day?" (no model-written question); the answer's mocked choice with the date fills the pending choice and gives one told_cook proposal; a mocked told_cook answer that also sets `slot` → the slot is dropped and the proposal names the day only; every required field in `ACTIONS` has an `ASK_FIELD` question.
+- 🆕 B17 Unit (issue B17): while an action is pending, each refusal (`missing_field`, `date_window`, `unknown_ref`, `bad_fields`, no tool call) gets the question for its field or the pending question again, never `CLARIFY` or the generic list; the 3rd refused turn in a row gets B16's guide reply; `bot_message` carries `failed_field` and no text.
+- 🆕 B18 Eval (issue B17): the `bot_intent` step scores multi-turn cases (`follow_up_action`, `asked_valid_field`, `dead_end`) through the same pending-state code as `Intent`; a fake client run with a two-turn case passes; single-message reports are unchanged apart from the three `None` metrics and `case_codes.asked`.
 
 Analytics, cost and ops
 - A1 Unit: an event with an unknown type or missing context field is rejected with 400; a repeated event_id is stored once.
