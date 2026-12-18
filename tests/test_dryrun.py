@@ -196,3 +196,22 @@ def test_status_month_spend_counts_preload(
     out = capsys.readouterr().out
     assert "model spend 0.0000 USD" in out
     assert "month spend 5.0000 USD" in out
+
+
+def test_d3_excuses_a_rule_4_break_only_when_the_plan_dropped_rule_4_by_its_expiry() -> None:
+    from datetime import date
+
+    from app import rules
+
+    mon, wed, fri = date(2031, 3, 10), date(2031, 3, 12), date(2031, 3, 14)
+    unused = rules.Violation(4, "perishable_unused", item="leaf")
+    owed = {"leaf": wed}
+    # Dropped on Wednesday, the leaf's expiry: excused (prd 5.3 step 5).
+    assert dryrun.d3_breaks([unused], set(), {wed}, owed) == []
+    # Dropped only after it expired, or never: still a break.
+    assert dryrun.d3_breaks([unused], set(), {fri}, owed) == [unused]
+    assert dryrun.d3_breaks([unused], set(), set(), owed) == [unused]
+    # A slot-level break is excused only in its own relaxed slot.
+    gap = rules.Violation(3, "repeat_gap", mon, "lunch", 0, 7)
+    assert dryrun.d3_breaks([gap], {("2031-03-10", "lunch")}, set(), owed) == []
+    assert dryrun.d3_breaks([gap], {("2031-03-10", "dinner")}, {mon}, owed) == [gap]

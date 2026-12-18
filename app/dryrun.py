@@ -593,6 +593,27 @@ def _sunday_on_or_after(day: date) -> date:
     return day + timedelta(days=(6 - day.weekday()) % 7)
 
 
+def d3_breaks(
+    violations: Sequence[Any],
+    relaxed: set[tuple[str, str]],
+    dropped_rule_4: set[date],
+    owed: dict[str, date],
+) -> list[Any]:
+    """D3's hard-rule breaks: violations outside the relaxed slots. A rule-4 break names an
+    item, not a slot, so it is excused when the plan logged `drop_rule_4` on a slot on or
+    before that item's expiry (prd 5.3 step 5: more perishables than slots)."""
+    out = []
+    for v in violations:
+        if v.rule == 4 and v.item is not None:
+            expiry = owed.get(v.item)
+            if expiry is not None and any(d <= expiry for d in dropped_rule_4):
+                continue
+            out.append(v)
+        elif v.date is None or v.slot is None or (v.date.isoformat(), str(v.slot)) not in relaxed:
+            out.append(v)
+    return out
+
+
 def check_d3(conn: sqlite3.Connection, since: datetime, r: Report) -> None:
     from app import planner, rules
 
@@ -639,21 +660,25 @@ def check_d3(conn: sqlite3.Connection, since: datetime, r: Report) -> None:
     )
     monday = sunday + timedelta(days=1)
     relaxed: set[tuple[str, str]] = set()
+    dropped_rule_4: set[date] = set()
     for e in evs:
         if e.type != "plan_generated":
             continue
         for slot in e.payload.get("slots", []):
             if slot.get("relaxations"):
                 relaxed.add((str(slot.get("date")), str(slot.get("slot"))))
+            if "drop_rule_4" in (slot.get("relaxations") or []):
+                dropped_rule_4.add(date.fromisoformat(str(slot.get("date"))))
     ctx = rules.load_context(conn, monday)
     meals = planner.week_meals(conn, monday)
     seen = {(m.date, m.slot, m.position) for m in ctx.history}
     fresh = [m for m in meals if (m.date, m.slot, m.position) not in seen]
-    broken = [
-        v
-        for v in rules.check(fresh, ctx)
-        if v.date is None or v.slot is None or (v.date.isoformat(), str(v.slot)) not in relaxed
-    ]
+    owed = (
+        rules.owed_perishables(ctx, min(m.date for m in fresh), max(m.date for m in fresh))
+        if fresh
+        else {}
+    )
+    broken = d3_breaks(rules.check(fresh, ctx), relaxed, dropped_rule_4, owed)
     codes = sorted({f"rule {v.rule} {v.code}" for v in broken})
     r.add(not broken, f"hard-rule breaks outside relaxed slots: {len(broken)} {codes}")
     lunch = conn.execute(
