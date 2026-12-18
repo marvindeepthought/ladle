@@ -63,8 +63,8 @@ D clips         # a silent clip per dish, so D1 can play audio from the cache
 | 1 | `D clock set SUN0T17:00:00+05:30` | |
 | 2 | Send the old veg-bill photo to the test bot from phone 1 | the bill reply: store, date, total, line count; tap Show lines |
 | 3 | Compare every line with the paper bill; tap Looks right | **you see:** each line's item, quantity and price match the paper bill |
-| 4 | `D clock set SUN0T20:58:00+05:30`, then wait 3 minutes | no fallback notice (there is a bill) |
-| 5 | `D check D3 --since SUN0T17:00:00+05:30` | **check:** bill applied with total_ok, week_plan run at or after 21:00 with a plan, no hard-rule break outside relaxed slots (sambar gap is rule 3), Monday lunch planned |
+| 4 | `D clock set SUN0T20:58:00+05:30`, then wait 3 minutes | no `no_bill` notice (there is a bill); 🆕 a notice that code planned some slots or dropped perishable use can still come, when more perishables expire than there are slots (prd 5.3 step 5) |
+| 5 | `D check D3 --since SUN0T17:00:00+05:30` | **check:** bill applied with total_ok, week_plan run at or after 21:00 with a plan, no hard-rule break outside relaxed slots (sambar gap is rule 3; 🆕 an unused perishable is excused when the plan logged `drop_rule_4` by its expiry), Monday lunch planned |
 
 ### 2. D1 Kitchen day, part 1 (`MON1`)
 
