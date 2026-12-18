@@ -122,6 +122,12 @@ Every criterion in the issue is a test in `acceptance/`, written by the test aut
 | C4 | Bake-off: computer use vs browser use | D8 | C3 | model set |
 | C5 | Live capture | C4 | C4, L1 | live |
 
+## 🆕 Wave 6: bot after go-live (proposed 18 Dec; `ready` is his)
+
+| ID | Title | Acceptance | Depends | Eval |
+| --- | --- | --- | --- | --- |
+| 🆕 B16 | Guide reply and help: out-of-scope and unclear replies say what the bot can't do, show up to 4 example asks fitted to the message and offer to keep it as a note; `/help` shows the same examples (tech-design 8.10) | B14, B15; test author rewrites the B10 (third turn) and B4 (`/help`) asserts that pin the old texts (tech-design 8.10) | B2, B3, B4, B9, L1 | code only (no prompt or schema change; week-1 lines carry the help and out-of-scope cases, 8.10 Eval) |
+
 ## Dropped for v1 (decisions.md, 9 Dec)
 
 H2 risk-label rule, H3 merge enforcer, H4 daily digest, H5 direct-push alert, H6 rollback rehearsal: they only switch on auto-merge, which would end at go-live anyway (decisions.md, 8 Dec), and the ruleset already blocks direct pushes. H10 takes over the monthly hardening check. Dropping them changes gates.md.
