@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import os
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -111,3 +112,28 @@ def test_scheduler_off_switch_is_ignored_on_fly(
     else:
         monkeypatch.delenv("FLY_APP_NAME", raising=False)
     assert main.scheduler_paused() is paused
+
+
+def test_the_running_app_registers_every_scheduled_job(tmp_path: Path) -> None:
+    """Starting the app registers every job SCHEDULE names (dry-run sitting: daily_check was
+    missing, so its slot failed with UnknownJob). A fresh interpreter, so no other test's
+    imports register the job first."""
+    import subprocess
+    import sys
+
+    code = (
+        "from fastapi.testclient import TestClient\n"
+        "from app import jobs, main, scheduler\n"
+        "with TestClient(main.app):\n"
+        "    missing = {e.job for e in scheduler.SCHEDULE} - set(jobs.JOBS)\n"
+        "print(sorted(missing))\n"
+    )
+    env = {
+        "PATH": os.environ.get("PATH", ""),
+        "LADLE_DB_PATH": str(tmp_path / "ladle.db"),
+        "LADLE_SCHEDULER": "off",
+    }
+    out = subprocess.run(  # noqa: S603 (this interpreter, fixed code)
+        [sys.executable, "-c", code], env=env, capture_output=True, text=True, check=True
+    )
+    assert out.stdout.strip().splitlines()[-1] == "[]"
