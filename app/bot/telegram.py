@@ -15,6 +15,8 @@ from typing import Protocol
 import telegram
 from telegram.request import HTTPXRequest
 
+from app import clock
+
 # httpx logs each request URL at INFO, and a Bot API URL holds the bot token
 # (api.telegram.org/bot<token>/...). Keep that logger at WARNING so the token never reaches a log.
 logging.getLogger("httpx").setLevel(logging.WARNING)
@@ -74,11 +76,13 @@ class TelegramClient(Protocol):
 
 
 def _utc(value: datetime | None) -> datetime | None:
+    """Telegram's send time in UTC, on the app's clock: in a dry run Telegram stamps the
+    real time, so the dry-run offset is added (tech-design 6.11); 0 everywhere else."""
     if value is None:
         return None
     if value.tzinfo is None:
-        return value.replace(tzinfo=UTC)
-    return value.astimezone(UTC)
+        value = value.replace(tzinfo=UTC)
+    return value.astimezone(UTC) + clock.dry_run_offset()
 
 
 def from_ptb(update: telegram.Update) -> Update:
