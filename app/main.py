@@ -45,6 +45,7 @@ from app import (
     cost_line,
     db,
     events,
+    jobs,
     kitchen,
     kitchen_auth,
     llm,
@@ -103,6 +104,9 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     bot = _build_bot(path, stop, bot_tasks)
     # The scheduler (A4, 6.10) runs whether or not the bot secrets are set; the bot starts only
     # once this copy holds the lease (on_lease), so a second copy runs neither.
+    # Every job the schedule names must be registered here: app.main imports only some job
+    # modules itself (found in the dry-run sitting: daily_check failed with UnknownJob).
+    jobs.load_all()
     runner = scheduler.Scheduler(path, paused=scheduler_paused())
     runner_task = asyncio.create_task(
         runner.run(stop, on_lease=bot.start if bot is not None else None)
