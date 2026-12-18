@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import asyncio
 import json
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -216,3 +216,19 @@ def test_app_starts_and_stops_poller_with_secrets(
     with TestClient(main.app) as client:
         assert client.get("/healthz").status_code == 200
     assert Client.closed
+
+
+def test_sent_at_follows_the_dry_run_clock(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """In a dry run Telegram stamps the real time; the app reads it on the shifted clock, so
+    'today', late-message and date-window checks use the fake date (tech-design 6.11)."""
+    chat = {"id": 11, "type": "private"}
+    user = {"id": 11, "is_bot": False, "first_name": "x"}
+    msg = {"message_id": 5, "date": 1_800_000_000, "chat": chat, "from": user, "text": "hi"}
+    real = datetime.fromtimestamp(1_800_000_000, UTC)
+    monkeypatch.delenv("LADLE_DRY_RUN", raising=False)
+    assert from_ptb(_ptb_update({"update_id": 1, "message": msg})).sent_at == real
+    monkeypatch.setenv("LADLE_DB_PATH", str(tmp_path / "ladle.db"))
+    monkeypatch.setenv("LADLE_DRY_RUN", "1")
+    (tmp_path / "dryrun.json").write_text('{"offset_s": 86400}')
+    got = from_ptb(_ptb_update({"update_id": 2, "message": msg})).sent_at
+    assert got == real + timedelta(days=1)

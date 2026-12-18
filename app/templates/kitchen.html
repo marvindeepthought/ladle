@@ -25,7 +25,8 @@
   .dish { display: flex; flex-direction: column; align-items: center; gap: 12px;
     max-width: 100%; }
   .dish-photo { height: 320px; max-width: 100%; object-fit: cover; border-radius: 12px; }
-  .dish-name { font-size: 36px; text-align: center; }
+  .dish-name { font-size: 36px; text-align: center; max-width: calc(100vw - 24px); }
+  .dish-name.squeezed { overflow-wrap: anywhere; }
   .dish-name.large { font-size: 64px; font-weight: bold; }
   .play { width: 120px; height: 120px; border-radius: 50%; border: 0; background: #2e7d32;
     color: #fff; font-size: 56px; line-height: 1; cursor: pointer; }
@@ -123,9 +124,29 @@
     return list.filter((d) => d && Number.isInteger(d.dish_id));
   }
 
+  // A long Tamil word must fit the screen width: shrink the name until it does, and only
+  // below FIT_MIN_PX let it break inside the word (kitchen screen on a phone, 18 Dec).
+  const FIT_MIN_PX = 28;
+  function fitName(name) {
+    name.style.fontSize = "";
+    name.classList.remove("squeezed");
+    let size = parseFloat(getComputedStyle(name).fontSize);
+    while (name.scrollWidth > name.clientWidth + 1 && size > FIT_MIN_PX) {
+      size = Math.max(FIT_MIN_PX, size - 2);
+      name.style.fontSize = size + "px";
+    }
+    if (name.scrollWidth > name.clientWidth + 1) name.classList.add("squeezed");
+  }
+
+  function fitNames() {
+    for (const name of document.querySelectorAll(".dish-name")) fitName(name);
+  }
+
   function markPhotoMissing(card) {
     card.dataset.photo = "missing";
-    card.querySelector(".dish-name").classList.add("large");
+    const name = card.querySelector(".dish-name");
+    name.classList.add("large");
+    if (name.isConnected) fitName(name);
   }
 
   function dishCard(dish, slot) {
@@ -166,6 +187,7 @@
           brokenAudio.add(audioUrl);
           play.remove();
           name.classList.add("large");
+          fitName(name);
         });
         audio.play().then(
           () => logEvent("audio_play", { dish_id: dish.dish_id, slot }),
@@ -204,6 +226,7 @@
     message.textContent = "";
     message.hidden = true;
     for (const dish of dishes) list.appendChild(dishCard(dish, now.slot));
+    fitNames();
     const shown = JSON.stringify([now.date, now.slot, version, dishes.map((d) => d.dish_id)]);
     if (shown !== lastMealShown) {
       lastMealShown = shown;
@@ -288,6 +311,7 @@
     logEvent("heartbeat", { cache_age_s: age, online: lastFetchOk === true });
   }
 
+  window.addEventListener("resize", fitNames);
   window.addEventListener("error", (event) => {
     // The error's type name only: its text could hold data (prd 8.6).
     // A thrown non-Error can carry any text as its name, so only a plain word passes.
