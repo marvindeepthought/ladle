@@ -42,7 +42,7 @@ If `status` shows a secret as not set although `fly secrets list` names it, `fly
 **Load the data** (fresh volume or freshly emptied database):
 
 ```sh
-fly ssh console -a $A -C "mkdir -p /data/dryrun-seed"
+fly ssh console -a $A -C "mkdir -p /data/dryrun-seed /data/dryrun-backups"   # 🆕 backups fail with BackupConfigError until the folder exists
 fly ssh sftp shell -a $A        # then: put catalog.json /data/dryrun-seed/catalog.json, same for usual_haul.json and items.json
 D seed /data/dryrun-seed/catalog.json /data/dryrun-seed/usual_haul.json /data/dryrun-seed/items.json
 D clips         # a silent clip per dish, so D1 can play audio from the cache
@@ -50,7 +50,7 @@ D clips         # a silent clip per dish, so D1 can play audio from the cache
 
 **Pair the kitchen device:** open `https://ladle-kitchen.fly.dev/k/<KITCHEN_SECRET>` once on it. The header shows a red **DRY RUN** label once the clock is set; if a screen ever shows it after go-live, the switch was left on.
 
-**Pick the fake dates.** The clock only moves forward, so pick `SUN0` = the first Sunday at least 2 days after the sitting, and `SUN1` = `SUN0` + 7. Below, `MON1` is `SUN0` + 1, `TUE1` `SUN0` + 2, and so on to `SAT1`. After every clock step, reload the kitchen screen while it is online (the offset is read at page load), and allow up to 5 minutes for the loops beside the poller (8 PM question, fallback notices, cost line) to notice the new time. With A4, a jump runs each job's latest due slot once if the new time is inside its catch-up window and skips the slots jumped over (A4 thread, 11 Dec), so the steps land a few minutes before each job time and wait. A forced `D job ...` is an extra run beside the scheduler's, never a replacement: keep it at least a few minutes away from a scheduled slot, and never inside a slot's catch-up window before the scheduler has run it.
+**Pick the fake dates.** The clock only moves forward, so pick `SUN0` = the first Sunday at least 2 days after the sitting, and `SUN1` = `SUN0` + 7. Below, `MON1` is `SUN0` + 1, `TUE1` `SUN0` + 2, and so on to `SAT1`; 🆕 `MON2` is `SUN1` + 1. After every clock step, reload the kitchen screen while it is online (the offset is read at page load), and allow up to 5 minutes for the loops beside the poller (8 PM question, fallback notices, cost line) to notice the new time. With A4, a jump runs each job's latest due slot once if the new time is inside its catch-up window and skips the slots jumped over (A4 thread, 11 Dec), so the steps land a few minutes before each job time and wait. A forced `D job ...` is an extra run beside the scheduler's, never a replacement: keep it at least a few minutes away from a scheduled slot, and never inside a slot's catch-up window before the scheduler has run it.
 
 **Alerts after a jump.** A jump into the day makes the 15-minute `alerts` job run at once, and the screen's last heartbeat is then hours old in fake time, so phone 1 (admin) may get a "kitchen offline" alert, cleared once the reloaded screen heartbeats again. That is expected. Below, "no message" means no fallback notice; alerts are not counted.
 
@@ -73,7 +73,7 @@ D clips         # a silent clip per dish, so D1 can play audio from the cache
 | 1 | `D clock set MON1T10:00:00+05:30`; reload the screen | Monday lunch, Tamil name, photo or large name, play button, DRY RUN label |
 | 2 | `D clock set MON1T14:59:00+05:30`; reload | **you see:** still lunch at 14:59 |
 | 3 | Wait 60 seconds without touching it (the page redraws every 30 s) | **you see:** dinner from 15:00 |
-| 4 | Pull the network (Wi-Fi and data off); reload; tap play | **you see:** dinner still shown, grey offline dot, audio plays from the cache, never a blank screen |
+| 4 | Pull the network (Wi-Fi and data off); reload; tap play. 🆕 Then turn the network back on and tap play once more **before any reload**: the screen keeps its events in memory, and the next event sends the queued offline heartbeat (a reload drops it, and D1's check then fails `heartbeats offline`) | **you see:** dinner still shown, grey offline dot, audio plays from the cache, never a blank screen |
 | 5 | Network back on; wait for the dot to clear | |
 
 ### 3. D2 Bot replay (`MON1` afternoon)
@@ -122,7 +122,7 @@ The notes in steps 2 to 4 give the daily check a slot that breaks a rule, so it 
 | Step | Do | You see |
 | --- | --- | --- |
 | 1 | `D check D1 --since MON1T08:00:00+05:30` | **check:** lunch and dinner shown on one date, a cached render, an offline heartbeat, an audio play, no client error |
-| 2 | `fly ssh console -a ladle-kitchen -C "python -m app.backup backup"` (goes to `/data/dryrun-backups`) | the key `ladle-<fake date>.tar.gz` |
+| 2 | 🆕 `D clock set MON2T00:30:00+05:30` first: a backup is made once per IST date, so on `SUN1` the 03:00 backup already holds the key and a second run keeps the old copy (restore-check then reads the week before the plan). Then `fly ssh console -a ladle-kitchen -C "python -m app.backup backup"` (goes to `/data/dryrun-backups`) | the key `ladle-<fake date>.tar.gz` |
 | 3 | `D fingerprint`, then `D restore-check` | **check:** the restored copy's fingerprint equals the live one (`same week plan`) |
 | 4 | `D check D6 --since SUN1T21:00:00+05:30` | same as step 3, as a PASS line |
 | 5 | Start a second copy of the app from the backup on a fresh, empty path, the way a fresh volume starts (A4's "app starts"), with the bot secrets removed so it can't poll the test bot: the command below | **check:** `/healthz` answers `ok` (a 503 `kitchen offline` also shows the restored database was read; `unavailable` means it wasn't), and the fresh copy's fingerprint equals step 3's live one |
