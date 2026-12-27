@@ -44,6 +44,7 @@ from app import (
     clock,
     cost_line,
     db,
+    errors,
     events,
     jobs,
     kitchen,
@@ -99,6 +100,11 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     backup.restore_on_startup(path)
     db.migrate(path)
     app.state.db_path = path
+    # Error store and restarts (M2, tech-design 11.4): before anything that can fail, so a start
+    # that dies below counts as a crash at the next one.
+    errors.install()
+    boot_id = errors.start_boot(path)
+    errors.prune(path)
     stop = asyncio.Event()
     bot_tasks: list[asyncio.Task[None]] = []
     bot = _build_bot(path, stop, bot_tasks)
@@ -111,9 +117,12 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     runner_task = asyncio.create_task(
         runner.run(stop, on_lease=bot.start if bot is not None else None)
     )
+    errors_task = asyncio.create_task(errors.run_loop(path, stop))
     try:
         yield
     finally:
+        # First: the host may kill the process during a slow stop, which is still a clean one.
+        errors.stop_boot(path, boot_id)
         stop.set()
         # A long poll can hold for up to 50 s, a Telegram send for a while: don't wait them out.
         # Alerts resend on the next start, expiry is stateless, an undecided notice is sent on
@@ -125,6 +134,8 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             log.warning("scheduler did not stop in time")
         if bot is not None:
             await bot.close()
+        await errors_task
+        errors.flush(path)
 
 
 class _Bot:
@@ -357,6 +368,7 @@ app = FastAPI(
     openapi_url=None,
     dependencies=[Depends(enforce_route_roles)],
 )
+app.add_middleware(errors.RouteErrors)
 
 
 @app.exception_handler(KitchenNotPaired)

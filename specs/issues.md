@@ -132,7 +132,7 @@ Every criterion in the issue is a test in `acceptance/`, written by the test aut
 
 | ID | Title | Acceptance | Depends | Eval |
 | --- | --- | --- | --- | --- |
-| 🆕 M2 | Error store (#135) | M2.1 to M2.7 in the issue; tech-design 11.4; migration 009, to main alone | L1 | code only |
+| 🆕 M2 | Error store (#135) | M2.1 to M2.8 in the issue; tech-design 11.4; migration 009, to main alone | L1 | code only |
 | 🆕 M1 | Outside heartbeat (#136) | M1.1 to M1.4 in the issue; new public route, to main alone | M2 | code only |
 | 🆕 M3 | Daily checks and weekly Health section (#137) | M3.1 to M3.6 in the issue | M2 | code only |
 | 🆕 M4 | Bug stream (#138) | M4.1 to M4.4 in the issue | M3 | code only |
