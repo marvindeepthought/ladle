@@ -93,11 +93,12 @@ async def _stop_tasks(tasks: list[asyncio.Task[None]]) -> None:
 
 def _start_error_store(path: Path) -> int | None:
     """Record this start and prune. A failure here must never keep the app from starting."""
-    boot_id: int | None = None
     try:
         boot_id = errors.start_boot(path)
     except Exception as exc:  # noqa: BLE001 (by type only)
+        # No prune either: on a locked database it would wait out a second busy timeout.
         log.warning("start not recorded: %s", type(exc).__name__)
+        return None
     try:
         errors.prune(path)
     except Exception as exc:  # noqa: BLE001 (by type only; the daily prune tries again)

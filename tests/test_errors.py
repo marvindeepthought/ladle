@@ -110,6 +110,20 @@ def test_the_app_starts_when_the_start_cannot_be_recorded(
     assert "app.main" in _areas(target)
 
 
+def test_the_app_starts_when_the_prune_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    errors._buffer.clear()
+    monkeypatch.setenv("LADLE_DB_PATH", str(tmp_path / "ladle.db"))
+
+    def locked(db_path: Path) -> None:
+        raise sqlite3.OperationalError("database is locked")
+
+    monkeypatch.setattr(errors, "prune", locked)
+    with TestClient(main.app) as client:
+        assert client.get("/healthz", headers={"X-Ladle-Probe": "fly"}).status_code == 200
+
+
 def test_the_last_flush_runs_when_the_stop_fails(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

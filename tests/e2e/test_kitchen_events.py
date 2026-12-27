@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 import sqlite3
 import time
+from collections.abc import Callable
 from typing import Any
 
 from tests.e2e.conftest import HARNESS
@@ -16,26 +17,37 @@ from tests.e2e.conftest import HARNESS
 WORLD = HARNESS.WORLD
 
 
-def _events(page: Any, server: Any, kind: str, *, count: int) -> list[dict[str, Any]]:
+def _events(
+    page: Any,
+    server: Any,
+    kind: str,
+    *,
+    count: int,
+    where: Callable[[dict[str, Any]], bool] = lambda _event: True,
+) -> list[dict[str, Any]]:
     """Poll the events table. Waits through the page, never time.sleep: sync Playwright
-    serves the context's route handler only while Python is inside a Playwright call."""
+    serves the context's route handler only while Python is inside a Playwright call.
+
+    The server is shared by the whole file, so earlier tests' events are in the table too:
+    `where` picks the ones to count when those would satisfy the wait at once."""
     deadline = time.monotonic() + 15
-    rows: list[tuple[str, str]] = []
+    rows: list[tuple[dict[str, Any], str]] = []
     while time.monotonic() < deadline:
         conn = sqlite3.connect(server.db_path)
         try:
-            rows = conn.execute(
+            stored = conn.execute(
                 "SELECT payload, device_role FROM events WHERE type = ? ORDER BY server_ts",
                 (kind,),
             ).fetchall()
         finally:
             conn.close()
+        rows = [(event, role) for text, role in stored if where(event := json.loads(text))]
         if len(rows) >= count:
             break
         page.wait_for_timeout(200)
     assert len(rows) >= count, f"{kind}: {len(rows)} stored, expected at least {count}"
     assert {role for _payload, role in rows} == {"kitchen"}
-    return [json.loads(payload) for payload, _role in rows]
+    return [event for event, _role in rows]
 
 
 def test_meal_shown_heartbeat_and_audio_play_are_stored(kitchen: Any) -> None:
@@ -79,16 +91,16 @@ def test_offline_reload_marks_meal_shown_from_cache(kitchen: Any) -> None:
     again = kitchen.page_at(WORLD.ist_instant(world.half_day, 16, 5))
     HARNESS.wait_rendered(again, world.half_day.isoformat(), "dinner")
     again.wait_for_selector("#status-dot[data-state='offline']")
-    shown = [
-        e
-        # count=2: the online page's event is already stored, so count=1 could return
-        # before the offline reload's event arrives (CI race, wave PR 105).
-        for e in _events(again, kitchen.server, "meal_shown", count=2)
-        if e["date"] == world.half_day.isoformat() and e["slot"] == "dinner"
-    ]
-    assert [e["from_cache"] for e in shown][-2:] == [False, True]
-    beats = _events(again, kitchen.server, "heartbeat", count=1)
-    assert any(b["online"] is False for b in beats)
+    # Two for this slot: the online page's event, then the offline reload's.
+    shown = _events(
+        again,
+        kitchen.server,
+        "meal_shown",
+        count=2,
+        where=lambda e: e["date"] == world.half_day.isoformat() and e["slot"] == "dinner",
+    )
+    assert [e["from_cache"] for e in shown] == [False, True]
+    _events(again, kitchen.server, "heartbeat", count=1, where=lambda e: e["online"] is False)
 
 
 def test_client_error_stores_only_the_error_type_name(kitchen: Any) -> None:
