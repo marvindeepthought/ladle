@@ -4,13 +4,17 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import sqlite3
+import subprocess
+import sys
 from collections.abc import Iterator
 from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
+from fastapi.testclient import TestClient
 
-from app import clock, db, errors
+from app import clock, db, errors, main
 
 
 @pytest.fixture
@@ -67,3 +71,57 @@ def test_run_loop_prunes_when_the_day_changes(path: Path, monkeypatch: pytest.Mo
 
     asyncio.run(go())
     assert pruned == [path]
+
+
+def test_app_warnings_still_reach_stderr_after_install() -> None:
+    # In a subprocess: pytest's own log handlers would hide a silenced logger.
+    code = (
+        "import logging\n"
+        "from app import errors\n"
+        "errors.install()\n"
+        "log = logging.getLogger('app.x')\n"
+        "log.info('quiet')\n"
+        "log.warning('outside')\n"
+        "try:\n"
+        "    raise ValueError('private text')\n"
+        "except ValueError:\n"
+        "    log.warning('inside')\n"
+        "logging.basicConfig(format='root %(message)s')\n"
+        "log.warning('once')\n"
+    )
+    done = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True)  # noqa: S603
+    assert done.stderr.splitlines() == ["outside", "inside", "root once"]
+
+
+def test_the_app_starts_when_the_start_cannot_be_recorded(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    errors._buffer.clear()
+    target = tmp_path / "ladle.db"
+    monkeypatch.setenv("LADLE_DB_PATH", str(target))
+
+    def locked(db_path: Path) -> int:
+        raise sqlite3.OperationalError("database is locked")
+
+    monkeypatch.setattr(errors, "start_boot", locked)
+    monkeypatch.setattr(errors, "prune", locked)
+    with TestClient(main.app) as client:
+        assert client.get("/healthz", headers={"X-Ladle-Probe": "fly"}).status_code == 200
+    assert "app.main" in _areas(target)
+
+
+def test_the_last_flush_runs_when_the_stop_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    errors._buffer.clear()
+    target = tmp_path / "ladle.db"
+    monkeypatch.setenv("LADLE_DB_PATH", str(target))
+
+    async def broken(tasks: object) -> None:
+        errors.capture(ValueError("private text"), "app.stop")
+        raise RuntimeError("stop failed")
+
+    monkeypatch.setattr(main, "_stop_tasks", broken)
+    with pytest.raises(RuntimeError), TestClient(main.app):
+        pass
+    assert "app.stop" in _areas(target)

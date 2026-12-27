@@ -91,6 +91,20 @@ async def _stop_tasks(tasks: list[asyncio.Task[None]]) -> None:
             pass
 
 
+def _start_error_store(path: Path) -> int | None:
+    """Record this start and prune. A failure here must never keep the app from starting."""
+    boot_id: int | None = None
+    try:
+        boot_id = errors.start_boot(path)
+    except Exception as exc:  # noqa: BLE001 (by type only)
+        log.warning("start not recorded: %s", type(exc).__name__)
+    try:
+        errors.prune(path)
+    except Exception as exc:  # noqa: BLE001 (by type only; the daily prune tries again)
+        log.warning("error store not pruned: %s", type(exc).__name__)
+    return boot_id
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     path = db.db_path_from_env()
@@ -103,8 +117,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     # Error store and restarts (M2, tech-design 11.4): before anything that can fail, so a start
     # that dies below counts as a crash at the next one.
     errors.install()
-    boot_id = errors.start_boot(path)
-    errors.prune(path)
+    boot_id = _start_error_store(path)
     stop = asyncio.Event()
     bot_tasks: list[asyncio.Task[None]] = []
     bot = _build_bot(path, stop, bot_tasks)
@@ -122,20 +135,23 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         yield
     finally:
         # First: the host may kill the process during a slow stop, which is still a clean one.
-        errors.stop_boot(path, boot_id)
+        if boot_id is not None:
+            errors.stop_boot(path, boot_id)
         stop.set()
-        # A long poll can hold for up to 50 s, a Telegram send for a while: don't wait them out.
-        # Alerts resend on the next start, expiry is stateless, an undecided notice is sent on
-        # the next start.
-        await _stop_tasks(bot_tasks)
-        try:  # releases the lease; a job still running is marked interrupted at the next start
-            await asyncio.wait_for(runner_task, timeout=10)
-        except TimeoutError:
-            log.warning("scheduler did not stop in time")
-        if bot is not None:
-            await bot.close()
-        await errors_task
-        errors.flush(path)
+        try:
+            # A long poll can hold for up to 50 s, a Telegram send for a while: don't wait them
+            # out. Alerts resend on the next start, expiry is stateless, an undecided notice is
+            # sent on the next start.
+            await _stop_tasks(bot_tasks)
+            try:  # releases the lease; a job still running is marked interrupted at next start
+                await asyncio.wait_for(runner_task, timeout=10)
+            except TimeoutError:
+                log.warning("scheduler did not stop in time")
+            if bot is not None:
+                await bot.close()
+        finally:  # last, and also when the stop above failed
+            await errors_task
+            errors.flush(path)
 
 
 class _Bot:

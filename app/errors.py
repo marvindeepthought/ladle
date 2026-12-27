@@ -100,7 +100,12 @@ def capture(exc: BaseException, area: str) -> None:
 
 
 class _Handler(logging.Handler):
-    """Captures the exception being handled when an app logger writes a warning or worse."""
+    """Captures the exception being handled when an app logger writes a warning or worse.
+
+    Python prints warnings to stderr by itself only while no logger has a handler, so attaching
+    this one would silence every `app.*` line in the host log. It prints them itself instead,
+    unless another handler is there to do it.
+    """
 
     def __init__(self) -> None:
         super().__init__(level=logging.WARNING)
@@ -109,6 +114,9 @@ class _Handler(logging.Handler):
         exc = sys.exc_info()[1]
         if exc is not None and record.name != __name__:
             capture(exc, record.name)
+        others = [*logging.getLogger("app").handlers, *logging.getLogger().handlers]
+        if logging.lastResort is not None and all(isinstance(h, _Handler) for h in others):
+            logging.lastResort.handle(record)
 
 
 def install() -> None:
