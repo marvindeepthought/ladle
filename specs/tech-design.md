@@ -95,6 +95,10 @@ Every household-data table has `household_id INTEGER NOT NULL DEFAULT 1`. Access
 | fallback_notices | run_id (unique), reasons JSON, sent_at | yes | yes (one notice per job run) |
 | 🆕 job_slots | job, slot_at (pk together), claimed_at, ended_at, outcome, attempts (migration 008, A4, 6.10) | no | no (pruned after 35 days) |
 | 🆕 lease | name (pk), holder, taken_at, renewed_at (migration 008, A4, 6.10) | no | n/a (one row per lease) |
+| 🆕 error_signatures | id, type, module, function, area (unique together), line, first_seen, last_seen, count, first_release, last_release (migration 009, M2, 11.4) | no | yes |
+| 🆕 error_counts | signature_id, minute, release (pk together), n (migration 009, M2, 11.4) | no | no (pruned after 90 days) |
+| 🆕 boots | id, started_at, release, after_crash, ended_at (migration 009, M2, 11.4) | no | no (pruned after 90 days) |
+| 🆕 health_days | date (pk), verdict, findings JSON, vitals JSON, created_at (migration 009, M2; written by M3) | no | yes |
 | schema_migrations | version (pk), name, sha256, applied_at; written only by the migration runner in `app/db.py` (F1) | yes | yes |
 
 Meal history comes from `plans` plus `meal_swapped` and `meal_status_set` events. The server writes those events in the same transaction as the change, so history can't be lost.
@@ -875,6 +879,26 @@ prd 9 and acceptance A6. `GET /healthz` stays the one `public` route (section 9)
 - **Database unreadable.** 503 with body `unavailable` (error type logged, never the path): the app can't serve the kitchen either. `/healthz` opens the database read only, so a missing file stays missing and a restore at the next start (11.1) still runs.
 - **Fly's check (`X-Ladle-Probe: fly`).** `fly.toml`'s check on `/healthz` sends this header and gets 200 `ok` whenever the process answers, without reading the database. Reason: a failing Fly check may stop Fly's proxy routing to the only machine [guess, unverified: docs.fly.io is blocked from agent sessions], so a 503 for an offline kitchen could block the very heartbeat that clears it, and could fail a deploy made while the kitchen is off. The header is not a secret and unlocks nothing: anyone sending it learns only that the app is up. The external uptime checker (Gate D) sends no header, so it sees the kitchen answer and emails Kirushanth.
 - **Events.** None: a health check is not a household action (prd 8.1).
+
+### 11.4 🆕 Error store and restarts (M2)
+
+🆕 Whole section new (M2; approved with the monitoring plan, decision card 27 Dec). Host logs don't last, so errors and restarts are kept in the database. `app/errors.py`, migration `009_error_store.sql`. Nothing here sends a message: the daily checks and alerts are M3, the bug list is M4.
+
+- **What is captured.** (a) Every log record of level WARNING or higher on an `app.*` logger that is written while an exception is being handled (the app's existing `log.warning("...", type(exc).__name__)` calls inside `except` blocks): `area` is the logger name (`app.bot.poller`). (b) Every exception that escapes a route: `area` is `route:` plus the route's template (`route:/kitchen/week.json`, never the real path, so the pairing secret can't be stored), `route:unknown` when no route matched; the exception still propagates as before. An `HTTPException` or an auth refusal is not an error. A log record with no exception being handled is ignored.
+- **What is stored.** The exception's class name, the innermost traceback frame that is in the `app` package (module, function, line; `unknown`, `unknown`, 0 when none is), the area, the time and the release. Never the exception's text, arguments, notes, cause text, local values, or the log message.
+- **Signature.** One row in `error_signatures` per (type, module, function, area). The line is not part of it, because every deploy moves lines: `line` holds the latest one.
+- **Release.** `errors.release() -> str`: the part of `FLY_IMAGE_REF` after its last `:` (Fly sets it on every machine, verified 27 Dec, and it changes with each deploy), at most 80 characters; `local` when unset or empty.
+- **Tables (migration 009).** `error_signatures` (`id` pk, `type`, `module`, `function`, `area`, `line`, `first_seen`, `last_seen`, `count`, `first_release`, `last_release`; unique on type, module, function, area; never deleted). `error_counts` (`signature_id`, `minute`, `release`, `n`; pk on the first three; `minute` is UTC ISO 8601 to the minute, `2027-01-04T10:15+00:00`). `boots` (`id` pk, `started_at`, `release`, `after_crash` 0/1, `ended_at`). `health_days` (`date` pk, IST; `verdict`, `findings` JSON, `vitals` JSON, `created_at`), empty until M3 writes it, made here so that M3 needs no migration.
+- **Interface.**
+  - `errors.capture(exc: BaseException, area: str) -> None`: adds one occurrence, timed by `clock.now()`, to an in-memory buffer of at most 500 (the oldest is dropped). Never raises, never touches the database, so it is safe inside a failed transaction.
+  - `errors.install() -> None`: attaches the logging handler to the `app` logger; calling it again attaches nothing more. `app.main` calls it at startup.
+  - `errors.flush(db_path) -> int`: writes the buffer in its own connection and transaction and returns how many occurrences it stored. When the database can't be written it returns 0, keeps the buffer for the next flush and never raises; a failed flush is never itself captured.
+  - `errors.counts(conn, since, until, *, area_prefix: str = "") -> dict[int, int]`: occurrences per signature id with `since <= minute < until`, both aware datetimes rounded down to the minute; only areas that start with `area_prefix`.
+  - `errors.prune(db_path) -> None`: deletes `error_counts` rows and `boots` rows older than 90 days, never the newest `boots` row or any signature.
+  - `errors.start_boot(db_path) -> int` inserts this start's row and returns its id: `after_crash` is 1 when the previous row has no `ended_at`, 0 when it has one or there is none. `errors.stop_boot(db_path, boot_id) -> None` sets `ended_at`; it never raises. `errors.crashes_since(conn, since) -> int` counts rows with `after_crash = 1` and `started_at >= since`.
+- **`app.main`.** After the migrations and before the bot is built: `install`, `start_boot`, `prune`. A loop, outside the lease, flushes every 30 seconds and prunes once a day. On shutdown `stop_boot` runs first, before anything that can be slow, so a host that kills the process during a slow stop still sees a clean one; a last flush runs at the end. A startup that fails after `start_boot` leaves `ended_at` NULL and so counts as a crash.
+- **Limits.** Errors in the last 30 seconds before a crash are lost (the crash itself is counted). Errors swallowed without a log line aren't seen.
+- **Events.** None: prd 8.1 events are household and screen actions.
 
 ## 12. Testing
 
