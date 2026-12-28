@@ -288,7 +288,7 @@ First-party only, no third-party analytics. No names, phone numbers, emails, log
 
 ## 9. Alerts and health
 
-Alerts go to Kirushanth as a bot message, once when raised and once when cleared, never repeated while open (an open alert is in the /admin reply). Job alerts also go to the second household member [choice]; ops alerts (kitchen, cost, capture) go to him only. If the app itself is down the bot is down too, so a free external uptime checker still pings `/healthz` and emails him [recommend; a new service for your approval]. `/healthz` returns 503 when the kitchen heartbeat is older than 2 hours [guess] in the 8 AM to 9 PM window.
+Alerts go to Kirushanth as a bot message, once when raised and once when cleared, never repeated while open (an open alert is in the /admin reply). Job alerts also go to the second household member [choice]; ops alerts (kitchen, cost, capture) go to him only. If the app itself is down the bot is down too, so a free external uptime checker 🆕 (UptimeRobot, decisions.md 27 Dec) opens `/alive` every 5 minutes and messages him only when the path that sends alerts is down (tech-design 11.5). `/healthz` returns 503 when the kitchen heartbeat is older than 2 hours [guess] in the 8 AM to 9 PM window.
 
 | Alert | Trigger |
 | --- | --- |

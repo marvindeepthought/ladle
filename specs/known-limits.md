@@ -4,7 +4,7 @@ Status: Locked 8 Dec 2026. Each entry is added in the PR that creates it. Format
 
 | Limit | Why accepted | Revisit when |
 | --- | --- | --- |
-| Telegram keeps undelivered updates at most 24 hours [unverified]; a longer outage loses messages | Two users, uptime alert on /healthz | An outage over a day happens |
+| Telegram keeps undelivered updates at most 24 hours [unverified]; a longer outage loses messages | Two users, uptime alert on 🆕 /alive (M1) | An outage over a day happens |
 | Household chats sit on Telegram's servers, not end-to-end encrypted [unverified] | Nothing secret is sent through the bot | Any sensitive data needs to go through it |
 | Kitchen events made offline are lost on a reload | Heartbeat and taps only | Screen-used measure looks wrong |
 | plan_now and a saved bill can't be undone except by new changes | Nothing is deleted; swaps and corrections fix it | A mistake needs a real undo |
@@ -205,3 +205,7 @@ Status: Locked 8 Dec 2026. Each entry is added in the PR that creates it. Format
 | 🆕 A stop where the host kills the process before the app's shutdown begins counts as a crash (M2) | It can't be told apart; Fly sends a stop signal first [guess] | Ordinary deploys show up as crashes |
 | 🆕 The first start after a restore from a backup counts as a crash (M2) | The backup was taken while the app ran, so its newest start has no end | A restore is followed by a crash alert that misleads |
 | 🆕 A failed model call that its caller turns into a fallback without a log line isn't in the error store (M2) | `llm_calls` already records each call and its outcome | Model failures are looked for in the error store |
+| 🆕 `/alive` is public, so anyone who opens it learns whether Ladle's alert path is up (M1, tech-design 11.5) | The outside checker can't sign in; the page says only `ok` or `down` | The page is abused, or the checker can send a secret |
+| 🆕 A Telegram outage makes `/alive` answer `down` although Ladle itself is fine (M1) | No alert can get out then, which is what the page reports | Telegram outages cause messages more than once a month |
+| 🆕 After the machine was off for over 45 minutes, `/alive` answers `down` until the first alert job and the first sends finish, a few minutes at most [computed, not measured] (M1) | The message was already sent for the outage | The checker reports a second outage after each restart |
+| 🆕 `/alive` counts only a completed `get_updates`, so one bot message that takes over 10 minutes to handle reads as a lost Telegram (M1) | A bot stuck that long answers nobody | It fires while Telegram works |

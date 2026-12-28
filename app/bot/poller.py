@@ -147,6 +147,8 @@ class Poller:
         self.on_text = on_text
         self.on_callback = on_callback
         self.dropped = 0
+        # The last get_updates that returned (/alive, tech-design 11.5); in memory only.
+        self.reached_at: datetime | None = None
 
     # ------------------------------------------------------------------ storage
 
@@ -294,6 +296,7 @@ class Poller:
         """Fetch one batch and handle each update in order; returns how many were fetched."""
         last = self._last_offset()
         updates = await self.client.get_updates(None if last is None else last + 1, timeout)
+        self.reached_at = clock.now()  # before handling: a slow update isn't a lost Telegram
         for update in updates:
             try:
                 await self._handle(update)
