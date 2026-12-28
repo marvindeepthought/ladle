@@ -185,6 +185,18 @@ def _health_section(db_path: Path, slot: datetime, now: datetime) -> str:
         return HEALTH_FAILED
 
 
+def _draft_links(db_path: Path, now: datetime) -> tuple[list[tuple[str, str]], int]:
+    """The (label, url) of each Draft issue button (11.7), and how many bugs got none."""
+    try:
+        from app import health
+
+        links, more = health.draft_links(db_path, now)
+        return [(link.label, link.url) for link in links], more
+    except Exception as exc:  # noqa: BLE001 (log by type only; the message goes out without them)
+        log.warning("draft links failed: %s", type(exc).__name__)
+        return [], 0
+
+
 async def send_due(db_path: Path, client: TelegramClient, users: Mapping[int, BotUser]) -> int:
     """Send this week's message to each admin if it is due and not yet sent; returns sends."""
     now = clock.now()
@@ -203,11 +215,17 @@ async def send_due(db_path: Path, client: TelegramClient, users: Mapping[int, Bo
     finally:
         conn.close()
     text = f"{line}\n\n{await asyncio.to_thread(_health_section, path, slot, now)}"
+    links, more = await asyncio.to_thread(_draft_links, path, now)
+    if more:
+        text += f"\n{more} more new bugs have no link. Ask Claude to file them."
 
     results: list[tuple[BotUser, bool]] = []
     for user in targets:
         try:
-            await client.send_message(user.chat_id, text)
+            if links:
+                await client.send_links(user.chat_id, text, links)
+            else:
+                await client.send_message(user.chat_id, text)
         except Exception as exc:  # noqa: BLE001 (any client failure: log type only)
             log.warning("cost line send failed: %s", type(exc).__name__)
             results.append((user, False))

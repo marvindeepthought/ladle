@@ -60,7 +60,7 @@ WhatsApp; voice notes to the bot (Tamil or English); a general house-manager bot
   - a one-line mirror to the other person when one confirms a change;
   - the weekly cost line to Kirushanth (below);
   - edits to its own proposal messages when they expire or go stale (no new message).
-- **Weekly cost line:** Sunday 9:30 PM, to Kirushanth only, one line of the week's model spend by purpose and the month against the cap [choice]. 🆕 A short Health section follows in the same message (M3, section 9).
+- **Weekly cost line:** Sunday 9:30 PM, to Kirushanth only, one line of the week's model spend by purpose and the month against the cap [choice]. 🆕 A short Health section follows in the same message (M3, section 9), with a Draft issue button for each new bug (M4).
 - **What it answers when asked:** today's or tomorrow's meals, the week, the shopping list (5.8), this or last month's spend, open notes, and for Kirushanth only the admin summary (cost against cap, last job runs, kitchen heartbeat, capture runs).
 - **What it changes, only after a Confirm tap:** swap a meal, skip or unskip a day, 🆕 skip or unskip one meal, correct a meal's status, add or cancel a note, correct a bill line, save or discard a bill that failed its check, plan now, answer told-the-cook for one of the last 7 cook days. Rules in 5.7. The one exception is a bill photo that passes its check: it applies at once (4.3), because the Sunday plan needs it.
 - **States:**
@@ -309,6 +309,8 @@ Alerts go to Kirushanth as a bot message, once when raised and once when cleared
 | 🆕 No backup | the newest good backup is over 48 hours old |
 
 🆕 Daily checks (M3, tech-design 11.6; decisions.md 27 Dec): once a day, silently, Ladle checks its jobs, messages, kitchen, bot use, bills, model, spend, backups, memory, disk, media, settings, errors and dates. The result is a Health section under Sunday's cost line: whether Ladle worked each day, and what needs action, each with the first thing to do. Alerts that go only to Kirushanth no longer count toward the weekly limit of unprompted messages.
+
+🆕 Bugs (M4, tech-design 11.7; decisions.md 27 Dec): errors of the app and of the kitchen screen are one list. The Sunday message says which are new, which grew after a deploy and which came back after their issue was closed, and gives a button per new bug that opens a prefilled GitHub issue; Kirushanth submits it himself. Once a day Ladle also reads the public repo: failed runs on main, runs that passed only on a second try, open bugs and their age, and the last hardening run.
 
 ## 10. Non-functional requirements
 

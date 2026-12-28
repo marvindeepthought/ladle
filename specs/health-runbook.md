@@ -37,8 +37,16 @@
 | `setting_on` | A setting meant for dry runs is on in the live app | Ask Claude for the command that removes it, then run it. Dates or backups may be wrong until then |
 | `machine_size` | The Fly machine isn't the 256 MB size that fits the hosting budget | Set it back to 256 MB with `fly scale memory 256 -a ladle-kitchen`, or decide to pay for more |
 | `clock_off` | The kitchen phone's clock is over 10 minutes wrong, so it can show the wrong meal | Turn on automatic date and time in the phone's settings |
-| `error_new` | An error never seen before this week is still happening | Ask Claude to file a bug for it with the stored place and count |
+| `error_new` | An error never seen before this week is still happening | Tap its Draft issue button under the message (or an earlier Sunday's), read the page that opens and submit it. Then mark it `ready` if you want it fixed |
 | `error_stopped` | An error first seen this week hasn't come back for a day | Nothing to do unless it returns |
+| `regression` | Errors went up by 3 or more, and at least doubled, in the 24 hours after a deploy, and they still happen | Ask Claude to find what that release changed. If the bot or the screen is hard to use, ask for the command that goes back to the release before |
+| `regression_over` | The same, but the errors have stopped for a day | Nothing to do unless it returns |
+| `bug_returned` | An error happened again after its issue was closed | If the fix isn't deployed yet, deploy it. Otherwise reopen the issue. Close an issue as "not planned" to accept the bug and stop this line |
+| `main_red` | The newest finished run of a workflow on main failed | Ask Claude to read the run on GitHub. Don't deploy from main until it is green |
+| `main_rerun` | A run on main failed, then passed when it was run again with no change | Ask Claude which test is flaky if it shows up two weeks in a row |
+| `bug_old` | One or more issues labelled `bug` are open for over 30 days | Decide for the oldest one: mark it `ready`, close it as "not planned", or leave it for a date you name |
+| `hardening_old` | The monthly check of the repository's settings hasn't run for over 35 days; GitHub switches scheduled workflows off after 60 quiet days | On GitHub, open Actions, then hardening, and tap Enable workflow and Run workflow |
+| `github_unread` | The daily read of GitHub failed, so this message knows nothing about runs and open bugs | Nothing to do. If it says so three weeks in a row, ask Claude to look; sharing Fly's address can use up GitHub's free limit |
 | `date_due` | A date someone must act on is near or just past | Read its line under "Dates" below |
 | `day_missing` | On some day the daily checks didn't run or couldn't be stored | Nothing to do if the app was off that day. Otherwise ask Claude to look |
 | `alert_open` | An alert you already got is still open | Send `/admin` to read it, then do what its message says |

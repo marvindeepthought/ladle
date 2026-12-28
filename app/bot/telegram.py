@@ -13,9 +13,12 @@ from datetime import UTC, datetime
 from typing import Protocol
 
 import telegram
+import telegram.error
 from telegram.request import HTTPXRequest
 
 from app import clock
+
+log = logging.getLogger(__name__)
 
 # httpx logs each request URL at INFO, and a Bot API URL holds the bot token
 # (api.telegram.org/bot<token>/...). Keep that logger at WARNING so the token never reaches a log.
@@ -67,6 +70,12 @@ class TelegramClient(Protocol):
     async def send_buttons(
         self, chat_id: int, text: str, buttons: Sequence[tuple[str, str]]
     ) -> int: ...
+
+    # M4 (tech-design 11.7): one URL button per row, each (label, url). A message Telegram
+    # refuses is sent again without its buttons.
+    async def send_links(
+        self, chat_id: int, text: str, links: Sequence[tuple[str, str]]
+    ) -> None: ...
 
     # B3: replace a message's text and drop its buttons.
     async def edit_message(self, chat_id: int, message_id: int, text: str) -> None: ...
@@ -180,6 +189,18 @@ class PTBClient:
         )
         message = await self._bot.send_message(chat_id=chat_id, text=text, reply_markup=markup)
         return int(message.message_id)
+
+    async def send_links(self, chat_id: int, text: str, links: Sequence[tuple[str, str]]) -> None:
+        await self._init()
+        markup = telegram.InlineKeyboardMarkup(
+            [[telegram.InlineKeyboardButton(label, url=url)] for label, url in links]
+        )
+        try:
+            await self._bot.send_message(chat_id=chat_id, text=text, reply_markup=markup)
+        except telegram.error.BadRequest as exc:
+            # Refused, so nothing was sent: a bad link must not cost him the message.
+            log.warning("links refused, sending the text alone: %s", type(exc).__name__)
+            await self._bot.send_message(chat_id=chat_id, text=text)
 
     async def edit_message(self, chat_id: int, message_id: int, text: str) -> None:
         await self._init()
