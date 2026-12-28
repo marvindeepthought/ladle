@@ -1761,6 +1761,7 @@ def test_M3_1_a_reader_that_raises_loses_only_its_own_vital(
 
 FINE_VITALS = "Vitals: 0 crashes, 100 MB memory free at the lowest, backups 7 of 7, disk 40%."
 FINE_BUGS = "Bugs: 0 new, 0 still happening, 0 regressions."
+LINKS_FAILED = "The Draft issue links failed. Ask Claude to file the new bugs."
 
 
 @pytest.mark.parametrize(
@@ -1813,6 +1814,11 @@ def test_M3_3_a_part_that_raises_leaves_the_rest_of_the_message(
     assert lines[0].startswith("Health: running fine"), f"M3.3: still a Health section; {lines}"
     assert lines[1].startswith("M ok, T ok, W ok, T ok, F ok, S ok, S ")
     assert MARKER not in "\n".join(lines)
+    if "new ones not read" in bugs:
+        # The draft links are made from the same stream, so they fail with it (11.7).
+        assert lines.pop() == LINKS_FAILED
+        assert not w.links, "M3.3: the message goes out without buttons"
+    assert LINKS_FAILED not in lines, "M3.3: said once, and only when making the links failed"
     assert lines[-2] == bugs
     line = lines[-1].replace("40.0%", "40%")
     if vitals is None:
