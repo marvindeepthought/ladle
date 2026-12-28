@@ -75,6 +75,7 @@ DATE_NOTICE = timedelta(days=14)
 BUG_OLD = timedelta(days=30)
 HARDENING_OLD = timedelta(days=35)
 GITHUB_STALE = timedelta(hours=48)
+FAILED_SUNDAYS_MAX = 4  # how far back a returned bug is still named
 DRAFTS_MAX = 8  # links in one message: Telegram limits the size of a message's buttons
 
 MESSAGE_MAX = 4000  # Telegram's limit is 4,096
@@ -681,12 +682,29 @@ def _regressions(ctx: Context) -> list[Finding]:
             found.append(Finding("regressions", "regression", ACTION, GLITCH, params))
         else:
             found.append(Finding("regressions", "regression_over", RECOVERED, None, params))
+    informed, read_since = _last_informed(ctx)
     back_again = bugs.returned(
-        ctx.conn, ctx.readings.github, ctx.now, ctx.since, read_since=_read_since(ctx)
+        ctx.conn, ctx.readings.github, ctx.now, informed, read_since=read_since
     )
     for back in back_again:
         found.append(Finding("regressions", "bug_returned", ACTION, GLITCH, asdict(back)))
     return found
+
+
+def _last_informed(ctx: Context) -> tuple[datetime, datetime]:
+    """When the last weekly message with a good reading was sent, and when that was read. A
+    message without one named no returned bug, so the next good one must."""
+    if ctx.weekly:
+        for weeks in range(1 + FAILED_SUNDAYS_MAX):
+            at = ctx.since - weeks * WEEK
+            row = ctx.conn.execute(
+                "SELECT created_at, json_type(vitals, '$.github') FROM health_days"
+                " WHERE created_at <= ? ORDER BY date DESC LIMIT 1",
+                (_stamp(at),),
+            ).fetchone()
+            if row and row[1] == "object" and at - _at(row[0]) <= GITHUB_STALE:
+                return at, _at(row[0])
+    return ctx.since, ctx.since
 
 
 def _read_since(ctx: Context) -> datetime:

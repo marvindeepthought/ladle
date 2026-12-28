@@ -113,11 +113,11 @@ def _read(now: datetime) -> dict[str, Any]:
             raise GitHubError("too slow")
         return fetch(_ROOT + path)
 
-    runs = [
-        run
-        for run in get("/actions/runs?branch=main&per_page=30")["workflow_runs"]
-        if run["event"] in OUR_EVENTS
-    ]
+    def runs_at(path: str) -> list[dict[str, Any]]:
+        # A stranger's pull request can come from a branch called main.
+        return [run for run in get(path)["workflow_runs"] if run["event"] in OUR_EVENTS]
+
+    runs = runs_at("/actions/runs?branch=main&per_page=30")
     again = [
         run
         for run in runs
@@ -134,10 +134,10 @@ def _read(now: datetime) -> dict[str, Any]:
     issues = "/issues?labels=bug&state={}&sort={}&direction={}&per_page=100"
     opened = get(issues.format("open", "created", "asc"))
     closed = get(issues.format("closed", "updated", "desc"))
-    hardening = get("/actions/workflows/hardening.yml/runs?per_page=1")["workflow_runs"]
+    hardening = runs_at("/actions/workflows/hardening.yml/runs?branch=main&per_page=5")
     return {
         # The monthly hardening run may be older than the 30 newest.
-        "red": _red([*runs, *(run for run in hardening if run["head_branch"] == "main")]),
+        "red": _red([*runs, *hardening]),
         "reruns": reruns,
         "open": [
             _issue(raw) | {"created_at": _stamp(raw["created_at"])}
