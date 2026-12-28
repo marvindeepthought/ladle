@@ -174,6 +174,17 @@ def _push_event(
     )
 
 
+def _crash_loop(db_path: Path, slot: datetime) -> bool:
+    """Whether building the section may be what keeps killing the app (11.6)."""
+    try:
+        from app import health
+
+        return health.crash_loop(db_path, slot)
+    except Exception as exc:  # noqa: BLE001 (log by type only)
+        log.warning("crash count failed: %s", type(exc).__name__)
+        return False
+
+
 def _health_section(db_path: Path, slot: datetime, now: datetime) -> str:
     """The Health section, or one line saying it failed: it must never cost him the cost line."""
     try:
@@ -217,8 +228,12 @@ async def send_due(db_path: Path, client: TelegramClient, users: Mapping[int, Bo
     # Errors wait in memory for up to 30 seconds; one from before `now` must be in this message,
     # because the next one only links bugs first seen after it.
     await asyncio.to_thread(errors.flush, path)
-    text = f"{line}\n\n{await asyncio.to_thread(_health_section, path, slot, now)}"
-    links, more = await asyncio.to_thread(_draft_links, path, now)
+    section, more = HEALTH_FAILED, 0
+    links: list[tuple[str, str]] = []
+    if not await asyncio.to_thread(_crash_loop, path, slot):
+        section = await asyncio.to_thread(_health_section, path, slot, now)
+        links, more = await asyncio.to_thread(_draft_links, path, now)
+    text = f"{line}\n\n{section}"
     if more:
         text += f"\n{more} more new bugs have no link. Ask Claude to file them."
 

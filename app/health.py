@@ -66,6 +66,7 @@ STUCK_AFTER = timedelta(hours=1)
 BACKUP_MAX_AGE = timedelta(hours=26)
 BACKUP_SMALL_SHARE = 0.5
 MEMORY_LOW_MB = 15
+CRASH_LOOP = 2  # crashes since the work was due that make it skip itself
 DISK_FULL_PCT = 70.0
 MEDIA_DAYS = 7
 MACHINE_MB = 256
@@ -171,14 +172,24 @@ def read_disk(db_path: Path) -> float | None:
     return round(100 * usage.used / room, 1) if room else None
 
 
+def _guarded[T](part: str, read: Callable[[], T], otherwise: T) -> T:
+    """What `read` gives, or `otherwise` when it raises: one part must not cost the others."""
+    try:
+        return read()
+    except Exception as exc:  # noqa: BLE001 (by type only)
+        log.warning("health: %s not read: %s", part, type(exc).__name__)
+        return otherwise
+
+
 def _lowest(*values: int | None) -> int | None:
     return min((v for v in values if v is not None), default=None)
 
 
 def _read(db_path: Path) -> Readings:
-    memory = read_memory()
+    memory = _guarded("memory", read_memory, None)
     free, total = memory if memory is not None else (None, None)
-    return Readings(free, total, _lowest(_memory_min, free), read_disk(db_path), backup.last_bytes)
+    disk = _guarded("disk", lambda: read_disk(db_path), None)
+    return Readings(free, total, _lowest(_memory_min, free), disk, backup.last_bytes)
 
 
 _github_read: tuple[date, dict[str, Any] | None] | None = None  # the IST date, and its reading
@@ -206,6 +217,10 @@ def _stored(conn: sqlite3.Connection, readings: Readings, now: datetime) -> Read
         return readings
     fresh = now - _at(row[1]) <= GITHUB_STALE
     return replace(readings, github=vitals["github"] if fresh else None, github_tried=True)
+
+
+def _with_github(conn: sqlite3.Connection, readings: Readings, now: datetime) -> Readings:
+    return _guarded("stored GitHub reading", lambda: _stored(conn, readings, now), readings)
 
 
 # --------------------------------------------------------------------------- helpers
@@ -871,7 +886,7 @@ def evaluate(db_path: Path, now: datetime, since: datetime) -> list[Finding]:
     """Every check's findings for `(since, now]`. Reads only."""
     path = Path(db_path)
     with closing(_connect(path)) as conn:
-        return _run_checks(Context(conn, path, now, since, _stored(conn, _read(path), now)))
+        return _run_checks(Context(conn, path, now, since, _with_github(conn, _read(path), now)))
 
 
 def verdict(findings: Sequence[Finding]) -> str:
@@ -898,18 +913,46 @@ def _backups_7d(ctx: Context) -> tuple[int, int]:
     return int(good), due
 
 
+def _crashes_7d(ctx: Context) -> int | None:
+    return _guarded("crashes", lambda: errors.crashes_since(ctx.conn, ctx.now - WEEK), None)
+
+
 def _vitals(ctx: Context) -> dict[str, object]:
-    good, due = _backups_7d(ctx)
+    unread: tuple[int | None, int | None] = (None, None)
+    good, due = _guarded("backups", lambda: _backups_7d(ctx), unread)
     read = {"github": ctx.readings.github} if ctx.readings.github_tried else {}
     return read | {
         "memory_free_mb": ctx.readings.memory_free_mb,
         "memory_min_mb": ctx.readings.memory_min_mb,
         "disk_pct": ctx.readings.disk_pct,
-        "crashes_7d": errors.crashes_since(ctx.conn, ctx.now - WEEK),
+        "crashes_7d": _crashes_7d(ctx),
         "backups_ok_7d": good,
         "backups_due_7d": due,
         "backup_bytes": ctx.readings.backup_bytes,
     }
+
+
+def crash_loop(db_path: Path, since: datetime) -> bool:
+    """Whether the app crashed so often since `since`, when work was due, that the work itself may
+    be the cause. False when the crashes can't be counted. Never raises."""
+
+    def crashes() -> int:
+        with closing(_connect(db_path)) as conn:
+            return errors.crashes_since(conn, since)
+
+    return _guarded("crashes", crashes, 0) >= CRASH_LOOP
+
+
+def _skipped_day(ctx: Context) -> tuple[list[Finding], dict[str, object]]:
+    """The findings and vitals of a day whose run is skipped, because it may kill the process."""
+    crashes = _crashes_7d(ctx)
+    params: dict[str, object] = {"name": "daily_run", "error": "crashed"}
+    findings = [
+        Finding("daily_run", "check_failed", ACTION, GLITCH, params),
+        Finding("memory", "crashed", ACTION, FAULT, {"n": crashes}),
+    ]
+    vitals = dict.fromkeys(_vitals(ctx)) | {"crashes_7d": crashes}
+    return findings, vitals
 
 
 def _run_day(db_path: Path, now: datetime) -> bool:
@@ -918,13 +961,13 @@ def _run_day(db_path: Path, now: datetime) -> bool:
     with closing(_connect(db_path)) as conn:
         if conn.execute("SELECT 1 FROM health_days WHERE date = ?", (today,)).fetchone():
             return False
-    readings = _read(db_path)
-    if github.enabled():  # with no connection open: it can take up to 30 seconds
-        readings = replace(readings, github=_read_github(now), github_tried=True)
+    skip = crash_loop(db_path, _ist(_ist_date(now), RUN_FROM))
+    readings = replace(_read(db_path), github_tried=github.enabled())
+    if readings.github_tried and not skip:  # with no connection open: it can take up to 30 seconds
+        readings = replace(readings, github=_read_github(now))
     with closing(_connect(db_path)) as conn:
         ctx = Context(conn, db_path, now, now - DAY, readings)
-        findings = _run_checks(ctx)
-        vitals = _vitals(ctx)
+        findings, vitals = _skipped_day(ctx) if skip else (_run_checks(ctx), _vitals(ctx))
     with closing(db.connect(db_path)) as conn:
         conn.execute(
             "INSERT INTO health_days (date, verdict, findings, vitals, created_at)"
@@ -944,7 +987,7 @@ def after_alerts(db_path: Path) -> None:
     """Sample memory, then do the daily run if it is due (11.6). Never raises."""
     global _memory_min
     try:
-        memory = read_memory()
+        memory = _guarded("memory", read_memory, None)
         if memory is not None:
             _memory_min = _lowest(_memory_min, memory[0])
         now = clock.now()
@@ -1218,17 +1261,31 @@ def _open_bugs(ctx: Context) -> str:
 
 
 def _closing_lines(ctx: Context, findings: Sequence[Finding]) -> list[str]:
-    new, still = _new_errors(ctx)
-    worse = sum(f.check == "regressions" and f.code != "check_failed" for f in findings)
-    lowest = _memory_lowest(ctx)
-    memory = "memory not read" if lowest is None else f"{lowest} MB memory free at the lowest"
+    def new_ones() -> str:
+        new, still = _new_errors(ctx)
+        return f"{new} new, {still} still happening"
+
+    def memory_low() -> str:
+        lowest = _memory_lowest(ctx)
+        return "memory not read" if lowest is None else f"{lowest} MB memory free at the lowest"
+
+    def backups() -> str:
+        good, due = _backups_7d(ctx)
+        return f"backups {good} of {due}"
+
+    bugs_part = _guarded("new errors", new_ones, "new ones not read")
+    codes = [f.code for f in findings if f.check == "regressions"]
+    worse = "regressions not read" if "check_failed" in codes else f"{len(codes)} regressions"
+    opened = _guarded("open bugs", lambda: _open_bugs(ctx), ", GitHub not read")
+    crashes = _crashes_7d(ctx)
+    crashed = "crashes not read" if crashes is None else f"{crashes} crashes"
+    memory = _guarded("memory", memory_low, "memory not read")
+    backed_up = _guarded("backups", backups, "backups not read")
     pct = ctx.readings.disk_pct
     disk = "disk not read" if pct is None else f"disk {pct:g}%"
-    good, due = _backups_7d(ctx)
-    crashes = errors.crashes_since(ctx.conn, ctx.now - WEEK)
     return [
-        f"Bugs: {new} new, {still} still happening, {worse} regressions{_open_bugs(ctx)}.",
-        f"Vitals: {crashes} crashes, {memory}, backups {good} of {due}, {disk}.",
+        f"Bugs: {bugs_part}, {worse}{opened}.",
+        f"Vitals: {crashed}, {memory}, {backed_up}, {disk}.",
     ]
 
 
@@ -1236,9 +1293,10 @@ def weekly_section(db_path: Path, slot: datetime, now: datetime) -> str:
     """The Health section under the Sunday cost line, checked at `now` (11.6)."""
     path = Path(db_path)
     with closing(_connect(path)) as conn:
-        ctx = Context(conn, path, now, now - WEEK, _stored(conn, _read(path), now))
+        ctx = Context(conn, path, now, now - WEEK, _with_github(conn, _read(path), now))
         found = _run_checks(ctx)
-        head = [_headline(found), _day_words(ctx, slot)]
+        days = _guarded("days", lambda: _day_words(ctx, slot), "Days not read")
+        head = [_headline(found), days]
         if not found:
             return "\n".join(head)
         ordered = sorted(found, key=lambda f: f.level != ACTION)  # stable: action first

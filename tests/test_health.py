@@ -10,7 +10,7 @@ import json
 import re
 import sqlite3
 from collections.abc import Iterator
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
@@ -204,3 +204,17 @@ def test_a_broken_kitchen_check_does_not_hide_an_open_alert(
     monkeypatch.setitem(health.CHECKS, "kitchen", broken)
     alerts.raise_alert(conn, alerts.NO_PLAN, "Synthetic")
     assert _codes(path) == ["check_failed", "alert_open"]
+
+
+def test_an_unreadable_crash_count_is_no_crash_loop(
+    tmp_path: Path, path: Path, conn: sqlite3.Connection
+) -> None:
+    assert not health.crash_loop(tmp_path / "missing.db", NOW)
+    for _ in range(health.CRASH_LOOP):
+        conn.execute(
+            "INSERT INTO boots (started_at, release, after_crash) VALUES (?, 'x', 1)",
+            (NOW.astimezone(UTC).isoformat(timespec="milliseconds"),),
+        )
+    conn.commit()
+    assert health.crash_loop(path, NOW), "a crash at the due time itself counts"
+    assert not health.crash_loop(path, NOW + timedelta(seconds=1))
