@@ -251,4 +251,5 @@ def test_a_github_read_that_raises_does_not_cost_the_row(
     monkeypatch.setattr(health, "_read_github", broken)
     assert health._run_day(path, NOW)
     vitals = json.loads(conn.execute("SELECT vitals FROM health_days").fetchone()[0])
-    assert vitals["github"] is None and vitals["disk_pct"] is not None
+    assert (vitals["github"], vitals["github_error"]) == (None, "error")
+    assert vitals["disk_pct"] is not None

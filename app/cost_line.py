@@ -236,7 +236,8 @@ async def send_due(db_path: Path, client: TelegramClient, users: Mapping[int, Bo
     await asyncio.to_thread(errors.flush, path)
     section, without = HEALTH_FAILED, ""
     links: list[tuple[str, str]] = []
-    if not await asyncio.to_thread(_crash_loop, path, slot):
+    skip = await asyncio.to_thread(_crash_loop, path, slot)
+    if not skip:
         section = await asyncio.to_thread(_health_section, path, slot, now)
         links, without = await asyncio.to_thread(_draft_links, path, now)
     text = f"{line}\n\n{section}"
@@ -266,8 +267,8 @@ async def send_due(db_path: Path, client: TelegramClient, users: Mapping[int, Bo
         try:
             cur = conn.execute(
                 "INSERT INTO runs (kind, started_at, ended_at, cap_usd, spent_usd, outcome) "
-                "VALUES (?, ?, ?, 0, 0, 'sent')",
-                (RUN_KIND, stamp, stamp),
+                "VALUES (?, ?, ?, 0, 0, ?)",
+                (RUN_KIND, stamp, stamp, "sent_no_health" if skip else "sent"),
             )
             if cur.lastrowid is None:
                 raise RuntimeError("runs insert returned no id")

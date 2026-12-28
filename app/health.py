@@ -986,7 +986,7 @@ def _run_day(db_path: Path, now: datetime) -> bool:
     skip = crash_loop(db_path, _ist(_ist_date(now), RUN_FROM))
     readings = replace(_read(db_path), github_tried=github.enabled())
     if readings.github_tried and not skip:  # with no connection open: it can take up to 30 seconds
-        unread: tuple[dict[str, Any] | None, str | None] = (None, None)
+        unread: tuple[dict[str, Any] | None, str | None] = (None, "error")
         reading, error = _guarded("GitHub", lambda: _read_github(now), unread)
         readings = replace(readings, github=reading, github_error=error)
     with closing(_connect(db_path)) as conn:
