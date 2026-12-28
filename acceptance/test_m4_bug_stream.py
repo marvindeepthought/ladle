@@ -31,6 +31,9 @@ Test-author choices where the contract is open (stated so a reviewer can check t
   time is not said. Ties in frequency are avoided.
 - What the retry stores after a day's row could not be stored is not said, only that GitHub
   isn't read again.
+- Going back over failed Sundays "at most 4" weeks is tested with 3 failed in a row (still named)
+  and 5 (not named). With exactly 4 the contract (a week at a time, at most 4) and known-limits
+  ("lost after 4 failed Sundays in a row") can be read either way, so it is left open.
 - "No database connection open" while reading GitHub is checked as: another writer can take the
   write lock at once, and no file of the database is open that wasn't before the job.
 - The real `github.fetch` is tested below its HTTP library (http.client or httpx), so the test
@@ -159,7 +162,9 @@ class FakeGitHub:
             **issues, "state": "closed", "sort": "updated", "direction": "desc"
         }:  # fmt: skip
             return self.closed
-        if rest == "/actions/workflows/hardening.yml/runs" and query == {"per_page": "1"}:
+        if rest == "/actions/workflows/hardening.yml/runs" and query == {
+            "branch": "main", "per_page": "5"
+        }:  # fmt: skip
             return {"total_count": len(self.hardening), "workflow_runs": self.hardening}
         raise AssertionError(f"M4.4: a path the contract doesn't list: {path}")
 
@@ -753,6 +758,99 @@ def test_M4_2_a_bug_back_between_the_last_reading_and_its_message_is_not_lost(
     )
 
 
+def _sunday(weeks_ago: int) -> datetime:
+    """The Sunday message of that many weeks ago; `make(SLOT)` is this week's."""
+    return SLOT - weeks_ago * WEEK
+
+
+@dataclass(frozen=True)
+class Failed:
+    """Rows of earlier days (by the message they were for, and days before it), and a bug that
+    came back on `seen` after its issue was closed on `closed`: is it named this Sunday?"""
+
+    rows: dict[tuple[int, int], str]  # "good", "failed" (null) or "off" (no reading at all)
+    closed: datetime
+    seen: datetime
+    back: bool
+
+
+# Closed and back between the messages of two weeks ago and one week ago.
+MONDAY, WEDNESDAY = _sunday(2) + DAY, _sunday(2) + 3 * DAY
+ROW_DAY = _sunday(2) - timedelta(hours=21, minutes=30)  # that Sunday, 00:00; its row is 03:30:20
+
+FAILED_SUNDAYS = {
+    "last_sunday_failed": Failed({(1, 0): "failed", (2, 0): "good"}, MONDAY, WEDNESDAY, True),
+    "last_sunday_was_good": Failed({(1, 0): "good", (2, 0): "good"}, MONDAY, WEDNESDAY, False),
+    "last_sunday_was_not_read": Failed({(1, 0): "off", (2, 0): "good"}, MONDAY, WEDNESDAY, True),
+    "last_sunday_has_no_row": Failed({(2, 0): "good"}, MONDAY, WEDNESDAY, True),
+    "the_saturday_row_stood_in": Failed({(1, 1): "good", (2, 0): "good"}, MONDAY, WEDNESDAY, False),
+    "the_friday_row_was_over_48_hours_old": Failed(
+        {(1, 2): "good", (2, 0): "good"}, MONDAY, WEDNESDAY, True
+    ),
+    "failed_after_a_good_saturday": Failed(
+        {(1, 0): "failed", (1, 1): "good", (2, 0): "good"}, MONDAY, WEDNESDAY, True
+    ),
+    "back_between_the_last_good_reading_and_its_message": Failed(
+        {(1, 0): "failed", (2, 0): "good"}, ROW_DAY + 12 * HOUR, ROW_DAY + 15 * HOUR, True
+    ),
+    "the_last_good_message_knew": Failed(
+        {(1, 0): "failed", (2, 0): "good"}, ROW_DAY + 2 * HOUR, ROW_DAY + 15 * HOUR, False
+    ),
+    "only_back_to_the_newest_good_one": Failed(
+        {(1, 0): "failed", (2, 0): "good", (3, 0): "good"},
+        _sunday(3) + DAY,
+        _sunday(3) + 3 * DAY,
+        False,
+    ),
+    "three_failed_in_a_row": Failed(
+        {**{(n, 0): "failed" for n in (1, 2, 3)}, (4, 0): "good"},
+        _sunday(4) + DAY,
+        _sunday(4) + 3 * DAY,
+        True,
+    ),
+    "further_back_than_the_limit": Failed(
+        {**{(n, 0): "failed" for n in (1, 2, 3, 4, 5)}, (6, 0): "good"},
+        _sunday(6) + DAY,
+        _sunday(6) + 3 * DAY,
+        False,
+    ),
+}
+
+
+def _earlier_rows(w: World, rows: dict[tuple[int, int], str]) -> None:
+    """Only these rows up to last Sunday."""
+    w.must("DELETE FROM health_days WHERE date <= ?", _sunday(1).date().isoformat())
+    for (weeks, days), kind in rows.items():
+        day = _sunday(weeks) - days * DAY
+        stored = {"good": {"github": reading(day)}, "failed": {"github": None}, "off": {}}[kind]
+        w.health_row(day.date(), **stored)
+
+
+@pytest.mark.parametrize("name", list(FAILED_SUNDAYS))
+def test_M4_2_a_failed_sunday_reading_delays_a_returned_bug_and_does_not_lose_it(
+    make: Make, name: str
+) -> None:
+    case = FAILED_SUNDAYS[name]
+    w = make(SLOT)
+    _earlier_rows(w, case.rows)
+    key = w.sig("alpha", (_sunday(8), "local", 1), (case.seen, "r2", 1))
+    w.store_reading(reading(SLOT, closed=[closed_issue(7, key, case.closed)]))
+    found = {"key": key, "issue": 7, "release": "r2"}
+    assert w.of("regressions", WEEK) == (
+        [("bug_returned", ACT, GLITCH, found)] if case.back else []
+    ), f"M4.2 {name}"
+    assert w.of("regressions", DAY) == [], "M4.2: only the weekly check looks further back"
+
+
+def test_M4_2_a_failed_sunday_reading_does_not_repeat_an_old_regression(make: Make) -> None:
+    w = make(SLOT)
+    _earlier_rows(w, {(1, 0): "failed", (2, 0): "good"})
+    w.store_reading(reading(SLOT))
+    w.boot(MONDAY, "r1")
+    w.sig("alpha", (MONDAY + HOUR, "r1", 3))
+    assert w.of("regressions", WEEK) == [], "M4.2: last Sunday's message had it, read or not"
+
+
 # =========================================================================== M4.3 draft links
 
 
@@ -1084,27 +1182,58 @@ def test_M4_4_red_is_the_newest_finished_run_of_each_workflow(make: Make) -> Non
     assert MARKER not in json.dumps(read), "M4.4: no text is kept"
 
 
+Runs = tuple[tuple[str, str], ...]  # (conclusion, event), newest first
+FAILED_RUN, PASSED, CANCELLED = (
+    ("failure", "schedule"), ("success", "schedule"), ("cancelled", "workflow_dispatch")
+)  # fmt: skip
+FORK_FAILED, FORK_PASSED = ("failure", "pull_request"), ("success", "pull_request_target")
+
+
 @pytest.mark.parametrize(
-    ("conclusion", "listed", "want"),
+    ("last", "listed", "want"),
     [
-        ("failure", None, ["hardening"]),  # not among the 30
-        ("failure", "success", ["hardening"]),
-        ("success", "failure", []),  # fixed since
-        ("cancelled", "failure", ["hardening"]),  # passed over
-        ("cancelled", None, []),
+        ((FAILED_RUN,), 0, ["hardening"]),  # not among the 30
+        ((FAILED_RUN, PASSED), 2, ["hardening"]),
+        ((PASSED, FAILED_RUN), 2, []),  # fixed since
+        ((PASSED, FAILED_RUN), 1, []),  # the older one comes after the 30
+        ((CANCELLED, FAILED_RUN), 0, ["hardening"]),  # passed over, for the next of the five
+        ((CANCELLED, FAILED_RUN), 1, ["hardening"]),
+        ((CANCELLED, PASSED, FAILED_RUN), 0, []),
+        ((CANCELLED,), 0, []),
+        ((FORK_FAILED, PASSED), 0, []),  # a stranger's branch called main
+        ((FORK_PASSED, FAILED_RUN), 0, ["hardening"]),
+        ((FORK_FAILED,), 0, []),
     ],
 )
-def test_M4_4_the_last_hardening_run_counts_with_the_30(
-    make: Make, conclusion: str, listed: str | None, want: list[str]
+def test_M4_4_the_last_hardening_runs_count_after_the_30(
+    make: Make, last: Runs, listed: int, want: list[str]
 ) -> None:
     w = make()
-    newest = run("hardening", 60, conclusion, at=NOW - DAY, event="schedule")
-    w.gh.hardening = [newest]
-    if listed:  # the 30 are the newest, so they hold the newest one too
-        older = run("hardening", 3, listed, at=NOW - 2 * DAY, event="workflow_dispatch")
-        w.gh.runs += [newest, older]
+    w.gh.hardening = [
+        run("hardening", 60 - n, conclusion, at=NOW - (n + 1) * DAY, event=event)
+        for n, (conclusion, event) in enumerate(last)
+    ]
+    w.gh.runs += w.gh.hardening[:listed]  # the 30 are the newest, so they hold the newest first
     read = _read(w)
     assert read is not None and read["red"] == want
+
+
+def test_M4_4_the_hardening_time_is_the_newest_run_that_counts(make: Make) -> None:
+    w = make()
+    strangers = [
+        run("hardening", 60 - n, at=NOW - (n + 1) * HOUR, event=event)
+        for n, event in enumerate(("pull_request", "pull_request_target", "issue_comment"))
+    ]
+    w.gh.hardening = [
+        *strangers,
+        run("hardening", 50, at=NOW - 6 * DAY, event="workflow_dispatch"),
+        run("hardening", 49, at=NOW - 36 * DAY, event="schedule"),
+    ]
+    read = _read(w)
+    assert read is not None and _parse(read["hardening_at"]) == NOW - 6 * DAY
+    w.gh.hardening = strangers
+    read = _read(w)
+    assert read is not None and read["hardening_at"] is None
 
 
 def test_M4_4_reruns_are_runs_that_passed_after_a_failed_attempt(make: Make) -> None:
@@ -1358,6 +1487,16 @@ def test_M4_4_a_rerun_later_on_the_sunday_before_is_in_the_next_message(make: Ma
     w.store_reading(reading(SLOT, reruns=[late, _rerun(3, ist(11, 12))]), "2027-01-12")
     w.store_reading(reading(SLOT))
     assert w.of("github", WEEK) == [("main_rerun", REC, None, {"n": 2})]
+
+
+def test_M4_4_reruns_count_from_the_last_good_reading_when_last_sundays_failed(make: Make) -> None:
+    w = make(SLOT)
+    known, late = _rerun(1, ist(9, 2)), _rerun(2, ist(9, 12))
+    w.store_reading(reading(LAST_SLOT, reruns=[known]), "2027-01-09")
+    w.store_reading(None, "2027-01-10")
+    w.store_reading(reading(SLOT, reruns=[known, late]), "2027-01-11")
+    w.store_reading(reading(SLOT))
+    assert w.of("github", WEEK) == [("main_rerun", REC, None, {"n": 1})]
 
 
 OPEN_LONG = [
