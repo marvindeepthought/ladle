@@ -1368,7 +1368,9 @@ def _pair(github: ModuleType, now: datetime = NOW) -> tuple[dict[str, Any] | Non
     read, failure = found
     assert (read is None) != (failure is None), "M4.4: a reading or a code, never both"
     if failure is not None:
-        assert re.fullmatch(rf"http_\d{{3}}|too_big|too_slow|{CLASS_NAME}", failure), failure
+        # M3Failure, raised by these tests, is the one class name here with a digit in it.
+        codes = rf"http_\d{{3}}|too_big|too_slow|M3Failure|{CLASS_NAME}"
+        assert re.fullmatch(codes, failure), failure
     return read, failure
 
 
