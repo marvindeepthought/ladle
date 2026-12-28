@@ -2,13 +2,19 @@
 
 from __future__ import annotations
 
-from datetime import UTC, datetime
+import http.client
+import json
+import threading
+import time
+from contextlib import closing
+from datetime import UTC, datetime, timedelta
+from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
 import pytest
 
-from app import bugs, github, health
+from app import bugs, db, errors, github, health
 
 NOW = datetime(2027, 1, 14, 22, 1, tzinfo=UTC)
 
@@ -58,3 +64,91 @@ def test_only_github_py_names_the_host() -> None:
     app = Path(bugs.__file__).parent
     named = {p.name for p in app.rglob("*.py") if '"api.github.com"' in p.read_text("utf-8")}
     assert named == {"github.py"}
+
+
+def test_a_dripping_answer_is_cut_at_the_time_limit(monkeypatch: pytest.MonkeyPatch) -> None:
+    class Drip(BaseHTTPRequestHandler):
+        def do_GET(self) -> None:
+            self.send_response(200)
+            self.end_headers()
+            try:
+                for _ in range(100):
+                    self.wfile.write(b" ")
+                    self.wfile.flush()
+                    time.sleep(0.05)
+            except OSError:
+                pass  # cut, as it should be
+
+        def log_message(self, *args: object) -> None: ...
+
+    server = HTTPServer(("127.0.0.1", 0), Drip)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+
+    def local(host: str, timeout: float, context: object) -> http.client.HTTPConnection:
+        return http.client.HTTPConnection("127.0.0.1", server.server_port, timeout=timeout)
+
+    monkeypatch.setattr(github, "FETCH_MAX_S", 0.3)
+    monkeypatch.setattr(github.http.client, "HTTPSConnection", local)
+    start = time.monotonic()
+    try:
+        with pytest.raises(github.GitHubError):
+            github.fetch("/x")
+    finally:
+        server.shutdown()
+        server.server_close()
+    assert time.monotonic() - start < 3
+
+
+def _stamp(at: datetime) -> str:
+    return at.isoformat(timespec="milliseconds")
+
+
+@pytest.fixture
+def path(tmp_path: Path) -> Path:
+    file = tmp_path / "ladle.db"
+    db.migrate(file)
+    return file
+
+
+def _reading(**parts: object) -> dict[str, object]:
+    empty = {"red": [], "reruns": [], "open": [], "closed": []}
+    return {**empty, "hardening_at": _stamp(NOW), **parts}
+
+
+def _store_error(monkeypatch: pytest.MonkeyPatch, path: Path, at: datetime) -> None:
+    monkeypatch.setattr(errors.clock, "now", lambda: at)
+    errors.capture(ValueError(), "app.x")
+    assert errors.flush(path) == 1
+
+
+def test_what_happened_on_sunday_after_the_reading_is_in_the_next_message(
+    monkeypatch: pytest.MonkeyPatch, path: Path
+) -> None:
+    sent = datetime(2027, 1, 17, 16, 0, tzinfo=UTC)  # Sunday 21:30 IST
+    noon = sent - timedelta(hours=9)
+    _store_error(monkeypatch, path, noon + timedelta(hours=1))
+    with closing(db.connect(path)) as conn:
+        (bug,) = bugs.stream(conn)
+        closed = {"issue": 7, "closed_at": _stamp(noon), "key": bug.key, "accepted": False}
+        later = _reading(reruns=[{"id": 1, "at": _stamp(noon)}], closed=[closed])
+        for at, reading in (
+            (sent - timedelta(hours=18), _reading()),
+            (sent + timedelta(hours=6), later),
+            (sent + timedelta(days=6, hours=6), _reading(closed=[closed])),
+        ):
+            conn.execute(
+                "INSERT INTO health_days VALUES (?, 'ok', '[]', ?, ?)",
+                (
+                    at.date().isoformat() + at.strftime("%H"),
+                    json.dumps({"github": reading}),
+                    _stamp(at),
+                ),
+            )
+
+    def found(now: datetime) -> set[str]:
+        codes = {f.code for f in health.evaluate(path, now, now - health.WEEK)}
+        return codes & {"bug_returned", "main_rerun"}
+
+    assert found(sent) == set()
+    assert found(sent + health.WEEK) == {"bug_returned", "main_rerun"}
+    assert found(sent + 2 * health.WEEK) == set()  # said once

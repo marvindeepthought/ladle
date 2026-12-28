@@ -39,7 +39,8 @@ RERUNS_MAX = 5
 RERUN_LOOKBACK = timedelta(hours=48)
 OUR_EVENTS = frozenset({"push", "schedule", "workflow_dispatch"})
 RED = frozenset({"failure", "timed_out", "startup_failure"})
-ACCEPTED = frozenset({"not_planned", "duplicate"})
+ACCEPTED = "not_planned"
+DUPLICATE = "duplicate"  # says nothing about the bug itself: its other issue does
 _WORKFLOW = re.compile(r"[a-z0-9-]{1,40}")
 _KEY = re.compile(r"Bug ([0-9a-f]{8})\b")
 
@@ -65,7 +66,7 @@ def fetch(path: str) -> object:
         if response.status != 200:  # a redirect is not followed either
             raise GitHubError(f"status {response.status}")
         body = bytearray()
-        while chunk := response.read(CHUNK):
+        while chunk := response.read1(CHUNK):
             body += chunk
             if len(body) > MAX_BYTES or time.monotonic() > stop:
                 raise GitHubError("answer too big or too slow")
@@ -135,7 +136,8 @@ def _read(now: datetime) -> dict[str, Any]:
     closed = get(issues.format("closed", "updated", "desc"))
     hardening = get("/actions/workflows/hardening.yml/runs?per_page=1")["workflow_runs"]
     return {
-        "red": _red(runs),
+        # The monthly hardening run may be older than the 30 newest.
+        "red": _red([*runs, *hardening]),
         "reruns": reruns,
         "open": [
             _issue(raw) | {"created_at": _stamp(raw["created_at"])}
@@ -146,10 +148,12 @@ def _read(now: datetime) -> dict[str, Any]:
             issue
             | {
                 "closed_at": _stamp(raw["closed_at"]),
-                "accepted": raw.get("state_reason") in ACCEPTED,
+                "accepted": raw.get("state_reason") == ACCEPTED,
             }
             for raw in closed
-            if "pull_request" not in raw and (issue := _issue(raw))["key"] is not None
+            if "pull_request" not in raw
+            and raw.get("state_reason") != DUPLICATE
+            and (issue := _issue(raw))["key"] is not None
         ],
         "hardening_at": _stamp(hardening[0]["created_at"]) if hardening else None,
     }

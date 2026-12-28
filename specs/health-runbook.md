@@ -37,7 +37,7 @@
 | `setting_on` | A setting meant for dry runs is on in the live app | Ask Claude for the command that removes it, then run it. Dates or backups may be wrong until then |
 | `machine_size` | The Fly machine isn't the 256 MB size that fits the hosting budget | Set it back to 256 MB with `fly scale memory 256 -a ladle-kitchen`, or decide to pay for more |
 | `clock_off` | The kitchen phone's clock is over 10 minutes wrong, so it can show the wrong meal | Turn on automatic date and time in the phone's settings |
-| `error_new` | An error never seen before this week is still happening | Tap its Draft issue button under the message (or an earlier Sunday's), read the page that opens and submit it. Then mark it `ready` if you want it fixed |
+| `error_new` | An error never seen before this week is still happening | Tap its Draft issue button under the message (or an earlier Sunday's), read the page that opens and submit it; with no button, ask Claude to file it. Then mark it `ready` if you want it fixed |
 | `error_stopped` | An error first seen this week hasn't come back for a day | Nothing to do unless it returns |
 | `regression` | Errors went up by 3 or more, and at least doubled, in the 24 hours after a deploy, and they still happen | Ask Claude to find what that release changed. If the bot or the screen is hard to use, ask for the command that goes back to the release before |
 | `regression_over` | The same, but the errors have stopped for a day | Nothing to do unless it returns |

@@ -681,9 +681,24 @@ def _regressions(ctx: Context) -> list[Finding]:
             found.append(Finding("regressions", "regression", ACTION, GLITCH, params))
         else:
             found.append(Finding("regressions", "regression_over", RECOVERED, None, params))
-    for back in bugs.returned(ctx.conn, ctx.readings.github, ctx.now, ctx.since):
+    back_again = bugs.returned(
+        ctx.conn, ctx.readings.github, ctx.now, ctx.since, read_since=_read_since(ctx)
+    )
+    for back in back_again:
         found.append(Finding("regressions", "bug_returned", ACTION, GLITCH, asdict(back)))
     return found
+
+
+def _read_since(ctx: Context) -> datetime:
+    """When GitHub was read for the message before: what happened later that Sunday is news."""
+    if ctx.weekly:
+        before = _first(
+            ctx.conn,
+            "SELECT MAX(created_at) FROM health_days WHERE created_at <= ?",
+            _stamp(ctx.since),
+        )
+        return before or ctx.since
+    return ctx.since
 
 
 def _reruns(ctx: Context) -> int:
@@ -701,7 +716,8 @@ def _reruns(ctx: Context) -> int:
             if stored is not None
         ]
     runs = {run["id"]: run["at"] for reading in readings if reading for run in reading["reruns"]}
-    return sum(ctx.in_window(_at(at)) for at in runs.values())
+    since = _read_since(ctx)
+    return sum(since < _at(at) <= ctx.now for at in runs.values())
 
 
 def _github(ctx: Context) -> list[Finding]:
@@ -1051,7 +1067,7 @@ _TEXTS: Mapping[str, Callable[[Mapping[str, object]], str]] = MappingProxyType(
         ),
         "error_new": lambda p: (
             f"{_count(p['n'], 'new kind of error is', 'new kinds of error are')} still happening. "
-            "File each with its Draft issue button, now or in an earlier Sunday message."
+            "Tap its Draft issue button, or ask Claude to file it if there is none."
         ),
         "error_stopped": lambda p: (
             f"{_count(p['n'], 'new kind of error', 'new kinds of error')} came this week and "

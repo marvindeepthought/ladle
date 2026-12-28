@@ -27,7 +27,7 @@ from pathlib import Path
 from types import MappingProxyType
 from typing import TYPE_CHECKING
 
-from app import __version__, clock, db, events, llm
+from app import __version__, clock, db, errors, events, llm
 
 if TYPE_CHECKING:
     from app.bot.poller import BotUser
@@ -214,6 +214,9 @@ async def send_due(db_path: Path, client: TelegramClient, users: Mapping[int, Bo
         line = render(figures(conn, slot))
     finally:
         conn.close()
+    # Errors wait in memory for up to 30 seconds; one from before `now` must be in this message,
+    # because the next one only links bugs first seen after it.
+    await asyncio.to_thread(errors.flush, path)
     text = f"{line}\n\n{await asyncio.to_thread(_health_section, path, slot, now)}"
     links, more = await asyncio.to_thread(_draft_links, path, now)
     if more:

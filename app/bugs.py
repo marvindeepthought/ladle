@@ -253,9 +253,18 @@ def regressions(conn: sqlite3.Connection, now: datetime, since: datetime) -> lis
 
 
 def returned(
-    conn: sqlite3.Connection, reading: Mapping[str, Any] | None, now: datetime, since: datetime
+    conn: sqlite3.Connection,
+    reading: Mapping[str, Any] | None,
+    now: datetime,
+    since: datetime,
+    *,
+    read_since: datetime | None = None,
 ) -> list[Returned]:
-    """Signatures seen again after their issue was closed as fixed."""
+    """Signatures seen again after their issue was closed as fixed.
+
+    `read_since` is when the last message's reading was made: an issue closed after it is news,
+    also when its bug was last seen before `since`.
+    """
     if reading is None:
         return []
     closed: dict[str, Mapping[str, Any]] = {}
@@ -263,11 +272,14 @@ def returned(
         closed[issue["key"]] = issue  # the newest one stays
     still_open = {issue["key"] for issue in reading["open"]}
     newest: dict[str, _Seen] = {}
-    for s in _occurrences(conn, _boots(conn), since):
+    earliest = since if read_since is None else min(since, read_since)
+    for s in _occurrences(conn, _boots(conn), earliest):
         issue = closed.get(s.key)
         if issue is None or issue["accepted"] or s.key in still_open:
             continue
-        if since < s.at <= now and s.at > _at(issue["closed_at"]):
+        closed_at = _at(issue["closed_at"])
+        news = s.at > since or (read_since is not None and closed_at > read_since)
+        if news and closed_at < s.at <= now:
             if s.key not in newest or s.at >= newest[s.key].at:
                 newest[s.key] = s
     return [
