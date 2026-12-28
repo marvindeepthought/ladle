@@ -10,7 +10,7 @@ import json
 import re
 import sqlite3
 from collections.abc import Iterator
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
@@ -204,3 +204,52 @@ def test_a_broken_kitchen_check_does_not_hide_an_open_alert(
     monkeypatch.setitem(health.CHECKS, "kitchen", broken)
     alerts.raise_alert(conn, alerts.NO_PLAN, "Synthetic")
     assert _codes(path) == ["check_failed", "alert_open"]
+
+
+def test_an_unreadable_crash_count_is_no_crash_loop(
+    tmp_path: Path, path: Path, conn: sqlite3.Connection
+) -> None:
+    assert not health.crash_loop(tmp_path / "missing.db", NOW)
+    for _ in range(health.CRASH_LOOP):
+        conn.execute(
+            "INSERT INTO boots (started_at, release, after_crash) VALUES (?, 'x', 1)",
+            (NOW.astimezone(UTC).isoformat(timespec="milliseconds"),),
+        )
+    conn.commit()
+    assert health.crash_loop(path, NOW), "a crash at the due time itself counts"
+    assert not health.crash_loop(path, NOW + timedelta(seconds=1))
+
+
+def test_github_parts_that_cannot_be_read_say_so(
+    path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def broken(*args: object) -> str:
+        raise RuntimeError
+
+    monkeypatch.setenv("FLY_APP_NAME", "test")
+    monkeypatch.setattr(health, "_stored", broken)
+    assert "github_unread" in _codes(path)
+    assert "GitHub not read." in health.weekly_section(path, NOW, NOW)
+
+    monkeypatch.undo()
+    monkeypatch.setitem(
+        health.CHECKS,
+        "use",
+        lambda ctx: [health.Finding("use", "bill_missed", "recovered", None, {})],
+    )
+    monkeypatch.setattr(health, "_open_bugs", broken)
+    assert "0 regressions, GitHub not read." in health.weekly_section(path, NOW, NOW)
+
+
+def test_a_github_read_that_raises_does_not_cost_the_row(
+    path: Path, conn: sqlite3.Connection, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def broken(now: datetime) -> None:
+        raise RuntimeError
+
+    monkeypatch.setenv("FLY_APP_NAME", "test")
+    monkeypatch.setattr(health, "_read_github", broken)
+    assert health._run_day(path, NOW)
+    vitals = json.loads(conn.execute("SELECT vitals FROM health_days").fetchone()[0])
+    assert (vitals["github"], vitals["github_error"]) == (None, "error")
+    assert vitals["disk_pct"] is not None
