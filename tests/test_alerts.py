@@ -171,6 +171,7 @@ def _round(db_path: Path, at: datetime) -> list[tuple[int, str]]:
 
 def test_no_plan_today_running_out_clears_quietly(db_path: Path) -> None:
     _plan_week(db_path, skip={"2026-12-16"})
+    _beat(db_path, datetime(2026, 12, 15, 20, 0, tzinfo=IST))  # else `kitchen_never` (M3)
     sent = _round(db_path, datetime(2026, 12, 16, 7, 5, tzinfo=IST))
     assert {text.split(":")[0] for _, text in sent} == {"Alert"}
     assert _round(db_path, datetime(2026, 12, 17, 0, 5, tzinfo=IST)) == []

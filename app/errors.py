@@ -12,12 +12,14 @@ never its text, arguments or the log message, which can hold household data (prd
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import os
 import sqlite3
 import sys
 import threading
 from collections import deque
+from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -225,6 +227,31 @@ def counts(
         (_minute(since), _minute(until), len(area_prefix), area_prefix),
     ).fetchall()
     return {int(signature_id): int(n) for signature_id, n in rows}
+
+
+def burst(
+    conn: sqlite3.Connection,
+    now: datetime,
+    areas: Sequence[str],
+    *,
+    within: timedelta,
+    lookback: timedelta,
+) -> int:
+    """The most occurrences in any `within` in a row of the last `lookback`, over every area that
+    starts with one of `areas` (whole minutes, tech-design 11.2)."""
+    rows = conn.execute(
+        "SELECT c.minute, SUM(c.n) FROM error_counts c "
+        "JOIN error_signatures s ON s.id = c.signature_id "
+        "WHERE c.minute >= ? AND c.minute <= ? AND EXISTS ("
+        "SELECT 1 FROM json_each(?) a WHERE substr(s.area, 1, length(a.value)) = a.value) "
+        "GROUP BY c.minute",
+        (_minute(now - lookback), _minute(now), json.dumps(list(areas))),
+    ).fetchall()
+    seen = [(datetime.fromisoformat(minute), int(n)) for minute, n in rows]
+    return max(
+        (sum(n for at, n in seen if start <= at < start + within) for start, _ in seen),
+        default=0,
+    )
 
 
 def prune(db_path: Path) -> None:

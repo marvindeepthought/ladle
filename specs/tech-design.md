@@ -949,7 +949,7 @@ prd 9 and acceptance A6. `GET /healthz` stays a `public` route (section 9): no a
 | --- | --- | --- | --- | --- |
 | `jobs` | `job_down` {job} | action | fault | per job in `SCHEDULE`: its newest finished `job_slots` row is bad: `missed`, `interrupted`, `error:*`, or still open an hour after `claimed_at` [builder]. For `week_plan`, a later `runs` row of kind `week_plan` that ended `ok` or `fallback:*` (Plan now) makes it `job_recovered` [builder] |
 | | `job_recovered` {job, n} | recovered | glitch | otherwise, n bad slots due in the window |
-| | `app_down` {minutes} | recovered | glitch | 15-minute `alerts` slots due in the window, after the first one ever stored, that have no row: the app was off; 15 minutes each [builder] |
+| | `app_down` {minutes} | recovered | glitch | 15-minute `alerts` slots due in the window, after the first one ever stored, that have no row: the app was off; 15 minutes each. The quarter hour still running is left out, because its slot may not be claimed yet [builder] |
 | `messages` | `question_down` | action | fault | the newest cook day whose 22:00 IST has passed got no 8 PM question (no `told_cook_question` run that IST date), though it had no stored answer; only dates after the first question ever sent |
 | | `question_recovered` {n} | recovered | glitch | otherwise, n such days with their 22:00 in the window |
 | | `sunday_down` | action | fault | the newest Sunday 21:30 slot closed (Monday 22:00 IST) with no `cost_weekly` run in it; only slots after the first one ever sent |
@@ -957,7 +957,7 @@ prd 9 and acceptance A6. `GET /healthz` stays a `public` route (section 9): no a
 | `kitchen` | `kitchen_never` {days} | action | null | no heartbeat was ever stored and the first plan is 24 hours old or more |
 | | `kitchen_silent` {date} | action | null | the newest cook day whose 21:00 IST has passed has no heartbeat between 08:00 and 21:00 (V1's `v_kitchen_uptime`, 5.1); only dates after the date of the first heartbeat ever |
 | | `kitchen_patchy` {n} | recovered | null | n other such cook days with their 21:00 in the window were under 80% covered (fewer than 42 of the 52 quarter hours) |
-| `answers` | `answers_none` {answered, asked} | action | null | the 3 newest 8 PM questions, each sent at least 3 hours ago [builder], have no answer in `days.told_cook`; days skipped since don't count |
+| `answers` | `answers_none` {answered, asked} | action | null | the 3 newest 8 PM questions, each sent at least 3 hours ago [builder], have no answer in `days.told_cook`, and at least one was sent in the last 7 days [builder]; days skipped since don't count |
 | | `answers_some` {answered, asked} | recovered | null | otherwise, at least one question of the last 7 days has none. Both give that week's counts |
 | `use` | `bot_idle` {days} | action | null | no message or tap for 7 days or more: the newest of `bot_messages.received_at` and the events `told_cook_answered`, `bot_proposal` (not `expired`), `intake_confirmed` (not `auto_24h`), `intake_discarded` and `line_corrected`; from the first plan when there is none; nothing before a first plan |
 | `bills` | `bill_none` {n} | action | null | the n newest Sundays (n of 2 or more) whose 21:00 IST has passed, not before the first plan's date, have no bill (`rules.shop_bill` is `none`) |
@@ -968,7 +968,7 @@ prd 9 and acceptance A6. `GET /healthz` stays a `public` route (section 9): no a
 | `stuck` | `bill_stuck` {n} | action | fault | n bills, not deleted, still `stored` or `extracted`, whose upload (`bill_uploaded` event) turned 1 hour old in the window, so each is reported once in the daily rows and once in the weekly message |
 | | `proposal_stuck` {n} | action | fault | n proposals with no outcome 1 hour or more past `expires_at` |
 | `backups` | `backup_old` {hours} | action | fault | the newest `backup` slot with outcome `ok` ended over 26 hours ago; with none, the oldest `backup` slot was due over 26 hours ago |
-| | `backup_small` | action | fault | the newest known backup is under half the size of the known one before it. The backup job leaves its archive's size in memory (`backup.last_bytes`) and the daily run stores it as `backup_bytes`, so no check lists the bucket or loads its client again; a restart between 03:00 and the daily run leaves that day's size unknown [builder] |
+| | `backup_small` | action | fault | the newest known backup is under half the size of the known one before it. The backup job leaves its archive's size in memory (`backup.last_bytes`) and the daily run stores it as `backup_bytes`, so no check lists the bucket or loads its client again; a restart between 03:00 and the daily run leaves that day's size unknown. The same size twice in a row is taken as one backup [builder] |
 | `memory` | `memory_low` {mb} | recovered | glitch | the lowest free memory, of the samples since the last daily run or of a stored `memory_min_mb` in the window, is under 15 MB |
 | | `crashed` {n} | action | fault if one was in the last 24 hours, else null | `errors.crashes_since` 7 days ago is 1 or more |
 | `disk` | `disk_full` {pct} | action | fault | over 70% used |
@@ -989,7 +989,8 @@ prd 9 and acceptance A6. `GET /healthz` stays a `public` route (section 9): no a
   2. The 7 dates that end on the slot's Sunday, oldest first: `M ok, T ok, W glitch, T ok, F ok, S ok, S ok`. A date's word is the `verdict` of the row dated the day after (that run judged it). When that day after hasn't come yet, it is the verdict of a run now with a 24-hour window. A row that should exist and doesn't is `no check`; a date before the first row is `-`.
   3. Only when there is any finding: `Needs action:` and one `- <text>` line per `action` finding; `Recovered:` and one line per `recovered` one (each heading only with its lines); `Bugs: <a> new, <b> still happening.` (the signatures first seen in the last 7 days, and those of them seen in the last 24 hours); `Vitals: <c> crashes, <m> MB memory free at the lowest, backups <x> of <y>, disk <d>%.` (a reading not known is `memory not read` or `disk not read`).
   So a clean week is two lines. The whole message is at most 4,000 characters: finding lines are dropped from the end, `Recovered` first, and `- and <n> more` says how many.
-- **Runbook.** `specs/health-runbook.md` has one line per code and per new alert: what it means and the first thing to do.
+- **Runbook.** `specs/health-runbook.md` has one line per code (`health.CODES`), per new alert and per entry of `health.DATES`: what it means and the first thing to do. `tests/test_health.py` fails when one is missing.
+- **Shared with 11.2.** `alerts.first_plan_at(conn)`, `alerts.backup_age(conn, now)` and `errors.burst(conn, now, areas, within=, lookback=)` (most errors within some `within` in a row) hold the conditions the alerts and the checks have in common, so the two can't disagree.
 - **Privacy.** Findings, vitals and texts hold numbers, dates and codes only: no dish or item, no name, no Telegram ID, no bill text.
 - **Events.** None: a check is not a household action (prd 8.1).
 
