@@ -1940,6 +1940,40 @@ def test_M3_3_two_crashes_since_the_slot_send_only_the_cost_line_once(make: Make
     assert client.sends == [], "M3.3: sent once"
 
 
+def test_M3_3_a_bug_from_a_week_without_the_section_is_in_the_next_message(make: Make) -> None:
+    def send(at: datetime) -> tuple[list[str], int, str]:
+        """The message's lines, its number of links and its run's outcome."""
+        lines = w.sunday(at).splitlines()
+        run = w.rows("SELECT * FROM runs WHERE kind = 'cost_weekly' ORDER BY id DESC LIMIT 1")[0]
+        assert _parse(run["started_at"]) == at
+        return lines, len(w.links), run["outcome"]
+
+    w = make(SLOT)
+    first, second, third = (ist(day, 21, 45) for day in (17, 24, 31))
+    w.error("app.a", ist(17, 9))
+    _crashes(ist(17, 21, 31), ist(17, 21, 40))(w)
+    lines, links, outcome = send(first)
+    assert lines[-1] == "Health: not checked, the checks failed. Send /admin."
+    assert (links, outcome) == (0, "sent_no_health")
+
+    w.fill(first, second)
+    w.sql("DELETE FROM runs WHERE kind = 'cost_weekly' AND started_at > ?", _ms(first))
+    w.error("app.a", ist(24, 9))  # the same bug, first seen over 7 days ago by now
+    new = [f for f in w.findings(WEEK, second) if f.code == "error_new"]
+    assert [dict(f.params) for f in new] == [{"n": 1}], "M3.3: he was not told of it yet"
+    told = f"- {w.health.text(new[0])}"
+    lines, links, outcome = send(second)
+    assert told in lines
+    assert any(line.startswith("Bugs: 1 new, 1 still happening, ") for line in lines)
+    assert (links, outcome) == (1, "sent")
+
+    w.fill(second, third)
+    w.sql("DELETE FROM runs WHERE kind = 'cost_weekly' AND started_at > ?", _ms(second))
+    w.error("app.a", ist(31, 9))
+    lines, links, outcome = send(third)
+    assert told not in lines and (links, outcome) == (0, "sent"), "M3.3: told once"
+
+
 @pytest.mark.parametrize(
     "ats",
     [(ist(17, 21, 31),), (ist(17, 21, 10), ist(17, 21, 29)), (ist(17, 21, 29), ist(17, 21, 31))],
