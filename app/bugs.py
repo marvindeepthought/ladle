@@ -325,9 +325,11 @@ def _draft(bug: Bug) -> Draft:
 
 def last_message(conn: sqlite3.Connection, now: datetime) -> datetime | None:
     """When the newest Sunday message with a Health section was sent, before `now`. A run from
-    before the first daily row was the cost line alone, so it told him of no bug."""
+    before the first daily row was the cost line alone, and so was one after a crash loop
+    (`sent_no_health`), so they told him of no bug."""
     (stamp,) = conn.execute(
         "SELECT MAX(started_at) FROM runs WHERE kind = 'cost_weekly' AND started_at < ?"
+        " AND outcome IS NOT 'sent_no_health'"
         " AND started_at >= (SELECT MIN(created_at) FROM health_days)",
         (_stamp(now),),
     ).fetchone()
