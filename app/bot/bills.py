@@ -28,7 +28,7 @@ from pathlib import Path
 from typing import Any
 
 from app import __version__, clock, db, events, extract, intake, kitchen, normalize
-from app.bot.poller import BotUser, PhotoIncoming
+from app.bot.poller import BotUser, PhotoIncoming, update_log
 from app.bot.proposals import Fields, ProposalSpec
 from app.bot.replies import day_label, split_message
 from app.bot.telegram import FileTooBig, TelegramClient
@@ -159,7 +159,7 @@ class Bills:
         try:
             await self.process(photo)
         except Exception as exc:  # noqa: BLE001 (background task: log the type only)
-            log.warning("bill photo failed: %s", type(exc).__name__)
+            update_log.warning("bill photo failed: %s", type(exc).__name__)
             # Never leave the household with only "Reading the bill…" (6.7).
             try:
                 await self.client.send_message(photo.user.chat_id, BILL_FAILED)

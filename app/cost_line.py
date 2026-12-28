@@ -1,5 +1,7 @@
 """The weekly cost line to Kirushanth (issue B7, prd 4.2, tech-design 7.3).
 
+The same message carries the Health section under the line (M3, tech-design 11.6).
+
 Sunday 21:30 IST, one plain line to each admin user: the week's model spend by purpose group
 and the month against the cap, as `llm_calls` has it. Figures are taken at the slot (the
 Sunday 21:30), so a line sent late by the Monday catch-up says the same thing.
@@ -43,6 +45,7 @@ CATCH_UP = (time(7, 0), time(22, 0))
 
 RUN_KIND = "cost_weekly"
 CHECK_EVERY_S = 300
+HEALTH_FAILED = "Health: not checked, the checks failed. Send /admin."
 
 # Purpose groups, in line order (cost-estimate.md, Tracking cost item 2). A purpose in no
 # group counts under OTHER, so the groups always add up to the week total.
@@ -171,8 +174,19 @@ def _push_event(
     )
 
 
+def _health_section(db_path: Path, slot: datetime, now: datetime) -> str:
+    """The Health section, or one line saying it failed: it must never cost him the cost line."""
+    try:
+        from app import health  # imported here: health reads this module's slots
+
+        return health.weekly_section(db_path, slot, now)
+    except Exception as exc:  # noqa: BLE001 (log by type only)
+        log.warning("health section failed: %s", type(exc).__name__)
+        return HEALTH_FAILED
+
+
 async def send_due(db_path: Path, client: TelegramClient, users: Mapping[int, BotUser]) -> int:
-    """Send this week's line to each admin if it is due and not yet sent; returns sends."""
+    """Send this week's message to each admin if it is due and not yet sent; returns sends."""
     now = clock.now()
     slot = due(now)
     if slot is None:
@@ -185,9 +199,10 @@ async def send_due(db_path: Path, client: TelegramClient, users: Mapping[int, Bo
     try:
         if _already_sent(conn, slot):
             return 0
-        text = render(figures(conn, slot))
+        line = render(figures(conn, slot))
     finally:
         conn.close()
+    text = f"{line}\n\n{await asyncio.to_thread(_health_section, path, slot, now)}"
 
     results: list[tuple[BotUser, bool]] = []
     for user in targets:

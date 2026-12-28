@@ -76,12 +76,13 @@ def test_sunday_send_then_monday_catch_up_sends_once(db_path: Path) -> None:
         assert asyncio.run(cost_line.send_due(db_path, client, users)) == 1
     with app_clock.frozen(SUNDAY + timedelta(hours=10)):  # Monday 07:35
         assert asyncio.run(cost_line.send_due(db_path, client, users)) == 0
-    assert client.sends == [
-        (
-            101,
-            "Ladle this week: $0.00 (bot $0.00, planner $0.00, intake $0.00). Month: $0.00 of $14.",
-        )
-    ]
+    ((chat, text),) = client.sends
+    line, _, health = text.partition("\n\n")
+    assert chat == 101
+    assert line == (
+        "Ladle this week: $0.00 (bot $0.00, planner $0.00, intake $0.00). Month: $0.00 of $14."
+    )
+    assert health.startswith("Health: ")  # M3
     assert _runs(db_path) == 1
 
 

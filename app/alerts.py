@@ -18,6 +18,7 @@ import json
 import logging
 import sqlite3
 import uuid
+from collections import Counter
 from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, time, timedelta
@@ -25,7 +26,7 @@ from pathlib import Path
 from types import MappingProxyType
 from typing import TYPE_CHECKING
 
-from app import __version__, clock, db, events, jobs, llm
+from app import __version__, clock, db, errors, events, jobs, llm
 
 if TYPE_CHECKING:
     from app.bot.poller import BotUser
@@ -50,6 +51,10 @@ LOGIN_NEEDED = "login_needed"
 CAPTURE_GAP = "capture_gap"
 CAPTURE_MISSING = "capture_missing"
 PUSH_BUDGET_KIND = "push_budget"
+KITCHEN_NEVER = "kitchen_never"
+KITCHEN_FAILING = "kitchen_failing"
+BOT_FAILING = "bot_failing"
+NO_BACKUP = "no_backup"
 
 # Job alerts go to every user; every other kind is an ops alert, admin only (prd 9).
 JOB_KINDS = frozenset({JOB_FAILED, NO_PLAN, NO_PLAN_TODAY})
@@ -67,11 +72,22 @@ BOT_LOOP_LIMIT = 50
 BOT_RUN_KIND = "bot_message"
 BOT_LOOP_GUARD_ACTION = "loop_guard"  # bot_message action when B4's guard refuses
 CAPTURE_DUE = time(9, 0)  # Monday
+KITCHEN_NEVER_AFTER = timedelta(hours=24)
+NO_BACKUP_AFTER = timedelta(hours=48)
+# Stored errors (11.4) by area: this many inside `within`, looked for in the last `lookback`, which
+# is one check longer, so a burst that falls across two checks is still seen.
+FAILING_ERRORS = 3
+KITCHEN_AREAS = ("route:/kitchen", "route:/events", "route:/k/")
+KITCHEN_FAILING_WITHIN = timedelta(minutes=15)
+BOT_AREAS = ("app.bot.update",)
+BOT_FAILING_WITHIN = timedelta(hours=1)
+CHECK_EVERY = timedelta(minutes=15)  # section 6: the scheduler runs job `alerts` this often
 # Unprompted messages per person in 7 days (prd 5.1 step 7 [guess]; P5, tech-design 6.9).
 # The weekly cost line counts (prd open item 12); the 8 PM question and mirror lines don't.
 PUSH_BUDGET = 3
 PUSH_BUDGET_WINDOW = timedelta(days=7)
 PUSH_BUDGET_KINDS = ("fallback", "alert", "cost_weekly")
+_PUSH_NAMESPACE = uuid.UUID("6f0f3f5e-5f0b-4b0e-9c57-3a1d9b6c2e11")  # any fixed value
 
 # Monthly estimate per group, USD (cost-estimate.md table), and the purposes in each group.
 PURPOSE_MONTH_EST_USD: Mapping[str, float] = MappingProxyType(
@@ -110,6 +126,17 @@ _FIXED_MESSAGES: Mapping[str, str] = MappingProxyType(
             f"Too many messages: someone got over {PUSH_BUDGET} unprompted messages in 7 days; "
             "cut a message type."
         ),
+        KITCHEN_NEVER: (
+            "Kitchen never connected: the first plan is over 24 hours old and no kitchen screen "
+            "has opened it."
+        ),
+        KITCHEN_FAILING: (
+            f"Kitchen failing: the kitchen page had {FAILING_ERRORS} or more errors in 15 minutes."
+        ),
+        BOT_FAILING: (
+            f"Bot failing: {FAILING_ERRORS} or more messages or taps ended in an error in an hour."
+        ),
+        NO_BACKUP: "No backup: the last good backup is over 48 hours old.",
     }
 )
 
@@ -347,6 +374,48 @@ def _kitchen(conn: sqlite3.Connection, now_utc: datetime, now_ist: datetime) -> 
     _set(conn, KITCHEN_STALE, cache_age_s > KITCHEN_STALE_S, _FIXED_MESSAGES[KITCHEN_STALE])
 
 
+def first_plan_at(conn: sqlite3.Connection) -> datetime | None:
+    """When the oldest plan was made (11.2, 11.6)."""
+    (oldest,) = conn.execute("SELECT MIN(created_at) FROM plans").fetchone()
+    return _parse(oldest) if oldest else None
+
+
+def _kitchen_never(conn: sqlite3.Connection, now_utc: datetime) -> None:
+    first = first_plan_at(conn)
+    never = (
+        first is not None
+        and now_utc - first >= KITCHEN_NEVER_AFTER
+        and _newest_heartbeat(conn) is None
+    )
+    _set(conn, KITCHEN_NEVER, never, _FIXED_MESSAGES[KITCHEN_NEVER])
+
+
+def _failing(conn: sqlite3.Connection, now_utc: datetime) -> None:
+    for kind, areas, within in (
+        (KITCHEN_FAILING, KITCHEN_AREAS, KITCHEN_FAILING_WITHIN),
+        (BOT_FAILING, BOT_AREAS, BOT_FAILING_WITHIN),
+    ):
+        most = errors.burst(conn, now_utc, areas, within=within, lookback=within + CHECK_EVERY)
+        _set(conn, kind, most >= FAILING_ERRORS, _FIXED_MESSAGES[kind])
+
+
+def backup_age(conn: sqlite3.Connection, now_utc: datetime) -> timedelta | None:
+    """Time since the newest good nightly backup ended; with none ever, since the first was due;
+    None before any was due (11.2, 11.6)."""
+    ended, first_due = conn.execute(
+        "SELECT MAX(CASE WHEN outcome = 'ok' THEN ended_at END), MIN(slot_at) FROM job_slots "
+        "WHERE job = 'backup'"
+    ).fetchone()
+    at = _parse(ended or first_due) if ended or first_due else None
+    return now_utc - at if at is not None else None
+
+
+def _no_backup(conn: sqlite3.Connection, now_utc: datetime) -> None:
+    age = backup_age(conn, now_utc)
+    late = age is not None and age > NO_BACKUP_AFTER
+    _set(conn, NO_BACKUP, late, _FIXED_MESSAGES[NO_BACKUP])
+
+
 def _cost(conn: sqlite3.Connection, now_utc: datetime, now_ist: datetime) -> None:
     start, end = llm._month_bounds(now_utc)
     rows = conn.execute(
@@ -468,20 +537,32 @@ def _capture(conn: sqlite3.Connection, now_utc: datetime, now_ist: datetime) -> 
 def push_budget(conn: sqlite3.Connection) -> None:
     """Raise `push_budget` when a role got over PUSH_BUDGET unprompted pushes in 7 days (6.9).
 
-    Counts delivered `bot_push` events of PUSH_BUDGET_KINDS by `user_role`; clears quietly
-    when no role is over. Never commits.
+    Counts delivered `bot_push` events of PUSH_BUDGET_KINDS by `user_role`, except the alerts
+    that go only to admins (M3); clears quietly when no role is over. Never commits.
     """
     now = clock.now()
-    row = conn.execute(
-        "SELECT MAX(n) FROM (SELECT COUNT(*) AS n FROM events "
+    pushes = conn.execute(
+        "SELECT event_id, json_extract(payload, '$.user_role') FROM events "
         "WHERE type = 'bot_push' AND server_ts >= ? AND server_ts <= ? "
         "AND json_extract(payload, '$.delivered') = 1 "
         "AND json_extract(payload, '$.kind') IN (SELECT value FROM json_each(?)) "
-        "AND json_extract(payload, '$.user_role') IS NOT NULL "
-        "GROUP BY json_extract(payload, '$.user_role'))",
+        "AND json_extract(payload, '$.user_role') IS NOT NULL",
         (_stamp(now - PUSH_BUDGET_WINDOW), _stamp(now), json.dumps(PUSH_BUDGET_KINDS)),
-    ).fetchone()
-    if row and row[0] is not None and int(row[0]) > PUSH_BUDGET:
+    ).fetchall()
+    ops = [
+        alert_id
+        for alert_id, kind in conn.execute("SELECT id, kind FROM alerts")
+        if _group(kind) == "ops"
+    ]
+    roles = {role for _, role in pushes}
+    to_admins = {
+        _push_id(alert_id, what, role)
+        for alert_id in ops
+        for what in ("raise", "clear")
+        for role in roles
+    }
+    per_role = Counter(role for event_id, role in pushes if event_id not in to_admins)
+    if max(per_role.values(), default=0) > PUSH_BUDGET:
         raise_alert(conn, PUSH_BUDGET_KIND, _FIXED_MESSAGES[PUSH_BUDGET_KIND])
     else:
         clear_alert(conn, PUSH_BUDGET_KIND, quiet=True)
@@ -498,11 +579,14 @@ def evaluate(conn: sqlite3.Connection) -> None:
     _spend_limit(conn)
     _bot_loop(conn, now_utc)
     _capture(conn, now_utc, now_ist)
+    _kitchen_never(conn, now_utc)
+    _failing(conn, now_utc)
+    _no_backup(conn, now_utc)
     push_budget(conn)
 
 
 def check(db_path: Path) -> None:
-    """Job `alerts`: evaluate every condition in one transaction."""
+    """Job `alerts`: evaluate every condition in one transaction, then the daily checks (11.6)."""
     conn = db.connect(Path(db_path))
     try:
         conn.execute("BEGIN IMMEDIATE")
@@ -514,6 +598,10 @@ def check(db_path: Path) -> None:
         conn.execute("COMMIT")
     finally:
         conn.close()
+
+    from app import health  # imported here: health reads this module
+
+    health.after_alerts(Path(db_path))  # never raises
 
 
 jobs.JOBS["alerts"] = check
@@ -532,11 +620,19 @@ def recipients(kind: str, users: Mapping[int, BotUser]) -> list[BotUser]:
     return sorted(chosen, key=lambda u: u.role)
 
 
-def _push_event(conn: sqlite3.Connection, user: BotUser, delivered: bool) -> None:
+def _push_id(alert_id: int, what: str, role: str) -> str:
+    """The event id of one alert push. It can be worked out again from the alert, so
+    `push_budget` can tell which pushes were ops alerts without a new event field (6.9)."""
+    return str(uuid.uuid5(_PUSH_NAMESPACE, f"{alert_id}:{what}:{role}"))
+
+
+def _push_event(
+    conn: sqlite3.Connection, alert_id: int, what: str, user: BotUser, delivered: bool
+) -> None:
     events.record(
         conn,
         {
-            "event_id": str(uuid.uuid4()),
+            "event_id": _push_id(alert_id, what, user.role),
             "type": "bot_push",
             "device_role": "system",
             "app_version": APP_VERSION,
@@ -603,14 +699,14 @@ async def send_pending(db_path: Path, client: TelegramClient, users: Mapping[int
                 (_stamp(clock.now()), alert_id),
             )
             for user, ok in results:
-                _push_event(conn, user, ok)
+                _push_event(conn, alert_id, what, user, ok)
             conn.execute("COMMIT")
         finally:
             conn.close()
     return sent
 
 
-CHECK_EVERY_S = 15 * 60  # section 6: the scheduler runs job `alerts` this often (A4, 6.10)
+CHECK_EVERY_S = int(CHECK_EVERY.total_seconds())
 SEND_EVERY_S = 60.0  # the loop beside the poller sends what the job raised or cleared
 
 
