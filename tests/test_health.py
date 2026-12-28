@@ -164,3 +164,43 @@ def test_dropped_lines_are_counted_once_and_empty_headings_go(path: Path) -> Non
     ]
     assert health._finding_lines(found, 2)[2] == "Recovered:"
     assert health._finding_lines(found, 1)[2:] == ["- and 1 more"]
+
+
+def test_the_week_reports_a_small_backup_from_a_weekday(
+    path: Path, conn: sqlite3.Connection
+) -> None:
+    for day, size in ((8, 1000), (9, 1000), (10, 300), (11, 301), (12, 302), (13, 303)):
+        _stored_backup(conn, day, size)
+
+    def small(since: timedelta) -> bool:
+        return "backup_small" in {f.code for f in health.evaluate(path, NOW, NOW - since)}
+
+    assert small(health.WEEK)
+    assert not small(health.DAY)
+    assert "backup_small" not in {
+        f.code
+        for f in health.evaluate(path, NOW + health.WEEK, NOW)  # reported the week it happened
+    }
+
+
+def test_one_low_memory_reading_marks_one_day(
+    path: Path, conn: sqlite3.Connection, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    for free, at in ((9, NOW + timedelta(seconds=20)), (90, NOW + health.DAY)):
+        monkeypatch.setattr(health, "read_memory", lambda free=free: (free, 224))
+        with clock.frozen(at):
+            health.after_alerts(path)
+    rows = conn.execute("SELECT findings LIKE '%memory_low%' FROM health_days ORDER BY date")
+    assert [bool(low) for (low,) in rows] == [True, False]
+
+
+def test_a_broken_kitchen_check_does_not_hide_an_open_alert(
+    path: Path, conn: sqlite3.Connection, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def broken(ctx: health.Context) -> list[health.Finding]:
+        raise ValueError
+
+    monkeypatch.setattr(health, "_kitchen", broken)
+    monkeypatch.setitem(health.CHECKS, "kitchen", broken)
+    alerts.raise_alert(conn, alerts.NO_PLAN, "Synthetic")
+    assert _codes(path) == ["check_failed", "alert_open"]

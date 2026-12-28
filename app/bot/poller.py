@@ -28,7 +28,8 @@ from app.bot.telegram import TelegramClient, Update
 
 log = logging.getLogger(__name__)
 # The stored-error area of a message, tap, bill photo or Plan now that ended in an error: what the
-# alert `bot_failing` counts (tech-design 11.2). Never used for a failed poll or a failed reply.
+# alert `bot_failing` counts (tech-design 11.2). A failed poll is not in it; a reply that
+# fails while its message is handled is.
 update_log = logging.getLogger("app.bot.update")
 
 MAX_TEXT_CHARS = 1000

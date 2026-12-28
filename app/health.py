@@ -23,6 +23,7 @@ from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import closing
 from dataclasses import asdict, dataclass
 from datetime import UTC, date, datetime, time, timedelta
+from itertools import pairwise
 from pathlib import Path
 from types import MappingProxyType
 from typing import Literal
@@ -109,6 +110,10 @@ class Context:
     @property
     def today(self) -> date:
         return self.now.astimezone(clock.IST).date()
+
+    @property
+    def weekly(self) -> bool:
+        return self.now - self.since >= WEEK
 
     def in_window(self, at: datetime) -> bool:
         return self.since < at <= self.now
@@ -486,25 +491,37 @@ def _backups(ctx: Context) -> list[Finding]:
         hours = age // timedelta(hours=1)
         found.append(Finding("backups", "backup_old", ACTION, FAULT, {"hours": hours}))
 
-    stored = [
-        size
-        for (size,) in ctx.conn.execute(
-            "SELECT json_extract(vitals, '$.backup_bytes') FROM health_days ORDER BY date DESC"
-        )
-    ]
-    # The size in memory is also in the newest row once the daily run has stored it, so the
-    # same size twice in a row is one backup.
-    sizes: list[int] = []
-    for size in (ctx.readings.backup_bytes, *stored):
-        if size is not None and (not sizes or size != sizes[-1]):
-            sizes.append(int(size))
-    if len(sizes) >= 2 and sizes[0] < BACKUP_SMALL_SHARE * sizes[1]:
+    # Newest first, with the day the daily run stored it. The size in memory is also in the newest
+    # row once the daily run has stored it, so the same size twice in a row is one backup.
+    stored = ctx.conn.execute(
+        "SELECT date, json_extract(vitals, '$.backup_bytes') FROM health_days ORDER BY date DESC"
+    ).fetchall()
+    sizes: list[tuple[str, int]] = []
+    for day, size in ((ctx.today.isoformat(), ctx.readings.backup_bytes), *stored):
+        if size is not None and sizes and size == sizes[-1][1]:
+            sizes[-1] = (str(day), int(size))  # the same backup, first seen on this earlier day
+        elif size is not None:
+            sizes.append((str(day), int(size)))
+    # The daily run judges the newest one; the weekly message every one of its week, or a bad
+    # Monday would only ever be the word `fault`.
+    oldest = _ist_date(ctx.since).isoformat()
+    small = any(
+        size < BACKUP_SMALL_SHARE * before
+        for n, ((day, size), (_, before)) in enumerate(pairwise(sizes))
+        if n == 0 or (ctx.weekly and day > oldest)
+    )
+    if small:
         found.append(Finding("backups", "backup_small", ACTION, FAULT, {}))
     return found
 
 
 def _memory_lowest(ctx: Context) -> int | None:
-    """The lowest free memory of this run's samples and of the rows stored in the window."""
+    """The lowest free memory of this run's samples and, for the week, of its stored rows.
+
+    A daily run never reads the rows: yesterday's can be a few seconds under 24 hours old.
+    """
+    if not ctx.weekly:
+        return ctx.readings.memory_min_mb
     stored = ctx.conn.execute(
         "SELECT MIN(json_extract(vitals, '$.memory_min_mb')) FROM health_days"
         " WHERE created_at > ? AND created_at <= ?",
@@ -645,8 +662,11 @@ _FAULT_ALERTS = frozenset(
 def _alerts(ctx: Context) -> list[Finding]:
     """Open alerts that no check above already says."""
     said = {alerts.JOB_FAILED, alerts.KITCHEN_NEVER, alerts.NO_BACKUP}
-    if any(f.code == "kitchen_silent" for f in _kitchen(ctx)):
-        said.add(alerts.KITCHEN_OFFLINE)
+    try:
+        if any(f.code == "kitchen_silent" for f in _kitchen(ctx)):
+            said.add(alerts.KITCHEN_OFFLINE)
+    except Exception as exc:  # noqa: BLE001 (a broken kitchen check must not hide the alerts)
+        log.warning("health check alerts: kitchen not read: %s", type(exc).__name__)
     return [
         Finding(
             "alerts",
@@ -891,7 +911,7 @@ _TEXTS: Mapping[str, Callable[[Mapping[str, object]], str]] = MappingProxyType(
             f"The last good backup is {p['hours']} hours old. Ask Claude to look at the backup job."
         ),
         "backup_small": lambda p: (
-            "The newest backup is under half the size of the one before. "
+            "A backup came out at under half the size of the one before. "
             "Ask Claude to check it before the old ones are deleted."
         ),
         "memory_low": lambda p: (

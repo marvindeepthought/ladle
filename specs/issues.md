@@ -134,7 +134,7 @@ Every criterion in the issue is a test in `acceptance/`, written by the test aut
 | --- | --- | --- | --- | --- |
 | 🆕 M2 | Error store (#135) | M2.1 to M2.8 in the issue; tech-design 11.4; migration 009, to main alone | L1 | code only |
 | 🆕 M1 | Outside heartbeat (#136) | M1.1 to M1.4 in the issue; tech-design 11.5; new public route, to main alone | M2 | code only |
-| 🆕 M3 | Daily checks and weekly Health section (#137) | M3.1 to M3.6 in the issue; tech-design 11.6 (and 6.9, 7.3, 11.2). The test author also updates the asserts of earlier issues that M3 changes on purpose: B7 and D5 where they pin the whole Sunday message (its first line is still the cost line), and A5's baseline, whose plan is over 24 hours old with no heartbeat (now `kitchen_never`) | M2 | code only |
+| 🆕 M3 | Daily checks and weekly Health section (#137) | M3.1 to M3.6 in the issue; tech-design 11.6 (and 6.9, 7.3, 11.2). The test author also updates the asserts of earlier issues that M3 changes on purpose: B7 where it pins the whole Sunday message (its first line is still the cost line), and A5's baseline, whose plan is over 24 hours old with no heartbeat (now `kitchen_never`) | M2 | code only |
 | 🆕 M4 | Bug stream (#138) | M4.1 to M4.4 in the issue | M3 | code only |
 | 🆕 M5 | Report a problem (#139) | M5.1 to M5.3 in the issue; prd 8.1 change | M2, M4 | code only |
 

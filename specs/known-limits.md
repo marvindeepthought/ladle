@@ -218,3 +218,5 @@ Status: Locked 8 Dec 2026. Each entry is added in the PR that creates it. Format
 | 🆕 Admin-only alerts sent before M3 was deployed count toward the push budget for up to 7 days (M3) | Their event ids can't be traced to an alert; it ends by itself | Never, once a week has passed |
 | 🆕 The machine's size is read from `FLY_VM_MEMORY_MB`, known only from third-party docs [unverified]; without it, total memory is compared with 256 MB (M3) | The fallback gives the same answer | `machine_size` is wrong once |
 | 🆕 `health.DATES` is a list in the code that someone must keep right (M3) | Three dates, changed once or twice a year | A date passes unnoticed |
+| 🆕 A day can read `glitch` or `fault` with no line that says why, when its cause was gone by Sunday and leaves no trace, such as a full disk that was cleaned (M3) | "Needs action" is true at send time; the day's codes stay in `health_days` | He asks what a past day's word meant |
+| 🆕 When a daily run is late, what happened between the last run and 24 hours before the late one is in no daily row (M3) | The weekly message looks at all 7 days again | A late day's word is relied on |

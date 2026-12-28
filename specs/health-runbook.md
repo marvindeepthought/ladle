@@ -29,7 +29,7 @@
 | `bill_stuck` | A bill photo was stored but never read to the end | Send the photo again. If it sticks twice, ask Claude to look at it |
 | `proposal_stuck` | A question with Confirm and Cancel ran out and was never closed | Ask Claude to check the loop that closes them. Nothing was changed in the plan |
 | `backup_old` | The last good nightly backup is over 26 hours old | Ask Claude to read the backup job's stored error. Don't delete the volume until it works |
-| `backup_small` | The newest backup is under half the size of the one before | Ask Claude to compare the two before the older one is deleted after 30 days |
+| `backup_small` | A backup, the newest one or one of this week, is under half the size of the one before | Ask Claude to compare the two before the older one is deleted after 30 days |
 | `memory_low` | Free memory fell under 15 MB at some check | Nothing to do on its own. With `crashed` in the same week, ask Claude about memory |
 | `crashed` | The app was killed and started again at least once in 7 days | Ask Claude to compare the crash times with the jobs and errors of that minute |
 | `disk_full` | The volume that holds the database is over 70% full | Ask Claude what can be deleted. A bigger volume costs money, so that is your decision |
