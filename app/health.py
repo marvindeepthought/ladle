@@ -694,7 +694,8 @@ def _read_since(ctx: Context) -> datetime:
     if ctx.weekly:
         before = _first(
             ctx.conn,
-            "SELECT MAX(created_at) FROM health_days WHERE created_at <= ?",
+            "SELECT MAX(created_at) FROM health_days WHERE created_at <= ?"
+            " AND json_type(vitals, '$.github') = 'object'",
             _stamp(ctx.since),
         )
         return before or ctx.since

@@ -137,7 +137,7 @@ def _read(now: datetime) -> dict[str, Any]:
     hardening = get("/actions/workflows/hardening.yml/runs?per_page=1")["workflow_runs"]
     return {
         # The monthly hardening run may be older than the 30 newest.
-        "red": _red([*runs, *hardening]),
+        "red": _red([*runs, *(run for run in hardening if run["head_branch"] == "main")]),
         "reruns": reruns,
         "open": [
             _issue(raw) | {"created_at": _stamp(raw["created_at"])}
