@@ -36,6 +36,8 @@ Test-author choices where the contract is open (stated so a reviewer can check t
 - Section lines are compared without blank lines between them.
 - A question sent under 3 hours ago is only checked not to make `answers_none`; whether it
   counts in `asked` is not said.
+- In the minimal row after two crashes (11.6 "When"), the `check` and `mark` of the `check_failed`
+  finding are not said clearly, so they are not checked.
 
 Not checked here: that each finding text really ends with the first thing to do (only a reader
 can judge it; the runbook test asks for a line with two parts), and the real `/proc/meminfo` and
@@ -1684,6 +1686,245 @@ def test_M3_3_the_cost_line_goes_out_when_the_health_part_fails(make: Make) -> N
     )
     runs = w.rows("SELECT * FROM runs WHERE kind = 'cost_weekly' AND started_at >= ?", _ms(SLOT))
     assert len(runs) == 1, "M3.3: the week counts as sent"
+
+
+# =========================================================== M3.1, M3.3 one part failing, crashes
+
+
+def _raises(*args: Any, **kwargs: Any) -> Any:
+    raise M3Failure
+
+
+def _broken(target: str, name: str) -> Callable[[World], None]:
+    return lambda w: w.mp.setattr(_import(target), name, _raises)
+
+
+NO_CRASH_COUNT = _broken("app.errors", "crashes_since")
+NO_STREAM = _broken("app.bugs", "stream")
+CRASH_LOOP = "daily_run"
+
+
+@pytest.mark.parametrize(
+    ("setup", "unread", "failed"),
+    [
+        (NO_CRASH_COUNT, {"crashes_7d"}, "memory"),
+        (NO_STREAM, set(), "errors"),
+        (_broken("app.health", "read_disk"), {"disk_pct"}, None),
+        (_broken("app.health", "read_memory"), {"memory_free_mb", "memory_min_mb"}, None),
+        (
+            lambda w: w.run_ddl("DROP TABLE job_slots"),
+            {"backups_ok_7d", "backups_due_7d"},
+            "backups",
+        ),
+    ],
+    ids=["crash_count", "bug_stream", "disk", "memory", "backups"],
+)
+def test_M3_1_a_reader_that_raises_loses_only_its_own_vital(
+    make: Make,
+    caplog: pytest.LogCaptureFixture,
+    setup: Callable[[World], Any],
+    unread: set[str],
+    failed: str | None,
+) -> None:
+    w = make()
+    w.backup.last_bytes = 1_000_000
+    setup(w)
+    with w.clock.frozen(NOW):
+        w.health.after_alerts(w.db_path)
+        w.errors.flush(w.db_path)
+    row = w.day_row()
+    healthy = {
+        "memory_free_mb": 100,
+        "memory_min_mb": 100,
+        "disk_pct": 40.0,
+        "crashes_7d": 0,
+        "backups_ok_7d": 7,
+        "backups_due_7d": 7,
+        "backup_bytes": 1_000_000,
+    }
+    assert row["vitals"] == healthy | dict.fromkeys(unread)
+    names = {f["params"]["name"] for f in row["findings"] if f["code"] == "check_failed"}
+    assert CRASH_LOOP not in names, "M3.1: a crash count that can't be read counts as none"
+    assert failed is None or failed in names, f"M3.1: the check itself says it failed; got {names}"
+    assert "OperationalError" in caplog.text or "M3Failure" in caplog.text, "M3.1: class logged"
+    stored = json.dumps(row) + json.dumps(w.rows("SELECT * FROM error_signatures"))
+    assert MARKER not in stored + caplog.text, "M3.1: never the error's text"
+
+
+FINE_VITALS = "Vitals: 0 crashes, 100 MB memory free at the lowest, backups 7 of 7, disk 40%."
+FINE_BUGS = "Bugs: 0 new, 0 still happening, 0 regressions."
+
+
+@pytest.mark.parametrize(
+    ("setup", "bugs", "vitals"),
+    [
+        (NO_STREAM, "Bugs: new ones not read, regressions not read.", FINE_VITALS),
+        (
+            lambda w: w.mp.setitem(w.health.CHECKS, "regressions", _raises),
+            "Bugs: 0 new, 0 still happening, regressions not read.",
+            FINE_VITALS,
+        ),
+        (NO_CRASH_COUNT, FINE_BUGS, FINE_VITALS.replace("0 crashes", "crashes not read")),
+        (
+            lambda w: w.run_ddl("DROP TABLE job_slots"),
+            FINE_BUGS,
+            FINE_VITALS.replace("backups 7 of 7", "backups not read"),
+        ),
+        (
+            _broken("app.health", "read_memory"),
+            FINE_BUGS,
+            None,  # the stored lows may still count, so only the rest of the line is said
+        ),
+    ],
+    ids=["bug_stream", "regressions", "crash_count", "backups", "memory"],
+)
+def test_M3_3_a_part_that_raises_leaves_the_rest_of_the_message(
+    make: Make, setup: Callable[[World], Any], bugs: str, vitals: str | None
+) -> None:
+    w = make(SLOT)
+    w.slot("alerts", ist(15, 12), "missed")  # a finding, so that the two lines are there
+    setup(w)
+    lines = w.section()
+    assert lines[0].startswith("Health: running fine"), f"M3.3: still a Health section; {lines}"
+    assert lines[1].startswith("M ok, T ok, W ok, T ok, F ok, S ok, S ")
+    assert MARKER not in "\n".join(lines)
+    assert lines[-2] == bugs
+    line = lines[-1].replace("40.0%", "40%")
+    if vitals is None:
+        assert line.startswith("Vitals: 0 crashes, ")
+        assert line.endswith(", backups 7 of 7, disk 40%.")
+    else:
+        assert line == vitals
+
+
+def test_M3_3_a_days_line_that_cannot_be_built_says_so(make: Make) -> None:
+    w = make(SLOT)
+    w.run_ddl("DROP TABLE health_days")
+    lines = w.section()
+    assert lines[0] == "Health: running fine"
+    assert lines[1] == "Days not read"
+
+
+def _crashes(*ats: datetime) -> Callable[[World], None]:
+    return _all(*(lambda w, at=at: _crash(w.now - at)(w) for at in ats))
+
+
+def _spy_checks(w: World) -> list[str]:
+    ran: list[str] = []
+    for name, check in list(w.health.CHECKS.items()):
+        w.mp.setitem(
+            w.health.CHECKS,
+            name,
+            lambda ctx, name=name, check=check: ran.append(name) or check(ctx),
+        )
+    return ran
+
+
+@pytest.mark.parametrize("on_fly", [False, True])
+def test_M3_1_two_crashes_since_0330_store_a_minimal_row_and_run_no_check(
+    make: Make, on_fly: bool
+) -> None:
+    w = make()
+    asked: list[str] = []
+
+    def fetch(path: str) -> Any:
+        asked.append(path)
+        raise M3Failure
+
+    w.mp.setattr(_import("app.github"), "fetch", fetch)
+    if on_fly:
+        w.mp.setenv("FLY_APP_NAME", "ladle-test")
+    _crashes(ist(11, 12), ist(14, 3, 31), ist(14, 3, 40))(w)
+    w.must("DELETE FROM events WHERE type = 'heartbeat'")
+    ran = _spy_checks(w)
+
+    w.alert_job(ist(14, 3, 45))
+    assert w.open_kinds() == {"kitchen_never"}, "M3.1: the alerts are still evaluated"
+    assert (ran, asked) == ([], []), "M3.1: no check ran and GitHub wasn't read"
+    row = w.day_row()
+    assert row["verdict"] == "fault"
+    assert _parse(row["created_at"]) == ist(14, 3, 45)
+    assert [(f["code"], f["level"], f["params"]) for f in row["findings"]] == [
+        ("check_failed", ACT, {"name": CRASH_LOOP, "error": "crashed"}),
+        ("crashed", ACT, {"n": 3}),
+    ]
+    assert (row["findings"][1]["check"], row["findings"][1]["mark"]) == ("memory", F)
+    vitals = dict.fromkeys(
+        "memory_free_mb memory_min_mb disk_pct backups_ok_7d backups_due_7d backup_bytes".split()
+    )
+    assert row["vitals"] == vitals | {"crashes_7d": 3} | ({"github": None} if on_fly else {})
+
+    before = w.day_rows()
+    w.alert_job(ist(14, 4))
+    assert w.day_rows() == before and (ran, asked) == ([], []), "M3.1: once that day"
+
+
+@pytest.mark.parametrize(
+    "ats",
+    [(ist(14, 3, 31),), (ist(14, 3, 10), ist(14, 3, 29)), (ist(14, 3, 29), ist(14, 3, 31))],
+    ids=["one", "two_before_0330", "one_each_side"],
+)
+def test_M3_1_fewer_than_two_crashes_since_0330_run_the_checks(
+    make: Make, ats: tuple[datetime, ...]
+) -> None:
+    w = make()
+    _crashes(*ats)(w)
+    ran = _spy_checks(w)
+    w.alert_job(ist(14, 3, 45))
+    assert ran == CHECK_ORDER
+    row = w.day_row()
+    assert (row["vitals"]["memory_free_mb"], row["vitals"]["crashes_7d"]) == (100, len(ats))
+    assert "check_failed" not in {f["code"] for f in row["findings"]}
+
+
+def _spy_message(w: World) -> list[str]:
+    """Which of the two parts of the Sunday message were built."""
+    built: list[str] = []
+    cost_line = _import("app.cost_line")
+    for name in ("weekly_section", "draft_links"):
+        real = getattr(w.health, name)
+
+        def spy(*args: Any, name: str = name, real: Any = real, **kwargs: Any) -> Any:
+            built.append(name)
+            return real(*args, **kwargs)
+
+        for module in (w.health, cost_line):
+            if hasattr(module, name):
+                w.mp.setattr(module, name, spy)
+    return built
+
+
+def test_M3_3_two_crashes_since_the_slot_send_only_the_cost_line_once(make: Make) -> None:
+    w = make(SLOT)
+    w.error("app.a", ist(17, 9))  # a new bug: it would have a draft link
+    _crashes(ist(17, 21, 31), ist(17, 21, 40))(w)
+    built = _spy_message(w)
+    assert w.sunday(ist(17, 21, 45)) == (
+        f"{w.cost_text()}\n\nHealth: not checked, the checks failed. Send /admin."
+    )
+    assert (built, w.links) == ([], []), "M3.3: neither part is built, no draft link"
+    client = FakeTelegram()
+    with w.clock.frozen(ist(17, 21, 50)):
+        asyncio.run(_import("app.cost_line").send_due(w.db_path, client, w.users()))
+    assert client.sends == [], "M3.3: sent once"
+
+
+@pytest.mark.parametrize(
+    "ats",
+    [(ist(17, 21, 31),), (ist(17, 21, 10), ist(17, 21, 29)), (ist(17, 21, 29), ist(17, 21, 31))],
+    ids=["one", "two_before_the_slot", "one_each_side"],
+)
+def test_M3_3_fewer_than_two_crashes_since_the_slot_send_the_section(
+    make: Make, ats: tuple[datetime, ...]
+) -> None:
+    w = make(SLOT)
+    w.error("app.a", ist(17, 9))
+    _crashes(*ats)(w)
+    built = _spy_message(w)
+    lines = w.section(ist(17, 21, 45))
+    assert lines[0] == "Health: something is broken"  # the crash itself
+    assert lines[-1].startswith(f"Vitals: {len(ats)} crashes, ")
+    assert sorted(built) == ["draft_links", "weekly_section"] and len(w.links) == 1
 
 
 # =========================================================================== M3.4 instant alerts
