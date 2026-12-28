@@ -1704,6 +1704,14 @@ NO_STREAM = _broken("app.bugs", "stream")
 CRASH_LOOP = "daily_run"
 
 
+def _deploy(ago: timedelta) -> Callable[[World], None]:
+    """A boot on a new release, which is what 11.7 calls a deploy (not a crash)."""
+    return lambda w: w.sql(
+        "INSERT INTO boots (started_at, release, after_crash) VALUES (?, 'next', 0)",
+        _ms(w.now - ago),
+    )
+
+
 @pytest.mark.parametrize(
     ("setup", "unread", "failed"),
     [
@@ -1758,7 +1766,13 @@ FINE_BUGS = "Bugs: 0 new, 0 still happening, 0 regressions."
 @pytest.mark.parametrize(
     ("setup", "bugs", "vitals"),
     [
-        (NO_STREAM, "Bugs: new ones not read, regressions not read.", FINE_VITALS),
+        # No deploy to judge, so the regressions check doesn't fail: 0 is true (11.7).
+        (NO_STREAM, "Bugs: new ones not read, 0 regressions.", FINE_VITALS),
+        (
+            _all(_deploy(timedelta(days=2)), NO_STREAM),
+            "Bugs: new ones not read, regressions not read.",
+            FINE_VITALS,
+        ),
         (
             lambda w: w.mp.setitem(w.health.CHECKS, "regressions", _raises),
             "Bugs: 0 new, 0 still happening, regressions not read.",
@@ -1776,7 +1790,14 @@ FINE_BUGS = "Bugs: 0 new, 0 still happening, 0 regressions."
             None,  # the stored lows may still count, so only the rest of the line is said
         ),
     ],
-    ids=["bug_stream", "regressions", "crash_count", "backups", "memory"],
+    ids=[
+        "bug_stream",
+        "bug_stream_after_a_deploy",
+        "regressions",
+        "crash_count",
+        "backups",
+        "memory",
+    ],
 )
 def test_M3_3_a_part_that_raises_leaves_the_rest_of_the_message(
     make: Make, setup: Callable[[World], Any], bugs: str, vitals: str | None
@@ -1784,6 +1805,10 @@ def test_M3_3_a_part_that_raises_leaves_the_rest_of_the_message(
     w = make(SLOT)
     w.slot("alerts", ist(15, 12), "missed")  # a finding, so that the two lines are there
     setup(w)
+    failed = {f.params["name"] for f in w.findings(7 * DAY) if f.code == "check_failed"}
+    assert ("regressions" in failed) == ("regressions not read" in bugs), (
+        f"M3.3: `regressions not read` is for a failed regressions check only; failed: {failed}"
+    )
     lines = w.section()
     assert lines[0].startswith("Health: running fine"), f"M3.3: still a Health section; {lines}"
     assert lines[1].startswith("M ok, T ok, W ok, T ok, F ok, S ok, S ")
