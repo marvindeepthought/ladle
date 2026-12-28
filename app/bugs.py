@@ -323,21 +323,33 @@ def _draft(bug: Bug) -> Draft:
     return Draft(bug.key, f"Draft issue {bug.key}", url)
 
 
+def last_message(conn: sqlite3.Connection, now: datetime) -> datetime | None:
+    """When the newest Sunday message with a Health section was sent, before `now`. A run from
+    before the first daily row was the cost line alone, so it told him of no bug."""
+    (stamp,) = conn.execute(
+        "SELECT MAX(started_at) FROM runs WHERE kind = 'cost_weekly' AND started_at < ?"
+        " AND started_at >= (SELECT MIN(created_at) FROM health_days)",
+        (_stamp(now),),
+    ).fetchone()
+    return _at(stamp) if stamp else None
+
+
+def filed(reading: Mapping[str, Any] | None) -> set[str]:
+    """Keys of the bugs that have an issue, open or closed."""
+    return {i["key"] for part in ("open", "closed") for i in reading[part]} if reading else set()
+
+
 def drafts(
     conn: sqlite3.Connection, reading: Mapping[str, Any] | None, now: datetime
 ) -> list[Draft]:
     """A link per bug first seen since the last Sunday message and not filed yet."""
-    (stamp,) = conn.execute(
-        "SELECT MAX(started_at) FROM runs WHERE kind = 'cost_weekly' AND started_at < ?",
-        (_stamp(now),),
-    ).fetchone()
-    last_message = _at(stamp) if stamp else None
-    filed = {i["key"] for part in ("open", "closed") for i in reading[part]} if reading else set()
+    told = last_message(conn, now)
+    has_issue = filed(reading)
     new = [
         bug
         for bug in stream(conn)
         if bug.first_seen <= now
-        and (last_message is None or bug.first_seen > last_message)
-        and bug.key not in filed
+        and (told is None or bug.first_seen > told)
+        and bug.key not in has_issue
     ]
     return [_draft(bug) for bug in sorted(new, key=lambda bug: (-bug.count, bug.key))]
