@@ -1,6 +1,6 @@
 """The event store: one schema per event type, validation and insert (issue F2).
 
-prd 8.1 lists the 20 event types and their fields, prd 8.2 the context on every event, and
+prd 8.1 lists the 21 event types and their fields, prd 8.2 the context on every event, and
 tech-design 4 and 5 the `events` table (created by `migrations/002_events.sql`, append-only).
 
 Two ways in:
@@ -228,6 +228,7 @@ class CaptureRun(_Payload):
 class ClientError(_Payload):
     message: Annotated[StrictStr, StringConstraints(min_length=1, max_length=300)]
     load_ms: Count | None
+    line: Count | None = None  # M5: the line in the page; an older page sends none
 
 
 class BotMessage(_Payload):
@@ -257,6 +258,17 @@ class BotPush(_Payload):
     user_role: UserRole | None = None
 
 
+class ProblemReport(_Payload):
+    """M5, tech-design 11.8: codes, times and the release, never what anyone typed."""
+
+    release: Annotated[
+        StrictStr, StringConstraints(min_length=1, max_length=64, pattern=r"^[A-Za-z0-9_.\-]+$")
+    ]
+    last_actions: Annotated[list[Code], Field(max_length=5)]
+    kitchen_seen_at: IsoTimestamp | None
+    open_alerts: list[Code]
+
+
 PAYLOADS: dict[str, type[_Payload]] = {
     "heartbeat": Heartbeat,
     "audio_play": AudioPlay,
@@ -278,6 +290,7 @@ PAYLOADS: dict[str, type[_Payload]] = {
     "bot_message": BotMessage,
     "bot_proposal": BotProposal,
     "bot_push": BotPush,
+    "problem_report": ProblemReport,
 }
 
 EVENT_TYPES: frozenset[str] = frozenset(PAYLOADS)

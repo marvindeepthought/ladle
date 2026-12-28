@@ -317,7 +317,7 @@
     // A thrown non-Error can carry any text as its name, so only a plain word passes.
     const raw = event.error && typeof event.error.name === "string" ? event.error.name : "";
     const name = /^[A-Za-z]{1,40}$/.test(raw) ? raw : "error";
-    logEvent("client_error", { message: name, load_ms: null });
+    logEvent("client_error", { message: name, load_ms: null, line: event.lineno || null });
   });
 
   // Offline cache (K3, tech-design 8.3): a service worker keeps this page and the week's

@@ -12,7 +12,7 @@ import re
 import sqlite3
 from bisect import bisect_right
 from collections import Counter
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any, Literal
@@ -83,6 +83,7 @@ class _Seen:
     release: str
     n: int
     by_minute: bool
+    line: int = 0  # screen errors only (M5); 0 when the page sent none
 
 
 def _at(value: str) -> datetime:
@@ -124,8 +125,9 @@ def _screen_errors(
     """Each screen error with its type, oldest first, from `since` on."""
     starts = [boot.at for boot in boots]
     found = []
-    for message, stamp in conn.execute(
-        "SELECT json_extract(payload, '$.message'), server_ts FROM events"
+    for message, line, stamp in conn.execute(
+        "SELECT json_extract(payload, '$.message'), json_extract(payload, '$.line'), server_ts"
+        " FROM events"
         " WHERE type = 'client_error' AND server_ts >= ? ORDER BY server_ts",
         ("" if since is None else _stamp(since),),
     ):
@@ -134,7 +136,7 @@ def _screen_errors(
         at = _at(stamp)
         n = bisect_right(starts, at)
         release = boots[n - 1].release if n else errors.UNKNOWN
-        found.append((name, _Seen(_key("screen", name), at, release, 1, by_minute=False)))
+        found.append((name, _Seen(_key("screen", name), at, release, 1, False, line or 0)))
     return found
 
 
@@ -170,7 +172,7 @@ def stream(conn: sqlite3.Connection) -> list[Bug]:
             type=name,
             place=SCREEN,
             area=SCREEN,
-            line=0,
+            line=next((s.line for s in reversed(seen) if s.line), 0),
             first_seen=seen[0].at,
             last_seen=seen[-1].at,
             count=len(seen),
@@ -294,6 +296,11 @@ def _clip(text: str, n: int) -> str:
     return text if len(text) <= n else text[: n - 3] + "..."
 
 
+def _issue_url(title: str, body: str) -> str:
+    query = urlencode({"title": title, "labels": "bug", "body": body})
+    return f"https://github.com/{github.REPO}/issues/new?{query}"
+
+
 def _url(bug: Bug, names_max: int) -> str:
     kind, place, area, release_1, release_2 = (
         _clip(text, names_max)
@@ -314,8 +321,7 @@ def _url(bug: Bug, names_max: int) -> str:
         f"- Release: first `{release_1}`, last `{release_2}`\n\n"
         f"Failing test first: {idea}, and assert that {check}.\n"
     )
-    query = urlencode({"title": title, "labels": "bug", "body": body})
-    return f"https://github.com/{github.REPO}/issues/new?{query}"
+    return _issue_url(title, body)
 
 
 def _draft(bug: Bug) -> Draft:
@@ -341,3 +347,41 @@ def drafts(
         and bug.key not in filed
     ]
     return [_draft(bug) for bug in sorted(new, key=lambda bug: (-bug.count, bug.key))]
+
+
+def problem_draft(
+    at: datetime,
+    release: str,
+    last_actions: Sequence[str],
+    kitchen_seen_at: datetime | None,
+    open_alerts: Sequence[str],
+) -> Draft:
+    """The issue behind the Report a problem button (M5, tech-design 11.8).
+
+    Its title has no `Bug <key>`: it is an open bug that matches no signature.
+    """
+
+    def url(shown: int) -> str:
+        kinds = [f"`{kind}`" for kind in open_alerts[:shown]]
+        if shown < len(open_alerts):
+            kinds.append(f"{len(open_alerts) - shown} more")
+        seen = f"{kitchen_seen_at:%Y-%m-%d %H:%M} UTC" if kitchen_seen_at else "never"
+        body = (
+            "What went wrong: \n\n"
+            f"- Reported: {when}\n- Release: `{release}`\n"
+            f"- Last bot actions, newest first: {_codes(last_actions)}\n"
+            f"- Kitchen screen last seen: {seen}\n"
+            f"- Open alerts: {', '.join(kinds) or 'none'}\n"
+        )
+        return _issue_url(f"Problem reported {when}", body)
+
+    when = f"{at.astimezone(UTC):%Y-%m-%d %H:%M} UTC"
+    kitchen_seen_at = kitchen_seen_at and kitchen_seen_at.astimezone(UTC)
+    shown = len(open_alerts)
+    while shown and len(url(shown)) > URL_MAX:
+        shown -= 1
+    return Draft("", "Draft issue", url(shown))
+
+
+def _codes(codes: Sequence[str]) -> str:
+    return ", ".join(f"`{code}`" for code in codes) or "none"
