@@ -71,6 +71,9 @@ OUT_PRICE = 10.0 / 1_000_000  # Sonnet 5.5 output, tech-design 7.1
 
 @pytest.fixture
 def kit(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Any]:
+    # The app loaded afresh, so its error buffer (`app.errors`) is empty: since M4 the weekly
+    # message stores what waits there, and errors left by earlier tests aren't this week's.
+    K.purge_app_modules(monkeypatch)
     with K.make_kit(TAG, tmp_path, monkeypatch) as made:
         yield made
 
@@ -125,6 +128,10 @@ class FakeTelegram:
 
     async def send_message(self, chat_id: int, text: str) -> None:
         self.sends.append((chat_id, text))
+
+    async def send_links(self, chat_id: int, text: str, links: Any) -> None:
+        """M4 (tech-design 7.3, 11.7): the same message with draft-issue buttons."""
+        await self.send_message(chat_id, text)
 
     async def answer_callback(self, callback_id: str) -> None:
         raise AssertionError("D5: the cost line must not answer callbacks")

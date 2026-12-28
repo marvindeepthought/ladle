@@ -21,14 +21,27 @@ import shutil
 import sqlite3
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import closing
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from datetime import UTC, date, datetime, time, timedelta
 from itertools import pairwise
 from pathlib import Path
 from types import MappingProxyType
-from typing import Literal
+from typing import Any, Literal
 
-from app import alerts, backup, clock, cost_line, db, errors, kitchen, llm, rules, scheduler
+from app import (
+    alerts,
+    backup,
+    bugs,
+    clock,
+    cost_line,
+    db,
+    errors,
+    github,
+    kitchen,
+    llm,
+    rules,
+    scheduler,
+)
 
 log = logging.getLogger(__name__)
 
@@ -59,6 +72,11 @@ MACHINE_MB = 256
 CLOCK_OFF = timedelta(minutes=10)
 CLOCK_BEATS_MIN = 4
 DATE_NOTICE = timedelta(days=14)
+BUG_OLD = timedelta(days=30)
+HARDENING_OLD = timedelta(days=35)
+GITHUB_STALE = timedelta(hours=48)
+FAILED_SUNDAYS_MAX = 4  # how far back a returned bug is still named
+DRAFTS_MAX = 8  # links in one message: Telegram limits the size of a message's buttons
 
 MESSAGE_MAX = 4000  # Telegram's limit is 4,096
 COST_LINE_ROOM = 400  # left for the cost line above the section
@@ -97,6 +115,9 @@ class Readings:
     memory_min_mb: int | None  # lowest sample since the last daily run, this one included
     disk_pct: float | None
     backup_bytes: int | None  # the newest archive this process made
+    # The last daily GitHub read (11.7): not tried off Fly; tried and None when it failed.
+    github: dict[str, Any] | None = None
+    github_tried: bool = False
 
 
 @dataclass(frozen=True)
@@ -158,6 +179,33 @@ def _read(db_path: Path) -> Readings:
     memory = read_memory()
     free, total = memory if memory is not None else (None, None)
     return Readings(free, total, _lowest(_memory_min, free), read_disk(db_path), backup.last_bytes)
+
+
+_github_read: tuple[date, dict[str, Any] | None] | None = None  # the IST date, and its reading
+
+
+def _read_github(now: datetime) -> dict[str, Any] | None:
+    """Today's one read of GitHub: a daily run that couldn't be stored doesn't read again."""
+    global _github_read
+    if _github_read is None or _github_read[0] != _ist_date(now):
+        _github_read = (_ist_date(now), github.read(now))
+    return _github_read[1]
+
+
+def _stored(conn: sqlite3.Connection, readings: Readings, now: datetime) -> Readings:
+    """The readings with GitHub's from the newest daily row."""
+    row = conn.execute(
+        "SELECT vitals, created_at FROM health_days WHERE created_at <= ?"
+        " ORDER BY date DESC LIMIT 1",
+        (_stamp(now),),
+    ).fetchone()
+    if row is None:
+        return readings
+    vitals = json.loads(row[0])
+    if "github" not in vitals:
+        return readings
+    fresh = now - _at(row[1]) <= GITHUB_STALE
+    return replace(readings, github=vitals["github"] if fresh else None, github_tried=True)
 
 
 # --------------------------------------------------------------------------- helpers
@@ -611,13 +659,9 @@ def _clock(ctx: Context) -> list[Finding]:
 
 
 def _new_errors(ctx: Context) -> tuple[int, int]:
-    """Error signatures first seen in the last 7 days, and those seen in the last 24 hours."""
-    total, still = ctx.conn.execute(
-        "SELECT COUNT(*), coalesce(SUM(last_seen > ?), 0) FROM error_signatures"
-        " WHERE first_seen > ? AND first_seen <= ?",
-        (_stamp(ctx.now - DAY), _stamp(ctx.now - WEEK), _stamp(ctx.now)),
-    ).fetchone()
-    return int(total), int(still)
+    """Bugs first seen in the last 7 days, and those of them seen in the last 24 hours."""
+    new = [b for b in bugs.stream(ctx.conn) if ctx.now - WEEK < b.first_seen <= ctx.now]
+    return len(new), sum(b.last_seen > ctx.now - DAY for b in new)
 
 
 def _errors(ctx: Context) -> list[Finding]:
@@ -627,6 +671,102 @@ def _errors(ctx: Context) -> list[Finding]:
         found.append(Finding("errors", "error_new", ACTION, GLITCH, {"n": still}))
     if total > still:
         found.append(Finding("errors", "error_stopped", RECOVERED, None, {"n": total - still}))
+    return found
+
+
+def _regressions(ctx: Context) -> list[Finding]:
+    found: list[Finding] = []
+    for worse in bugs.regressions(ctx.conn, ctx.now, ctx.since):
+        params = {k: v for k, v in asdict(worse).items() if k != "active"}
+        if worse.active:
+            found.append(Finding("regressions", "regression", ACTION, GLITCH, params))
+        else:
+            found.append(Finding("regressions", "regression_over", RECOVERED, None, params))
+    informed, read_since = _last_informed(ctx)
+    back_again = bugs.returned(
+        ctx.conn, ctx.readings.github, ctx.now, informed, read_since=read_since
+    )
+    for back in back_again:
+        found.append(Finding("regressions", "bug_returned", ACTION, GLITCH, asdict(back)))
+    return found
+
+
+def _last_informed(ctx: Context) -> tuple[datetime, datetime]:
+    """When the last weekly message with a good reading was sent, and when that was read. A
+    message without one named no returned bug, so the next good one must."""
+    if ctx.weekly:
+        for weeks in range(1 + FAILED_SUNDAYS_MAX):
+            at = ctx.since - weeks * WEEK
+            row = ctx.conn.execute(
+                "SELECT created_at, json_type(vitals, '$.github') FROM health_days"
+                " WHERE created_at <= ? ORDER BY date DESC LIMIT 1",
+                (_stamp(at),),
+            ).fetchone()
+            if row and row[1] == "object" and at - _at(row[0]) <= GITHUB_STALE:
+                return at, _at(row[0])
+    return ctx.since, ctx.since
+
+
+def _read_since(ctx: Context) -> datetime:
+    """When GitHub was read for the message before: what happened later that Sunday is news."""
+    if ctx.weekly:
+        before = _first(
+            ctx.conn,
+            "SELECT MAX(created_at) FROM health_days WHERE created_at <= ?"
+            " AND json_type(vitals, '$.github') = 'object'",
+            _stamp(ctx.since),
+        )
+        return before or ctx.since
+    return ctx.since
+
+
+def _reruns(ctx: Context) -> int:
+    """Runs on main in the window that passed only on a re-run. A reading looks back 48 hours, so
+    the week joins its daily rows."""
+    readings = [ctx.readings.github]
+    if ctx.weekly:
+        readings += [
+            json.loads(stored)
+            for (stored,) in ctx.conn.execute(
+                "SELECT json_extract(vitals, '$.github') FROM health_days"
+                " WHERE created_at > ? AND created_at <= ?",
+                (_stamp(ctx.since), _stamp(ctx.now)),
+            )
+            if stored is not None
+        ]
+    runs = {run["id"]: run["at"] for reading in readings if reading for run in reading["reruns"]}
+    since = _read_since(ctx)
+    return sum(since < _at(at) <= ctx.now for at in runs.values())
+
+
+def _github(ctx: Context) -> list[Finding]:
+    if not ctx.readings.github_tried:
+        return []
+    found: list[Finding] = []
+    reading = ctx.readings.github
+    if reading is not None:
+        found += [Finding("github", "main_red", ACTION, None, {"name": n}) for n in reading["red"]]
+    if n := _reruns(ctx):
+        found.append(Finding("github", "main_rerun", RECOVERED, None, {"n": n}))
+    if reading is None:
+        return [*found, Finding("github", "github_unread", RECOVERED, None, {})]
+    old = [
+        (_at(issue["created_at"]), int(issue["issue"]))
+        for issue in reading["open"]
+        if ctx.now - _at(issue["created_at"]) > BUG_OLD
+    ]
+    if old:
+        opened, number = min(old)
+        params: dict[str, object] = {
+            "n": len(old),
+            "issue": number,
+            "days": (ctx.now - opened) // DAY,
+        }
+        found.append(Finding("github", "bug_old", ACTION, None, params))
+    ran = reading["hardening_at"]
+    if ran is None or ctx.now - _at(ran) > HARDENING_OLD:
+        days = None if ran is None else (ctx.now - _at(ran)) // DAY
+        found.append(Finding("github", "hardening_old", ACTION, None, {"days": days}))
     return found
 
 
@@ -697,6 +837,8 @@ CHECKS: dict[str, Callable[[Context], list[Finding]]] = {
     "settings": _settings,
     "clock": _clock,
     "errors": _errors,
+    "regressions": _regressions,
+    "github": _github,
     "dates": _dates,
     "days": _days,
     "alerts": _alerts,
@@ -729,7 +871,7 @@ def evaluate(db_path: Path, now: datetime, since: datetime) -> list[Finding]:
     """Every check's findings for `(since, now]`. Reads only."""
     path = Path(db_path)
     with closing(_connect(path)) as conn:
-        return _run_checks(Context(conn, path, now, since, _read(path)))
+        return _run_checks(Context(conn, path, now, since, _stored(conn, _read(path), now)))
 
 
 def verdict(findings: Sequence[Finding]) -> str:
@@ -758,7 +900,8 @@ def _backups_7d(ctx: Context) -> tuple[int, int]:
 
 def _vitals(ctx: Context) -> dict[str, object]:
     good, due = _backups_7d(ctx)
-    return {
+    read = {"github": ctx.readings.github} if ctx.readings.github_tried else {}
+    return read | {
         "memory_free_mb": ctx.readings.memory_free_mb,
         "memory_min_mb": ctx.readings.memory_min_mb,
         "disk_pct": ctx.readings.disk_pct,
@@ -775,7 +918,11 @@ def _run_day(db_path: Path, now: datetime) -> bool:
     with closing(_connect(db_path)) as conn:
         if conn.execute("SELECT 1 FROM health_days WHERE date = ?", (today,)).fetchone():
             return False
-        ctx = Context(conn, db_path, now, now - DAY, _read(db_path))
+    readings = _read(db_path)
+    if github.enabled():  # with no connection open: it can take up to 30 seconds
+        readings = replace(readings, github=_read_github(now), github_tried=True)
+    with closing(_connect(db_path)) as conn:
+        ctx = Context(conn, db_path, now, now - DAY, readings)
         findings = _run_checks(ctx)
         vitals = _vitals(ctx)
     with closing(db.connect(db_path)) as conn:
@@ -939,11 +1086,46 @@ _TEXTS: Mapping[str, Callable[[Mapping[str, object]], str]] = MappingProxyType(
         ),
         "error_new": lambda p: (
             f"{_count(p['n'], 'new kind of error is', 'new kinds of error are')} still happening. "
-            "Ask Claude to file the bugs."
+            "Tap its Draft issue button, or ask Claude to file it if there is none."
         ),
         "error_stopped": lambda p: (
             f"{_count(p['n'], 'new kind of error', 'new kinds of error')} came this week and "
             "stopped. Nothing to do unless it returns."
+        ),
+        "regression": lambda p: (
+            f"{_errors_of(p)} went from {p['before']} to {p['after']} in the day after release "
+            f"{p['release']}. Ask Claude to fix it or go back a release."
+        ),
+        "regression_over": lambda p: (
+            f"{_errors_of(p)} went from {p['before']} to {p['after']} in the day after release "
+            f"{p['release']}, then stopped. Nothing to do unless it returns."
+        ),
+        "bug_returned": lambda p: (
+            f"Bug {p['key']} came back in release {p['release']} after issue {p['issue']} was "
+            "closed. Reopen the issue, unless its fix isn't deployed yet."
+        ),
+        "main_red": lambda p: (
+            f"The newest {p['name']} run on main failed. Ask Claude to look at it on GitHub."
+        ),
+        "main_rerun": lambda p: (
+            f"{_count(p['n'], 'run', 'runs')} on main passed only on a second try. "
+            "Ask Claude about the flaky test if it repeats."
+        ),
+        "bug_old": lambda p: (
+            f"{_count(p['n'], 'bug is', 'bugs are')} open for over 30 days, the oldest is issue "
+            f"{p['issue']} at {p['days']} days. Decide: fix it, accept it or close it."
+        ),
+        "hardening_old": lambda p: (
+            (
+                "The monthly check of the GitHub settings has never run. "
+                if p["days"] is None
+                else f"The monthly check of the GitHub settings last ran {p['days']} days ago. "
+            )
+            + "Switch the hardening workflow on again under Actions."
+        ),
+        "github_unread": lambda p: (
+            "GitHub not read, so failed runs and open bugs are missing here. "
+            "Nothing to do unless it repeats."
         ),
         "date_due": lambda p: (
             f"{str(p['name']).replace('_', ' ')} is due on {p['date']}. "
@@ -968,6 +1150,10 @@ CODES = tuple(_TEXTS)
 def _job(p: Mapping[str, object]) -> str:
     words = _JOB_WORDS.get(str(p["job"]), f"job {p['job']}")
     return words[0].upper() + words[1:]
+
+
+def _errors_of(p: Mapping[str, object]) -> str:
+    return "All errors together" if p["key"] is None else f"Error {p['key']}"
 
 
 def text(finding: Finding) -> str:
@@ -1018,8 +1204,22 @@ def _finding_lines(findings: Sequence[Finding], shown: int) -> list[str]:
     return lines
 
 
-def _closing_lines(ctx: Context) -> list[str]:
+def _open_bugs(ctx: Context) -> str:
+    """The last part of the Bugs line, with its comma."""
+    if not ctx.readings.github_tried:
+        return ""
+    if ctx.readings.github is None:
+        return ", GitHub not read"
+    opened = [_at(issue["created_at"]) for issue in ctx.readings.github["open"]]
+    if not opened:
+        return ", 0 open"
+    days = f"{(ctx.now - min(opened)) // DAY} days"
+    return f", {len(opened)} open, the oldest {days}"
+
+
+def _closing_lines(ctx: Context, findings: Sequence[Finding]) -> list[str]:
     new, still = _new_errors(ctx)
+    worse = sum(f.check == "regressions" and f.code != "check_failed" for f in findings)
     lowest = _memory_lowest(ctx)
     memory = "memory not read" if lowest is None else f"{lowest} MB memory free at the lowest"
     pct = ctx.readings.disk_pct
@@ -1027,7 +1227,7 @@ def _closing_lines(ctx: Context) -> list[str]:
     good, due = _backups_7d(ctx)
     crashes = errors.crashes_since(ctx.conn, ctx.now - WEEK)
     return [
-        f"Bugs: {new} new, {still} still happening.",
+        f"Bugs: {new} new, {still} still happening, {worse} regressions{_open_bugs(ctx)}.",
         f"Vitals: {crashes} crashes, {memory}, backups {good} of {due}, {disk}.",
     ]
 
@@ -1036,16 +1236,24 @@ def weekly_section(db_path: Path, slot: datetime, now: datetime) -> str:
     """The Health section under the Sunday cost line, checked at `now` (11.6)."""
     path = Path(db_path)
     with closing(_connect(path)) as conn:
-        ctx = Context(conn, path, now, now - WEEK, _read(path))
+        ctx = Context(conn, path, now, now - WEEK, _stored(conn, _read(path), now))
         found = _run_checks(ctx)
         head = [_headline(found), _day_words(ctx, slot)]
         if not found:
             return "\n".join(head)
         ordered = sorted(found, key=lambda f: f.level != ACTION)  # stable: action first
-        closing_lines = _closing_lines(ctx)
+        closing_lines = _closing_lines(ctx, found)
     shown = len(ordered)
     while True:
         section = "\n".join([*head, *_finding_lines(ordered, shown), *closing_lines])
         if len(section) <= MESSAGE_MAX - COST_LINE_ROOM or shown == 0:
             return section
         shown -= 1
+
+
+def draft_links(db_path: Path, now: datetime) -> tuple[list[bugs.Draft], int]:
+    """The Draft issue links for this Sunday message, and how many didn't fit (11.7)."""
+    with closing(_connect(Path(db_path))) as conn:
+        reading = _stored(conn, Readings(None, None, None, None, None), now).github
+        found = bugs.drafts(conn, reading, now)
+    return found[:DRAFTS_MAX], max(0, len(found) - DRAFTS_MAX)

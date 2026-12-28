@@ -41,6 +41,10 @@ Not checked here: that each finding text really ends with the first thing to do 
 can judge it; the runbook test asks for a line with two parts), and the real `/proc/meminfo` and
 disk readings beyond their type.
 
+Changed by M4 on purpose (tech-design 11.7): the two checks `regressions` and `github` in the
+order, the `Bugs:` line's third part (no GitHub part here, since these tests aren't on Fly), and
+`send_links` on the fake client.
+
 Every Telegram and model call goes to a fake; no network. All data is synthetic.
 """
 
@@ -108,7 +112,7 @@ CODES = (
 NEW_ALERTS = ("kitchen_never", "kitchen_failing", "bot_failing", "no_backup")
 CHECK_ORDER = (
     "jobs messages kitchen answers use bills model spend stuck backups memory disk media"
-    " settings clock errors dates days alerts"
+    " settings clock errors regressions github dates days alerts"
 ).split()
 
 
@@ -146,9 +150,15 @@ class AnyNumber:
 @dataclass
 class FakeTelegram:
     sends: list[tuple[int, str]] = field(default_factory=list)
+    links: list[tuple[str, str]] = field(default_factory=list)
 
     async def send_message(self, chat_id: int, text: str) -> None:
         self.sends.append((chat_id, text))
+
+    async def send_links(self, chat_id: int, text: str, links: Any) -> None:
+        """M4 (tech-design 8.1): the text with one (label, url) button per row."""
+        self.sends.append((chat_id, text))
+        self.links += [(label, url) for label, url in links]
 
 
 # --------------------------------------------------------------------------- the world
@@ -541,6 +551,7 @@ class World:
         assert sent == 1 and [c for c, _ in client.sends] == [K_CHAT], (
             f"M3.3: one message, to the admin only; got {client.sends}"
         )
+        self.links = client.links  # the draft-issue buttons (M4)
         return client.sends[0][1]
 
     def cost_text(self, slot: datetime = SLOT) -> str:
@@ -675,6 +686,7 @@ def test_M3_1_a_run_that_could_not_be_stored_is_tried_again(make: Make) -> None:
     )
     w.run_ddl("DROP TRIGGER m3_full")
     w.fill(NOW, ist(14, 3, 45))
+    w.sql("DELETE FROM health_days WHERE date = '2027-01-14'")  # the fill's own row
     w.alert_job(ist(14, 3, 45))
     assert w.day_row()["verdict"] == "ok"
 
@@ -752,6 +764,7 @@ def test_M3_1_nothing_stored_or_sent_holds_household_text_or_ids(make: Make) -> 
         assert code in stored
     for private in (MARKER, str(K_CHAT), str(W_CHAT), str(W_USER)):
         assert private not in stored and private not in message
+        assert private not in json.dumps(w.links)
 
 
 # =========================================================================== M3.2 each check
@@ -1621,7 +1634,7 @@ def test_M3_3_a_bad_week_lists_action_recovered_bugs_and_vitals(make: Make) -> N
         *text[ACT],
         "Recovered:",
         *text[REC],
-        "Bugs: 2 new, 1 still happening.",
+        "Bugs: 2 new, 1 still happening, 0 regressions.",
         "Vitals: 1 crashes, 62 MB memory free at the lowest, backups 6 of 7, disk 91%.",
     ]
 
@@ -1633,7 +1646,7 @@ def test_M3_3_headings_only_with_their_lines_and_unread_vitals(make: Make) -> No
     w.slot("alerts", ist(15, 12), "missed")
     lines = w.section()
     assert "Needs action:" not in lines and "Recovered:" in lines
-    assert "Bugs: 0 new, 0 still happening." in lines
+    assert "Bugs: 0 new, 0 still happening, 0 regressions." in lines
     assert "memory not read" in lines[-1] and "disk not read" in lines[-1]
 
 

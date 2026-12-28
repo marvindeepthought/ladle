@@ -135,6 +135,11 @@ class FakeTelegram:
             raise RuntimeError(f"synthetic telegram failure {LEAK_MARKER}")
         self.sends.append((chat_id, text))
 
+    async def send_links(self, chat_id: int, text: str, links: Any) -> None:
+        """M4 (7.3, 11.7): the same message with draft-issue buttons, sent when there are new
+        bugs; a failed send in a test is one. It fails and is recorded as `send_message` is."""
+        await self.send_message(chat_id, text)
+
     async def answer_callback(self, callback_id: str) -> None:
         raise AssertionError("B7: the cost line must not answer callbacks")
 
