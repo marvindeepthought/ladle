@@ -220,7 +220,8 @@ def _stored(conn: sqlite3.Connection, readings: Readings, now: datetime) -> Read
 
 
 def _with_github(conn: sqlite3.Connection, readings: Readings, now: datetime) -> Readings:
-    return _guarded("stored GitHub reading", lambda: _stored(conn, readings, now), readings)
+    unread = replace(readings, github_tried=github.enabled())
+    return _guarded("stored GitHub reading", lambda: _stored(conn, readings, now), unread)
 
 
 # --------------------------------------------------------------------------- helpers

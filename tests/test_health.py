@@ -218,3 +218,24 @@ def test_an_unreadable_crash_count_is_no_crash_loop(
     conn.commit()
     assert health.crash_loop(path, NOW), "a crash at the due time itself counts"
     assert not health.crash_loop(path, NOW + timedelta(seconds=1))
+
+
+def test_github_parts_that_cannot_be_read_say_so(
+    path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def broken(*args: object) -> str:
+        raise RuntimeError
+
+    monkeypatch.setenv("FLY_APP_NAME", "test")
+    monkeypatch.setattr(health, "_stored", broken)
+    assert "github_unread" in _codes(path)
+    assert "GitHub not read." in health.weekly_section(path, NOW, NOW)
+
+    monkeypatch.undo()
+    monkeypatch.setitem(
+        health.CHECKS,
+        "use",
+        lambda ctx: [health.Finding("use", "bill_missed", "recovered", None, {})],
+    )
+    monkeypatch.setattr(health, "_open_bugs", broken)
+    assert "0 regressions, GitHub not read." in health.weekly_section(path, NOW, NOW)
