@@ -14,7 +14,8 @@ imply (tech-design 1, 2, 3, 8, 11) and the test author states it here:
                   file and applies every pending migration from `migrations/`
                   (`001_init.sql` ..., tech-design 2), so a fresh volume works (A4).
                   Migrations are forward-only (tech-design 11); applying them again to an
-                  up-to-date database changes nothing.
+                  up-to-date database changes nothing. Each start does record itself:
+                  one new row in `boots` (tech-design 11.4).
     GET /healthz  no auth; 200 on the empty app (tech-design 8).
     fly.toml      at the repo root: region `sin` (tech-design 3); one machine that never
                   auto-stops and deploys with strategy `immediate` (tech-design 1); a volume
@@ -147,6 +148,11 @@ def test_F1_migrations_apply_twice_idempotently(
 
     assert schema_2 == schema_1, "F1: the second migration run changed the schema"
     assert _user_version(db_path) == version_1, "F1: the second run changed PRAGMA user_version"
+    # The start itself, not a migration, adds one row to `boots` (tech-design 11.4). Only that
+    # one new row is allowed: the earlier rows stay as they were, like every other table.
+    boots_1, boots_2 = rows_1.pop("boots"), rows_2.pop("boots")
+    assert [r for r in boots_2 if r in boots_1] == boots_1, "F1: the second run changed `boots`"
+    assert len(boots_2) == len(boots_1) + 1, "F1: the second start must add one `boots` row"
     assert rows_2 == rows_1, (
         "F1: the second migration run changed stored rows (re-recorded or reset): "
         f"{sorted(t for t in set(rows_1) | set(rows_2) if rows_1.get(t) != rows_2.get(t))}"

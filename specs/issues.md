@@ -128,6 +128,16 @@ Every criterion in the issue is a test in `acceptance/`, written by the test aut
 | --- | --- | --- | --- | --- |
 | 🆕 B16 | Guide reply and help: out-of-scope and unclear replies say what the bot can't do, show up to 4 example asks fitted to the message and offer to keep it as a note; `/help` shows the same examples (tech-design 8.10) | B14, B15; test author rewrites the B10 (third turn) and B4 (`/help`) asserts that pin the old texts (tech-design 8.10) | B2, B3, B4, B9, L1 | code only (no prompt or schema change; week-1 lines carry the help and out-of-scope cases, 8.10 Eval) |
 
+## 🆕 Wave 7: monitoring (approved 27 Dec, decision card; labelled `ready` on it)
+
+| ID | Title | Acceptance | Depends | Eval |
+| --- | --- | --- | --- | --- |
+| 🆕 M2 | Error store (#135) | M2.1 to M2.8 in the issue; tech-design 11.4; migration 009, to main alone | L1 | code only |
+| 🆕 M1 | Outside heartbeat (#136) | M1.1 to M1.4 in the issue; new public route, to main alone | M2 | code only |
+| 🆕 M3 | Daily checks and weekly Health section (#137) | M3.1 to M3.6 in the issue | M2 | code only |
+| 🆕 M4 | Bug stream (#138) | M4.1 to M4.4 in the issue | M3 | code only |
+| 🆕 M5 | Report a problem (#139) | M5.1 to M5.3 in the issue; prd 8.1 change | M2, M4 | code only |
+
 ## Dropped for v1 (decisions.md, 9 Dec)
 
 H2 risk-label rule, H3 merge enforcer, H4 daily digest, H5 direct-push alert, H6 rollback rehearsal: they only switch on auto-merge, which would end at go-live anyway (decisions.md, 8 Dec), and the ruleset already blocks direct pushes. H10 takes over the monthly hardening check. Dropping them changes gates.md.
