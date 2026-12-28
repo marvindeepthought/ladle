@@ -45,6 +45,7 @@ CATCH_UP = (time(7, 0), time(22, 0))
 
 RUN_KIND = "cost_weekly"
 CHECK_EVERY_S = 300
+LINKS_FAILED = "The Draft issue links failed. Ask Claude to file the new bugs."
 HEALTH_FAILED = "Health: not checked, the checks failed. Send /admin."
 
 # Purpose groups, in line order (cost-estimate.md, Tracking cost item 2). A purpose in no
@@ -196,16 +197,21 @@ def _health_section(db_path: Path, slot: datetime, now: datetime) -> str:
         return HEALTH_FAILED
 
 
-def _draft_links(db_path: Path, now: datetime) -> tuple[list[tuple[str, str]], int]:
-    """The (label, url) of each Draft issue button (11.7), and how many bugs got none."""
+def _draft_links(db_path: Path, now: datetime) -> tuple[list[tuple[str, str]], str]:
+    """The (label, url) of each Draft issue button (11.7), and a line on bugs that got none."""
     try:
         from app import health
 
         links, more = health.draft_links(db_path, now)
-        return [(link.label, link.url) for link in links], more
+        line = ""
+        if more == 1:
+            line = "1 more new bug has no link. Ask Claude to file it."
+        elif more:
+            line = f"{more} more new bugs have no link. Ask Claude to file them."
+        return [(link.label, link.url) for link in links], line
     except Exception as exc:  # noqa: BLE001 (log by type only; the message goes out without them)
         log.warning("draft links failed: %s", type(exc).__name__)
-        return [], 0
+        return [], LINKS_FAILED
 
 
 async def send_due(db_path: Path, client: TelegramClient, users: Mapping[int, BotUser]) -> int:
@@ -228,14 +234,14 @@ async def send_due(db_path: Path, client: TelegramClient, users: Mapping[int, Bo
     # Errors wait in memory for up to 30 seconds; one from before `now` must be in this message,
     # because the next one only links bugs first seen after it.
     await asyncio.to_thread(errors.flush, path)
-    section, more = HEALTH_FAILED, 0
+    section, without = HEALTH_FAILED, ""
     links: list[tuple[str, str]] = []
     if not await asyncio.to_thread(_crash_loop, path, slot):
         section = await asyncio.to_thread(_health_section, path, slot, now)
-        links, more = await asyncio.to_thread(_draft_links, path, now)
+        links, without = await asyncio.to_thread(_draft_links, path, now)
     text = f"{line}\n\n{section}"
-    if more:
-        text += f"\n{more} more new bugs have no link. Ask Claude to file them."
+    if without:
+        text += f"\n{without}"
 
     results: list[tuple[BotUser, bool]] = []
     for user in targets:

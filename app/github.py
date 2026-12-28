@@ -32,7 +32,7 @@ _HEADERS = {
 SOCKET_TIMEOUT_S = 5.0
 FETCH_MAX_S = 10.0
 READ_MAX_S = 30.0  # the whole read; the alert job waits for it
-MAX_BYTES = 3_000_000
+MAX_BYTES = 1_000_000  # parsing takes several times this, on a 256 MB machine
 CHUNK = 65_536
 
 RERUNS_MAX = 5
@@ -42,11 +42,12 @@ RED = frozenset({"failure", "timed_out", "startup_failure"})
 ACCEPTED = "not_planned"
 DUPLICATE = "duplicate"  # says nothing about the bug itself: its other issue does
 _WORKFLOW = re.compile(r"[a-z0-9-]{1,40}")
+_CODE = re.compile(r"[A-Za-z_]{1,60}|http_[0-9]{3}")
 _KEY = re.compile(r"Bug ([0-9a-f]{8})\b")
 
 
 class GitHubError(Exception):
-    """GitHub didn't answer with 200 and JSON."""
+    """GitHub didn't answer with 200 and JSON. Its text is a short code, never from the answer."""
 
 
 def enabled() -> bool:
@@ -64,12 +65,14 @@ def fetch(path: str) -> object:
         conn.request("GET", path, headers=_HEADERS)
         response = conn.getresponse()
         if response.status != 200:  # a redirect is not followed either
-            raise GitHubError(f"status {response.status}")
+            raise GitHubError(f"http_{response.status}")
         body = bytearray()
         while chunk := response.read1(CHUNK):
             body += chunk
-            if len(body) > MAX_BYTES or time.monotonic() > stop:
-                raise GitHubError("answer too big or too slow")
+            if len(body) > MAX_BYTES:
+                raise GitHubError("too_big")
+            if time.monotonic() > stop:
+                raise GitHubError("too_slow")
         parsed: object = json.loads(body)
         return parsed
     except (OSError, http.client.HTTPException, ValueError) as exc:
@@ -110,7 +113,7 @@ def _read(now: datetime) -> dict[str, Any]:
 
     def get(path: str) -> Any:
         if time.monotonic() > stop:
-            raise GitHubError("too slow")
+            raise GitHubError("too_slow")
         return fetch(_ROOT + path)
 
     def runs_at(path: str) -> list[dict[str, Any]]:
@@ -159,11 +162,13 @@ def _read(now: datetime) -> dict[str, Any]:
     }
 
 
-def read(now: datetime) -> dict[str, Any] | None:
-    """Today's reading, or None when any part of it failed. Never raises."""
+def read(now: datetime) -> tuple[dict[str, Any] | None, str | None]:
+    """Today's reading, or None and a code for why some part of it failed. Never raises."""
     try:
-        return _read(now)
+        return _read(now), None
     except Exception as exc:  # noqa: BLE001 (the weekly message says "GitHub not read")
+        code = str(exc) if type(exc) is GitHubError and _CODE.fullmatch(str(exc)) else None
+        code = code or type(exc).__name__
         # Info, not warning: a warning here would be stored as one of Ladle's own bugs (11.4).
-        log.info("GitHub not read: %s", type(exc).__name__)
-        return None
+        log.info("GitHub not read: %s", code)
+        return None, code

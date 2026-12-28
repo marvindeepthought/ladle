@@ -239,3 +239,16 @@ def test_github_parts_that_cannot_be_read_say_so(
     )
     monkeypatch.setattr(health, "_open_bugs", broken)
     assert "0 regressions, GitHub not read." in health.weekly_section(path, NOW, NOW)
+
+
+def test_a_github_read_that_raises_does_not_cost_the_row(
+    path: Path, conn: sqlite3.Connection, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def broken(now: datetime) -> None:
+        raise RuntimeError
+
+    monkeypatch.setenv("FLY_APP_NAME", "test")
+    monkeypatch.setattr(health, "_read_github", broken)
+    assert health._run_day(path, NOW)
+    vitals = json.loads(conn.execute("SELECT vitals FROM health_days").fetchone()[0])
+    assert vitals["github"] is None and vitals["disk_pct"] is not None
