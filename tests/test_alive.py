@@ -76,7 +76,9 @@ def test_reached_at_is_kept_when_a_later_poll_fails(tmp_path: Path) -> None:
     assert poller.reached_at == NOW
 
 
-def test_an_unexpected_failure_says_down(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_an_unexpected_failure_says_down(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
     monkeypatch.setenv(db.DB_ENV, str(tmp_path / "ladle.db"))
 
     def broken(*args: object, **kwargs: object) -> list[str]:
@@ -86,4 +88,5 @@ def test_an_unexpected_failure_says_down(tmp_path: Path, monkeypatch: pytest.Mon
     with TestClient(app) as client:
         response = client.get("/alive")
         assert (response.status_code, response.text) == (503, "down")
+        assert "check_failed: ValueError" in caplog.text and "private" not in caplog.text
         assert client.post("/alive").status_code == 405

@@ -425,7 +425,7 @@ def _read_only(path: Path) -> sqlite3.Connection:
 
 @app.get("/healthz", response_class=PlainTextResponse)
 def healthz(request: Request) -> Response:
-    """Health for the uptime checker and Fly (tech-design 11.3); fixed text, no auth.
+    """Kitchen and app health, and Fly's probe (tech-design 11.3); fixed text, no auth.
 
     Fly's probe gets 200 while the process answers. Anyone else gets 503 while the kitchen is
     offline (alerts.kitchen_offline), or when the database can't be read.
@@ -462,8 +462,9 @@ def alive_page(request: Request) -> Response:
         finally:
             conn.close()
     except Exception as exc:  # noqa: BLE001 (any failure here is "down"; logged by type only)
-        log.warning("alive: database (%s)", type(exc).__name__)
-        codes = ["database"]
+        unreadable = isinstance(exc, sqlite3.Error | OSError)
+        codes = ["database" if unreadable else "check_failed"]
+        log.warning("alive: down (%s: %s)", codes[0], type(exc).__name__)
     else:
         if codes:
             log.warning("alive: down (%s)", ", ".join(codes))

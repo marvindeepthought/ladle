@@ -315,7 +315,7 @@ Alerts go to Kirushanth as a bot message, once when raised and once when cleared
 ## 11. Open items and guesses for review
 
 1. Told-the-cook question: is one daily yes or no from the second household member acceptable as the success signal? [recommend yes; it is the only direct measure]
-2. External uptime checker for kitchen-offline and app-down (new service). Approved by Kirushanth, 7 Dec (free tier); the account is made at Gate D.
+2. External uptime checker (new service). Approved by Kirushanth, 7 Dec (free tier). 🆕 It is UptimeRobot on `/alive`, which fails only when the alert path is down (decisions.md 27 Dec; tech-design 11.5); he makes the account once `/alive` is live.
 3. Slot switch at 3 PM. Set by Kirushanth, 7 Dec.
 4. Repeat gap of 3 cook days by default; short-gap mains (sambar: alternate days, side must differ) per your comment. Only sambar for now (Kirushanth, 7 Dec); others can be added to the catalog any time, no code change.
 5. Plan shape: one main plus up to 2 sides per slot. Confirmed by Kirushanth, 7 Dec.

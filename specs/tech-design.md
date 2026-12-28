@@ -916,6 +916,7 @@ prd 9 and acceptance A6. `GET /healthz` stays a `public` route (section 9): no a
 | `crashes` | `errors.crashes_since` the last hour is under 3 |
 | `database` | the database can be read. It is opened read only, so a missing file stays missing (11.1) |
 
+  Any other failure inside the check also answers `down`, logged as `check_failed` with the error's type.
 - **Interface.**
   - `alive.failing(conn, now, *, started_at, telegram_at) -> list[str]`: the codes that fail, in the table's order, without `database`; `[]` when up. `now` and `started_at` are aware datetimes, `telegram_at` one or None. Read only.
   - `alerts.oldest_unsent(conn) -> datetime | None`: when the longest-waiting unsent raise or clear began to wait. It shares `send_pending`'s own query, so the two never disagree.
@@ -979,7 +980,7 @@ prd 9 and acceptance A6. `GET /healthz` stays a `public` route (section 9): no a
 1. TTS provider → recommend Sarvam Bulbul v3; decided by the week-1 voice test (by 12 Dec). Doesn't block Gate B: `tts.py` takes a provider setting.
 2. Fly region → recommend `sin`.
 3. Backup bucket → recommend Tigris on Fly (same account). Decided 10 Dec: Tigris (decisions.md).
-4. Uptime checker → recommend a free external one for `/healthz`.
+4. Uptime checker → 🆕 settled 27 Dec: UptimeRobot, free, on `/alive` (11.5).
 5. Plan shape (one dish, or main plus sides) → closes at the catalog session; the schema supports both (`meals.position`), so it doesn't block.
 6. Harness weight (playbook stages 9 to 12) → full loop for the first PR; acceptance guard and cost wrapper as wave-1 issues; risk-tiered merges after that.
 10. Capture tool: computer use (locked 3 Dec) or the browser-use toolset (`browser_toolset_20260801`, Sonnet 5.5 supported per platform.claude.com browser-use docs, fetched 7 Dec). Kirushanth: check both for accuracy before finalising. Bake-off before the capture build: same accounts, same 2 weeks of orders, each tool run 3 times; compare orders found vs on the page, item lines matching the invoice (name, qty, price), steps, cost per run, and runs that stall. Pick the one with higher line accuracy; cost breaks a tie. Both run in our own Playwright browser with the saved per-account profiles and the same URL allow-list.
