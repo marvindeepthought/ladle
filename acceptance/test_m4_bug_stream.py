@@ -722,6 +722,37 @@ def test_M4_2_a_bug_that_returns_after_its_issue_was_closed(
     )
 
 
+LAST_READ = ist(10, 3, 30, 20)  # the reading last Sunday's message used
+LAST_SLOT = SLOT - WEEK
+
+# (closed, seen) on the Sunday of the last message -> is it back in this one?
+GAP = {
+    "closed_and_seen_after_the_reading": (ist(10, 12), ist(10, 15), True),
+    "closed_before_the_reading": (ist(10, 2), ist(10, 15), False),  # that message knew
+    "seen_before_it_was_closed": (ist(10, 15), ist(10, 12), False),
+}
+
+
+@pytest.mark.parametrize("name", list(GAP))
+def test_M4_2_a_bug_back_between_the_last_reading_and_its_message_is_not_lost(
+    make: Make, name: str
+) -> None:
+    closed, seen, back = GAP[name]
+    w = make(SLOT)
+    key = w.sig("alpha", (ist(5, 9), "local", 1), (seen, "r2", 1))
+    read = reading(SLOT, closed=[closed_issue(7, key, closed)])
+    now, since, read_since = (t.astimezone(UTC) for t in (SLOT, LAST_SLOT, LAST_READ))
+    with w.conn() as conn:
+        found = w.bugs.returned(conn, read, now, since, read_since=read_since)
+        assert [(r.key, r.issue, r.release) for r in found] == ([(key, 7, "r2")] if back else [])
+        assert w.bugs.returned(conn, read, now, since) == [], "M4.2: only with read_since"
+    w.store_reading(reading(LAST_SLOT), "2027-01-10")
+    w.store_reading(read)
+    assert w.of("regressions", WEEK) == (
+        [("bug_returned", ACT, GLITCH, {"key": key, "issue": 7, "release": "r2"})] if back else []
+    )
+
+
 # =========================================================================== M4.3 draft links
 
 
@@ -845,6 +876,18 @@ def test_M4_3_before_any_sunday_message_every_bug_is_new(make: Make) -> None:
     w.must("DELETE FROM runs WHERE kind = 'cost_weekly'")
     key = w.sig("alpha", (ist(5, 9), "local", 1))
     assert [d.key for d in _links(w)[0]] == [key]
+
+
+def test_M4_3_an_error_from_just_before_the_message_gets_its_link(make: Make) -> None:
+    w = make(SLOT)
+    w.store_reading(reading(SLOT))
+    with w.clock.frozen(SLOT - timedelta(seconds=5)):
+        w.errors.capture(M3.M3Failure(), "app.zz")  # not flushed: still in memory
+    assert w.stream() == []
+    text = w.sunday()
+    (bug,) = w.stream()
+    assert [label for label, _ in w.links] == [f"Draft issue {bug.key}"]
+    assert "Bugs: 1 new, " in text
 
 
 def test_M4_3_at_most_8_links_and_the_message_says_how_many_are_left(make: Make) -> None:
@@ -1041,6 +1084,29 @@ def test_M4_4_red_is_the_newest_finished_run_of_each_workflow(make: Make) -> Non
     assert MARKER not in json.dumps(read), "M4.4: no text is kept"
 
 
+@pytest.mark.parametrize(
+    ("conclusion", "listed", "want"),
+    [
+        ("failure", None, ["hardening"]),  # not among the 30
+        ("failure", "success", ["hardening"]),
+        ("success", "failure", []),  # fixed since
+        ("cancelled", "failure", ["hardening"]),  # passed over
+        ("cancelled", None, []),
+    ],
+)
+def test_M4_4_the_last_hardening_run_counts_with_the_30(
+    make: Make, conclusion: str, listed: str | None, want: list[str]
+) -> None:
+    w = make()
+    newest = run("hardening", 60, conclusion, at=NOW - DAY, event="schedule")
+    w.gh.hardening = [newest]
+    if listed:  # the 30 are the newest, so they hold the newest one too
+        older = run("hardening", 3, listed, at=NOW - 2 * DAY, event="workflow_dispatch")
+        w.gh.runs += [newest, older]
+    read = _read(w)
+    assert read is not None and read["red"] == want
+
+
 def test_M4_4_reruns_are_runs_that_passed_after_a_failed_attempt(make: Make) -> None:
     w = make()
     fresh, edge = NOW - 5 * HOUR, NOW - 48 * HOUR
@@ -1092,7 +1158,8 @@ def test_M4_4_bug_issues_keep_only_numbers_times_and_keys(make: Make) -> None:
     w.gh.closed = [
         issue(21, f"Bug {b}: x", created=day[8], closed=day[1], reason="completed"),
         issue(22, f"Bug {a}: x", created=day[8], closed=day[2], reason="not_planned"),
-        issue(23, f"Bug {a}: x", created=day[8], closed=day[3], reason="duplicate"),
+        issue(23, f"Bug {a}: x", created=day[8], closed=day[3], reason="duplicate"),  # left out
+        issue(26, f"Bug {b}: x", created=day[8], closed=day[0], reason="duplicate"),  # the newest
         issue(24, "no key", created=day[8], closed=day[3], reason="completed"),
         issue(25, f"Bug {b}: x", created=day[8], closed=day[3], pull=True),
     ]
@@ -1112,7 +1179,6 @@ def test_M4_4_bug_issues_keep_only_numbers_times_and_keys(make: Make) -> None:
             "closed": [
                 closed_issue(21, b, day[1]),
                 closed_issue(22, a, day[2], accepted=True),
-                closed_issue(23, a, day[3], accepted=True),
             ],
             "hardening_at": None,
         }
@@ -1282,6 +1348,16 @@ def _two_days_of_reruns(w: World) -> None:
     first, second = _rerun(1, ist(11, 12)), _rerun(2, ist(12, 1))
     w.store_reading(reading(reruns=[first, second]), "2027-01-12")
     w.store_reading(reading(reruns=[second, _rerun(3, ist(13, 1))]), "2027-01-13")
+
+
+def test_M4_4_a_rerun_later_on_the_sunday_before_is_in_the_next_message(make: Make) -> None:
+    w = make(SLOT)
+    known, late = _rerun(1, ist(10, 2)), _rerun(2, ist(10, 12))
+    w.store_reading(reading(LAST_SLOT, reruns=[known]), "2027-01-10")  # last message's reading
+    w.store_reading(reading(SLOT, reruns=[known, late]), "2027-01-11")
+    w.store_reading(reading(SLOT, reruns=[late, _rerun(3, ist(11, 12))]), "2027-01-12")
+    w.store_reading(reading(SLOT))
+    assert w.of("github", WEEK) == [("main_rerun", REC, None, {"n": 2})]
 
 
 OPEN_LONG = [
