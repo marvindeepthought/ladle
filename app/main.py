@@ -23,8 +23,9 @@ import logging
 import os
 import secrets
 import sqlite3
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -40,6 +41,7 @@ from fastapi.responses import (
 from app import (
     __version__,
     alerts,
+    alive,
     backup,
     clock,
     cost_line,
@@ -115,6 +117,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     backup.restore_on_startup(path)
     db.migrate(path)
     app.state.db_path = path
+    app.state.started_at = clock.now()
     # Error store and restarts (M2, tech-design 11.4): before anything that can fail, so a start
     # that dies below counts as a crash at the next one.
     errors.install()
@@ -122,6 +125,8 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     stop = asyncio.Event()
     bot_tasks: list[asyncio.Task[None]] = []
     bot = _build_bot(path, stop, bot_tasks)
+    # Read by /alive on each request (M1, 11.5); None with no bot, or until it reaches Telegram.
+    app.state.telegram_at = bot.reached_at if bot is not None else lambda: None
     # The scheduler (A4, 6.10) runs whether or not the bot secrets are set; the bot starts only
     # once this copy holds the lease (on_lease), so a second copy runs neither.
     # Every job the schedule names must be registered here: app.main imports only some job
@@ -164,11 +169,13 @@ class _Bot:
         starters: list[Any],
         tasks: list[asyncio.Task[None]],
         drains: list[Any],
+        reached_at: Callable[[], datetime | None],
     ) -> None:
         self.client = client
         self.starters = starters
         self.tasks = tasks
         self.drains = drains
+        self.reached_at = reached_at
         self.started = False
 
     def start(self) -> None:
@@ -257,16 +264,17 @@ def _build_bot(path: Path, stop: asyncio.Event, tasks: list[asyncio.Task[None]])
         # Fallback notices for job runs, checked every 5 minutes (P5, tech-design 6.9).
         lambda: bot_notify.run_loop(path, client, users, stop),
     ]
-    return _Bot(client, starters, tasks, [bills.drain, plan_now.drain])
+    return _Bot(client, starters, tasks, [bills.drain, plan_now.drain], lambda: poller.reached_at)
 
 
 # Roles per route (tech-design 9, default deny), read on every request by
-# `enforce_route_roles`. "public" means no auth on purpose: only /healthz, which returns no
-# data (tech-design 8). "pairing" is GET /k/{secret}: the secret in the path is the
+# `enforce_route_roles`. "public" means no auth on purpose: only /healthz and /alive, which
+# return no data (tech-design 8). "pairing" is GET /k/{secret}: the secret in the path is the
 # credential. tests/test_main.py fails for a route missing here or whose roles don't match
 # its auth dependency.
 ROUTE_ROLES: dict[str, frozenset[str]] = {
     "/healthz": frozenset({"public"}),
+    "/alive": frozenset({"public"}),
     "/k/{secret}": frozenset({"pairing"}),
     "/kitchen": frozenset({"kitchen"}),
     "/kitchen/week.json": frozenset({"kitchen"}),
@@ -408,9 +416,16 @@ PROBE_HEADER = "X-Ladle-Probe"
 FLY_PROBE = "fly"  # sent by fly.toml's check: app-only answer (tech-design 11.3)
 
 
+def _read_only(path: Path) -> sqlite3.Connection:
+    """Read only: a missing file must stay missing (A3's restore refuses an existing one)."""
+    conn = sqlite3.connect(f"{Path(path).resolve().as_uri()}?mode=ro", uri=True)
+    conn.execute("PRAGMA busy_timeout = 5000")
+    return conn
+
+
 @app.get("/healthz", response_class=PlainTextResponse)
 def healthz(request: Request) -> Response:
-    """Health for the uptime checker and Fly (tech-design 11.3); fixed text, no auth.
+    """Kitchen and app health, and Fly's probe (tech-design 11.3); fixed text, no auth.
 
     Fly's probe gets 200 while the process answers. Anyone else gets 503 while the kitchen is
     offline (alerts.kitchen_offline), or when the database can't be read.
@@ -418,11 +433,8 @@ def healthz(request: Request) -> Response:
     if request.headers.get(PROBE_HEADER) == FLY_PROBE:
         return PlainTextResponse("ok")
     try:
-        # Read only: a missing file must stay missing (A3's restore refuses an existing one).
-        uri = f"{Path(request.app.state.db_path).resolve().as_uri()}?mode=ro"
-        conn = sqlite3.connect(uri, uri=True)
+        conn = _read_only(request.app.state.db_path)
         try:
-            conn.execute("PRAGMA busy_timeout = 5000")
             offline = alerts.kitchen_offline(conn, clock.now())
         finally:
             conn.close()
@@ -432,6 +444,34 @@ def healthz(request: Request) -> Response:
     if offline:
         return PlainTextResponse("kitchen offline", status_code=503)
     return PlainTextResponse("ok")
+
+
+@app.api_route("/alive", methods=["GET", "HEAD"], response_class=PlainTextResponse)
+def alive_page(request: Request) -> Response:
+    """For the outside checker (M1, tech-design 11.5): 503 when no alert could get out.
+
+    HEAD too, because some checkers send it. The body never says why; the host log does.
+    """
+    state = request.app.state
+    try:
+        conn = _read_only(state.db_path)
+        try:
+            codes = alive.failing(
+                conn, clock.now(), started_at=state.started_at, telegram_at=state.telegram_at()
+            )
+        finally:
+            conn.close()
+    except Exception as exc:  # noqa: BLE001 (any failure here is "down"; logged by type only)
+        unreadable = isinstance(exc, sqlite3.Error | OSError)
+        codes = ["database" if unreadable else "check_failed"]
+        log.warning("alive: down (%s: %s)", codes[0], type(exc).__name__)
+    else:
+        if codes:
+            log.warning("alive: down (%s)", ", ".join(codes))
+    headers = {"Cache-Control": "no-store"}
+    if codes:
+        return PlainTextResponse("down", status_code=503, headers=headers)
+    return PlainTextResponse("ok", headers=headers)
 
 
 @app.get("/k/{secret}")
