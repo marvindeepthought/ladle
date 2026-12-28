@@ -1050,7 +1050,7 @@ prd 9 and acceptance A6. `GET /healthz` stays a `public` route (section 9): no a
   - `release`: `errors.release()` (11.4), at most 64 characters of `A-Za-z0-9_.-`; any other character becomes `_`.
   - `last_actions`: the `action` codes of the newest `bot_message` events of both users, newest first, at most 5. This tap's own event is not in it (it is written after).
   - `kitchen_seen_at`: `server_ts` of the newest `heartbeat` event, null when there is none.
-  - `open_alerts`: the `kind` of each open alert (11.2), oldest first.
+  - `open_alerts`: the `kind` of each open alert (11.2), oldest first, lower case, at most 64 characters; any other character than `a-z0-9_:.-` becomes `_`.
 
   Codes, times and the release only: never what anyone typed, a dish, a name or a Telegram ID (prd 8.6).
 - **The reply** goes to the person who tapped, through `send_links`: `report.REPLY` ("Logged. To file it, tap Draft issue, add what went wrong and submit. The issue is public, so leave out names, dishes and bills.") with one button, `Draft issue`.

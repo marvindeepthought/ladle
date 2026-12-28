@@ -24,10 +24,16 @@ REPLY = (
 )
 LAST_ACTIONS = 5
 RELEASE_MAX = 64
+CODE_MAX = 64
 
 
 def is_tap(incoming: Incoming) -> bool:
     return incoming.user.admin and incoming.text.strip().casefold() == LABEL.casefold()
+
+
+def _code(kind: str) -> str:
+    """An alert kind as the event takes it, so that an odd one can't lose the report."""
+    return re.sub(r"[^a-z0-9_:.\-]", "_", kind.lower())[:CODE_MAX]
 
 
 class Reports:
@@ -56,7 +62,7 @@ class Reports:
                 (seen_at,) = conn.execute(
                     "SELECT MAX(server_ts) FROM events WHERE type = 'heartbeat'"
                 ).fetchone()
-                open_alerts = [alert.kind for alert in alerts.open_alerts(conn)]
+                open_alerts = [_code(alert.kind) for alert in alerts.open_alerts(conn)]
                 events.record(
                     conn,
                     {

@@ -236,3 +236,5 @@ Status: Locked 8 Dec 2026. Each entry is added in the PR that creates it. Format
 | 🆕 A problem report lists the bot actions of both users, and button taps such as Confirm aren't among them (M5) | The issue asks for the last bot actions; tap outcomes are in `bot_proposal` | A report misses the step that failed |
 | 🆕 Reports he doesn't file as an issue are only in the event store; the Sunday message doesn't count them (M5) | He pressed the button himself | He forgets one |
 | 🆕 If Telegram refuses the draft button, the reply comes without it (M5) | The report is stored and the refusal shows up as an error | It happens once |
+| 🆕 A report tapped within 2 minutes of another message makes `v_bot_understood` count that message as not understood, as slash commands already do (M5) | Changing a view needs a migration; one person taps, rarely | The measure is read for a decision |
+| 🆕 If the database can't store a report, the tap gets no answer (M5) | The error is stored or logged and counts toward `bot_failing`; nothing else in the bot works then either | It happens once |
