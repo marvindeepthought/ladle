@@ -159,6 +159,18 @@ class PTBClient:
             get_updates_request=HTTPXRequest(read_timeout=long_poll_timeout + 15),
         )
         self._ready = False
+        # M5 (tech-design 11.8): chat id -> the label of the one key that stays under that chat.
+        self.under_chat: dict[int, str] = {}
+
+    async def _send_plain(self, chat_id: int, text: str) -> None:
+        """Plain text; it brings the chat's key with it, as Telegram shows one only that way."""
+        label = self.under_chat.get(chat_id)
+        markup = (
+            None
+            if label is None
+            else telegram.ReplyKeyboardMarkup([[label]], resize_keyboard=True, is_persistent=True)
+        )
+        await self._bot.send_message(chat_id=chat_id, text=text, reply_markup=markup)
 
     async def _init(self) -> None:
         if not self._ready:
@@ -174,7 +186,7 @@ class PTBClient:
 
     async def send_message(self, chat_id: int, text: str) -> None:
         await self._init()
-        await self._bot.send_message(chat_id=chat_id, text=text)
+        await self._send_plain(chat_id, text)
 
     async def answer_callback(self, callback_id: str) -> None:
         await self._init()
@@ -200,7 +212,7 @@ class PTBClient:
         except telegram.error.BadRequest as exc:
             # Refused, so nothing was sent: a bad link must not cost him the message.
             log.warning("links refused, sending the text alone: %s", type(exc).__name__)
-            await self._bot.send_message(chat_id=chat_id, text=text)
+            await self._send_plain(chat_id, text)
 
     async def edit_message(self, chat_id: int, message_id: int, text: str) -> None:
         await self._init()

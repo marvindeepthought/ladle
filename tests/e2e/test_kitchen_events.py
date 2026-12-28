@@ -120,3 +120,4 @@ def test_client_error_stores_only_the_error_type_name(kitchen: Any) -> None:
     errors = _events(page, kitchen.server, "client_error", count=2)
     assert {e["message"] for e in errors} == {"TypeError", "error"}
     assert all(e["load_ms"] is None for e in errors)
+    assert all(e["line"] is None for e in errors)  # the browser gave none (M5)

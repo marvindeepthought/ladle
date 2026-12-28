@@ -61,6 +61,7 @@ from app.bot import plan_now as bot_plan_now
 from app.bot import poller as bot_poller
 from app.bot import proposals as bot_proposals
 from app.bot import replies as bot_replies
+from app.bot import report as bot_report
 from app.bot import swap as bot_swap
 from app.bot import telegram as bot_telegram
 from app.bot import told_cook as bot_told_cook
@@ -205,6 +206,8 @@ def _build_bot(path: Path, stop: asyncio.Event, tasks: list[asyncio.Task[None]])
         return None
     users = bot_poller.load_users(users_raw)
     client = bot_telegram.PTBClient(token)
+    # The Report a problem button stays under each admin's chat, nobody else's (M5, 11.8).
+    client.under_chat = {u.chat_id: bot_report.LABEL for u in users.values() if u.admin}
     # Intent (B2, tech-design 8.2) needs the model key; without it the first message gets the
     # "can't read messages" reply and slash commands still work (B4, 8.5).
     model = llm.LLM(path, llm.make_client()) if os.environ.get("ANTHROPIC_API_KEY") else None
@@ -241,6 +244,7 @@ def _build_bot(path: Path, stop: asyncio.Event, tasks: list[asyncio.Task[None]])
         # swap_meal goes to the swap flow, not to proposals' generic propose handler.
         handlers={**proposals.handlers(), **reads.handlers(), "swap_meal": swaps.handler},
         commands=reads,
+        reports=bot_report.Reports(path, client),
     )
     poller = bot_poller.Poller(
         path,

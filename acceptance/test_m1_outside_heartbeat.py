@@ -100,7 +100,7 @@ class FakeTelegram:
     broken = False
 
     def __init__(self, *args: Any, **kwargs: Any) -> None:
-        pass
+        self.under_chat: dict[int, str] = {}  # M5 (tech-design 11.8)
 
     async def get_updates(self, offset: int | None, timeout: int) -> list[Any]:
         await asyncio.sleep(0.02)
