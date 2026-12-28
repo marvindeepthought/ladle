@@ -50,9 +50,9 @@
 | `date_due` | A date someone must act on is near or just past | Read its line under "Dates" below |
 | `day_missing` | On some day the daily checks didn't run or couldn't be stored | Nothing to do if the app was off that day. Otherwise ask Claude to look |
 | `alert_open` | An alert you already got is still open | Send `/admin` to read it, then do what its message says |
-| `check_failed` | One of the checks stopped with an error, so its subject wasn't checked | Ask Claude to fix the check. The name and the error type are in the line |
+| `check_failed` | One of the checks stopped with an error, so its subject wasn't checked | Ask Claude to fix the check. The name and the error type are in the line. 🆕 `daily_run` with `crashed`: the app crashed twice since 03:30, so that day's checks were skipped; ask Claude to find the crash |
 
-If the message ends with "Health: not checked, the checks failed", the cost line is right and the checks could not run at all. Send `/admin`, then ask Claude to read the stored error.
+If the message ends with "Health: not checked, the checks failed", the cost line is right and the checks could not run at all, 🆕 or were skipped because the app crashed twice since Sunday 21:30. Send `/admin`, then ask Claude to read the stored error.
 
 ## New instant alerts (admin only)
 
