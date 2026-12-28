@@ -44,7 +44,7 @@ def test_a_slow_github_stops_the_whole_read(monkeypatch: pytest.MonkeyPatch) -> 
 
     monkeypatch.setattr(github.time, "monotonic", lambda: clock[0])
     monkeypatch.setattr(github, "fetch", slow)
-    assert github.read(NOW) is None
+    assert github.read(NOW) == (None, "too_slow")
     assert clock[0] <= github.READ_MAX_S and len(calls) == 3
 
 
@@ -52,7 +52,7 @@ def test_a_slow_github_stops_the_whole_read(monkeypatch: pytest.MonkeyPatch) -> 
 def test_a_second_daily_run_on_the_same_date_reuses_the_read(
     monkeypatch: pytest.MonkeyPatch, failed: bool
 ) -> None:
-    reading = None if failed else {"red": []}
+    reading = (None, "http_503") if failed else ({"red": []}, None)
     calls: list[datetime] = []
     monkeypatch.setattr(health, "_github_read", None)
     monkeypatch.setattr(github, "read", lambda now: calls.append(now) or reading)

@@ -13,7 +13,8 @@ Criteria (the issue's own IDs):
           "GitHub not read" and never blocks a job or message. A bug open over 30 days asks for
           a decision.
 
-Interface contract: tech-design 11.7 (`app.bugs`: `stream`, `regressions`, `returned`, `drafts`;
+Interface contract: tech-design 11.7 (`app.bugs`: `stream`, `regressions`, `returned`, `drafts`,
+`last_message`;
 `app.github`: `fetch`, `read`, `enabled`, `GitHubError`; `health.draft_links`), 8.1
 (`send_links`), 7.3 (the Sunday message), 11.6 (checks, rows, closing line), 11.4 (error store).
 
@@ -31,16 +32,22 @@ Test-author choices where the contract is open (stated so a reviewer can check t
   time is not said. Ties in frequency are avoided.
 - What the retry stores after a day's row could not be stored is not said, only that GitHub
   isn't read again.
-- Going back over failed Sundays "at most 4" weeks is tested with 3 failed in a row (still named)
-  and 5 (not named). With exactly 4 the contract (a week at a time, at most 4) and known-limits
-  ("lost after 4 failed Sundays in a row") can be read either way, so it is left open.
+- Going back over failed Sundays is tested with 3 and 4 failed in a row (still named) and 5 (lost,
+  as known-limits says).
+- `error_new`, `error_stopped` and the `Bugs:` line look back past 7 days only in the weekly
+  message, tested as a 7-day window, as the regressions check is. With no last message at all
+  every bug is new there, as it is for the draft links.
+- A failure code that is a class name is checked by its shape where the contract doesn't fix the
+  class (an answer that isn't JSON, no connection). "1 MB" may be 1,000,000 or 1,048,576 bytes.
+- `too_slow` is reached by moving Python's monotonic clock while a fake answer is read: 30 seconds
+  for the whole read (section 10's table), 10 for one body (known-limits).
 - "No database connection open" while reading GitHub is checked as: another writer can take the
   write lock at once, and no file of the database is open that wasn't before the job.
 - The real `github.fetch` is tested below its HTTP library (http.client or httpx), so the test
   doesn't choose one.
 
-Not checked here: the 30 seconds for the whole read (no interface to reach it; each request is
-checked to have a timeout of at most 30), and the real answers of api.github.com.
+Not checked here: the real answers of api.github.com, and a real wait (each request is checked to
+have a timeout of at most 30 seconds).
 
 Every Telegram, GitHub and model call goes to a fake; no network. All data is synthetic.
 """
@@ -61,6 +68,7 @@ import os
 import re
 import sqlite3
 import sys
+import time
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
@@ -808,6 +816,12 @@ FAILED_SUNDAYS = {
         _sunday(4) + 3 * DAY,
         True,
     ),
+    "four_failed_in_a_row": Failed(
+        {**{(n, 0): "failed" for n in (1, 2, 3, 4)}, (5, 0): "good"},
+        _sunday(5) + DAY,
+        _sunday(5) + 3 * DAY,
+        True,
+    ),
     "further_back_than_the_limit": Failed(
         {**{(n, 0): "failed" for n in (1, 2, 3, 4, 5)}, (6, 0): "good"},
         _sunday(6) + DAY,
@@ -849,6 +863,160 @@ def test_M4_2_a_failed_sunday_reading_does_not_repeat_an_old_regression(make: Ma
     w.boot(MONDAY, "r1")
     w.sig("alpha", (MONDAY + HOUR, "r1", 3))
     assert w.of("regressions", WEEK) == [], "M4.2: last Sunday's message had it, read or not"
+
+
+# ================================================================ M4.3 the last Sunday message
+
+
+def _health_starts(w: World, day: int) -> None:
+    """The Health section came with a deploy before that day of January: no earlier row."""
+    w.must("DELETE FROM health_days WHERE date < ?", f"2027-01-{day:02d}")
+
+
+def _bugs_from_before(w: World) -> tuple[str, str]:
+    """Two bugs first seen before the cost line of 10 Jan: one goes on, one stopped."""
+    return (
+        w.sig("alpha", (ist(5, 9), "local", 1), (ist(17, 12), "local", 4)),
+        w.sig("beta", (ist(6, 9), "local", 1), (ist(12, 9), "local", 1)),
+    )
+
+
+def _last(w: World, now: datetime) -> datetime | None:
+    if not hasattr(w.bugs, "last_message"):
+        pytest.fail("M4.3: app.bugs has no last_message (tech-design 11.7)")
+    with w.conn() as conn:
+        found: datetime | None = w.bugs.last_message(conn, now.astimezone(UTC))
+    if found is not None:
+        assert found.utcoffset() == timedelta(0), "M4.3: an aware UTC time"
+    return found
+
+
+def test_M4_3_the_last_message_is_the_newest_one_that_had_a_health_section(make: Make) -> None:
+    w = make(SLOT)  # cost lines on 3 and 10 Jan at 21:31, rows from 4 Jan
+    tenth = ist(10, 21, 31)
+    assert _last(w, SLOT) == tenth
+    assert _last(w, tenth + timedelta(milliseconds=1)) == tenth
+    assert _last(w, tenth) is None, "M4.3: before now; the line of 3 Jan had no Health section"
+    row = "UPDATE health_days SET created_at = ? WHERE date = (SELECT MIN(date) FROM health_days)"
+    _health_starts(w, 10)
+    w.must(row, _ms(tenth))
+    assert _last(w, SLOT) == tenth, "M4.3: at the first row's time counts"
+    w.must(row, _ms(tenth + timedelta(milliseconds=1)))
+    assert _last(w, SLOT) is None
+    w.must("DELETE FROM health_days")
+    assert _last(w, SLOT) is None
+
+
+def test_M4_3_a_cost_line_from_before_the_health_section_told_of_no_bug(make: Make) -> None:
+    w = make(SLOT)
+    _health_starts(w, 11)
+    alpha, beta = _bugs_from_before(w)
+    w.store_reading(reading(SLOT))
+    assert w.of("errors", WEEK) == [
+        ("error_new", ACT, GLITCH, {"n": 1}),
+        ("error_stopped", REC, None, {"n": 1}),
+    ], "M4.3: both are news to him, though they are older than 7 days"
+    assert w.of("errors", DAY) == [], "11.6: a daily run looks back 7 days"
+    text = w.sunday()
+    assert [label for label, _ in w.links] == [f"Draft issue {alpha}", f"Draft issue {beta}"]
+    assert "Bugs: 2 new, 1 still happening, 0 regressions, 0 open." in text.splitlines()
+
+    # That message had the section, so the next one doesn't tell of the same bugs again.
+    later = SLOT + WEEK
+    w.fill(SLOT, later)
+    w.screen(ist(24, 9), message="RangeError")
+    went_on = ist(24, 9).astimezone(UTC).isoformat(timespec=World._error_spec)
+    w.must("UPDATE error_signatures SET last_seen = ?, count = count + 9", went_on)
+    text = w.sunday(later)
+    assert [label for label, _ in w.links] == [f"Draft issue {screen_key('RangeError')}"]
+    assert "Bugs: 1 new, 1 still happening, " in text
+
+
+def test_M4_3_a_message_with_the_health_section_told_of_its_bugs(make: Make) -> None:
+    w = make(SLOT)  # rows from 4 Jan, so the message of 10 Jan had the section
+    _bugs_from_before(w)
+    w.store_reading(reading(SLOT))
+    assert w.of("errors", WEEK) == []
+    assert _links(w) == ([], 0)
+
+
+def test_M4_3_without_any_message_every_bug_is_counted_as_new(make: Make) -> None:
+    w = make(SLOT)
+    w.must("DELETE FROM runs WHERE kind = 'cost_weekly'")
+    _bugs_from_before(w)
+    w.store_reading(reading(SLOT))
+    assert [(code, params) for code, _, _, params in w.of("errors", WEEK)] == [
+        ("error_new", {"n": 1}),
+        ("error_stopped", {"n": 1}),
+    ]
+    assert "Bugs: 2 new, 1 still happening, 0 regressions, 0 open." in w.section()
+
+
+def test_M4_3_after_a_missed_sunday_new_means_since_the_last_message(make: Make) -> None:
+    w = make(SLOT)
+    w.health_row(ist(3).date())  # so the message of 3 Jan had the section
+    w.must("DELETE FROM runs WHERE kind = 'cost_weekly' AND started_at > ?", _ms(ist(9)))
+    w.sig("told", (ist(3, 12), "local", 1), (ist(17, 12), "local", 1))
+    w.sig("told_and_gone", (ist(3, 13), "local", 1))
+    untold = w.sig("untold", (ist(3, 23), "local", 1), (ist(17, 12), "local", 1))
+    w.store_reading(reading(SLOT))
+    assert w.of("errors", WEEK) == [("error_new", ACT, GLITCH, {"n": 1})]
+    assert [d.key for d in _links(w)[0]] == [untold]
+    assert "Bugs: 1 new, 1 still happening, 0 regressions, 0 open." in w.section()
+
+
+# ------------------------------------------------------------------ M4.3 bugs with an issue
+
+
+def test_M4_3_a_filed_bug_needs_no_action_but_is_still_counted(make: Make) -> None:
+    w = make(SLOT)
+    seen = (ist(17, 12), "local", 1)
+    keys = [w.sig(name, seen) for name in ("open", "closed", "accepted", "unfiled")]
+    gone = w.sig("gone", (ist(13, 9), "local", 1))
+    issues = {
+        "open": [open_issue(5, keys[0]), open_issue(6, None), open_issue(9, gone)],
+        "closed": [
+            closed_issue(7, keys[1], ist(17, 13)),
+            closed_issue(8, keys[2], ist(13), accepted=True),
+        ],
+    }
+    w.store_reading(reading(SLOT, **issues))
+    stopped = ("error_stopped", REC, None, {"n": 1})  # filed or not
+    for window in (DAY, WEEK):
+        assert w.of("errors", window) == [("error_new", ACT, GLITCH, {"n": 1}), stopped]
+
+    w.store_reading(None)
+    assert w.of("errors", WEEK) == [("error_new", ACT, GLITCH, {"n": 4}), stopped], (
+        "M4.3: with no reading, none is known to be filed"
+    )
+
+    issues["open"].append(open_issue(10, keys[3]))
+    w.store_reading(reading(SLOT, **issues))
+    assert w.of("errors", WEEK) == [stopped]
+    assert "Bugs: 5 new, 4 still happening, 0 regressions, 4 open, the oldest 5 days." in (
+        w.section()
+    ), "M4.3: the closing line counts filed bugs too"
+
+
+@pytest.mark.parametrize("state", ["open", "closed", "unread"])
+def test_M4_3_the_daily_run_knows_a_filed_bug_from_its_own_reading(make: Make, state: str) -> None:
+    w = make()
+    key = w.sig("alpha", (NOW - 2 * HOUR, "local", 1))
+    title = f"Bug {key}: synthetic"
+    if state == "open":
+        w.gh.open = [issue(5, title)]
+    elif state == "closed":
+        w.gh.closed = [issue(5, title, closed=NOW - HOUR, reason="completed")]
+    else:
+        w.gh.open = [issue(5, title)]
+        _broken(w, "/hardening.yml/", "error")
+    w.alert_job(NOW)
+    row = w.day_row()
+    codes = [f["code"] for f in row["findings"]]
+    if state == "unread":
+        assert codes == ["error_new", "github_unread"]
+    else:
+        assert codes == [] and row["verdict"] == "ok"
 
 
 # =========================================================================== M4.3 draft links
@@ -1006,6 +1174,16 @@ def test_M4_3_at_most_8_links_and_the_message_says_how_many_are_left(make: Make)
     assert len(text) <= 4000
 
 
+def test_M4_3_exactly_one_bug_without_a_link_has_its_own_line(make: Make) -> None:
+    w = make(SLOT)
+    w.store_reading(reading(SLOT))
+    for n in range(1, 10):
+        w.sig(f"f{n}", (ist(12, 9), "local", n))
+    text = w.sunday()
+    assert len(w.links) == 8
+    assert text.splitlines()[-1] == "1 more new bug has no link. Ask Claude to file it."
+
+
 def test_M4_3_very_long_names_still_make_a_whole_link(make: Make) -> None:
     w = make(SLOT)
     ascii_key = w.sig("f" * 300, (ist(12, 9), "r" * 80, 2), type_="E" * 300, area="route:/" * 40)
@@ -1025,7 +1203,13 @@ def test_M4_3_nothing_new_sends_the_plain_message(make: Make) -> None:
     assert w.links == []
 
 
-def test_M4_3_links_that_cannot_be_built_do_not_stop_the_message(make: Make) -> None:
+LINKS_FAILED = "The Draft issue links failed. Ask Claude to file the new bugs."
+
+
+@pytest.mark.parametrize("long", [False, True])
+def test_M4_3_links_that_cannot_be_built_do_not_stop_the_message(
+    make: Make, monkeypatch: pytest.MonkeyPatch, long: bool
+) -> None:
     w = make(SLOT)
     w.store_reading(reading(SLOT))
     w.sig("alpha", (ist(12, 9), "local", 1))
@@ -1033,11 +1217,38 @@ def test_M4_3_links_that_cannot_be_built_do_not_stop_the_message(make: Make) -> 
     def broken(*args: Any, **kwargs: Any) -> Any:
         raise M3.M3Failure
 
-    w.mp.setattr(w.health, "draft_links", broken)
-    text = w.sunday()
-    assert w.links == []
-    assert text.startswith(w.cost_text() + "\n\nHealth: running fine")
-    assert "Bugs: 1 new, 0 still happening, 0 regressions, 0 open." in text
+    with monkeypatch.context() as mp:
+        mp.setattr(w.health, "draft_links", broken)
+        if long:  # a message that would be too long
+            for n in range(300):
+                w.open_alert(f"capture_gap:acct-{n:03d}")
+        text = w.sunday()
+        assert w.links == []
+        assert text.startswith(w.cost_text() + "\n\nHealth: running fine")
+        assert "Bugs: 1 new, 0 still happening, 0 regressions, 0 open." in text
+        assert text.splitlines()[-1] == LINKS_FAILED
+        assert MARKER not in text and len(text) <= 4000
+
+    # It counts as sent: not sent again, and the next message has only newer bugs.
+    runs = w.rows(
+        "SELECT outcome FROM runs WHERE kind = 'cost_weekly' AND started_at >= ?", _ms(SLOT)
+    )
+    assert runs == [{"outcome": "sent"}]
+    client = M3.FakeTelegram()
+    send_due = M3._import("app.cost_line").send_due
+    with w.clock.frozen(SLOT + 5 * MINUTE):
+        assert asyncio.run(send_due(w.db_path, client, w.users())) == 0
+    assert client.sends == []
+    assert _links(w, SLOT + 6 * DAY) == ([], 0)
+
+
+@pytest.mark.parametrize("new", [0, 1])
+def test_M4_3_links_that_worked_say_nothing_about_failing(make: Make, new: int) -> None:
+    w = make(SLOT)
+    w.store_reading(reading(SLOT))
+    for _ in range(new):
+        w.sig("alpha", (ist(12, 9), "local", 1))
+    assert "Ask Claude" not in w.sunday().replace(w.cost_text(), "")
 
 
 def test_M4_3_no_household_text_or_id_reaches_a_link_a_row_or_the_message(make: Make) -> None:
@@ -1145,10 +1356,27 @@ def _instants(read: dict[str, Any]) -> dict[str, Any]:
     return fix(json.loads(json.dumps(read)))
 
 
+CLASS_NAME = r"[A-Z][A-Za-z]{2,40}"
+
+
+def _pair(github: ModuleType, now: datetime = NOW) -> tuple[dict[str, Any] | None, str | None]:
+    """`github.read`: the reading and None, or None and a short code."""
+    found = github.read(now.astimezone(UTC))
+    assert isinstance(found, tuple) and len(found) == 2, (
+        f"M4.4: read returns (reading, failure code), tech-design 11.7; got {type(found)}"
+    )
+    read, failure = found
+    assert (read is None) != (failure is None), "M4.4: a reading or a code, never both"
+    if failure is not None:
+        # M3Failure, raised by these tests, is the one class name here with a digit in it.
+        codes = rf"http_\d{{3}}|too_big|too_slow|M3Failure|{CLASS_NAME}"
+        assert re.fullmatch(codes, failure), failure
+    return read, failure
+
+
 def _read(w: World, now: datetime = NOW) -> dict[str, Any] | None:
     with w.clock.frozen(now):
-        found: dict[str, Any] | None = w.github.read(now.astimezone(UTC))
-    return found
+        return _pair(w.github, now)[0]
 
 
 def test_M4_4_a_quiet_repo_is_read_in_four_requests(make: Make) -> None:
@@ -1332,7 +1560,9 @@ def _broken(w: World, part: str, how: str) -> None:
         if part not in path:
             return w.gh.route(path)
         if how == "error":
-            raise w.github.GitHubError("synthetic")
+            raise w.github.GitHubError(MARKER)
+        if how == "own_class":
+            raise M3.M3Failure  # its text is the marker
         if how == "crash":
             raise TimeoutError(MARKER)
         return MARKER  # JSON, but not what it should be
@@ -1355,7 +1585,16 @@ def _captured(w: World) -> Iterator[None]:
         logger.setLevel(level)
 
 
-@pytest.mark.parametrize("how", ["error", "crash", "nonsense"])
+# The code each way of failing gives; None: the contract doesn't fix which class it is.
+FAILURES = {
+    "error": ("GitHubError",),
+    "own_class": ("M3Failure",),
+    "crash": ("TimeoutError", "too_slow"),
+    "nonsense": None,
+}
+
+
+@pytest.mark.parametrize("how", list(FAILURES))
 @pytest.mark.parametrize("part", list(FAILING))
 def test_M4_4_any_request_that_fails_is_a_failed_read_and_no_error(
     make: Make, part: str, how: str
@@ -1363,7 +1602,10 @@ def test_M4_4_any_request_that_fails_is_a_failed_read_and_no_error(
     w = make()
     _broken(w, FAILING[part], how)
     with _captured(w):
-        assert _read(w) is None
+        read, failure = _pair(w.github)
+    codes = FAILURES[how]
+    assert read is None and failure is not None
+    assert failure in codes if codes else re.fullmatch(CLASS_NAME, failure), failure
     assert any(FAILING[part] in path for path in w.gh.calls)
 
 
@@ -1386,6 +1628,7 @@ def test_M4_4_github_is_read_only_on_fly_and_never_in_a_dry_run(
     assert bool(w.gh.calls) is want
     row = w.day_row()
     assert ("github" in row["vitals"]) is want
+    assert "github_error" not in row["vitals"], "M4.4: only after a failed read"
     assert not [f for f in row["findings"] if f["check"] in ("github", "check_failed")]
 
 
@@ -1404,6 +1647,7 @@ def test_M4_4_the_daily_run_reads_github_once_a_day_and_stores_it(make: Make) ->
     w.alert_job(NOW)
     row = w.day_row()
     assert _instants(row["vitals"]["github"]) == _instants(reading(red=["ci"]))
+    assert "github_error" not in row["vitals"], "M4.4: only after a failed read"
     assert row["findings"] == [
         {"check": "github", "code": "main_red", "level": ACT, "mark": None,
          "params": {"name": "ci"}}
@@ -1449,11 +1693,13 @@ def test_M4_4_a_failed_read_blocks_no_job_and_no_message(make: Make) -> None:
     w = make(SLOT)
     w.sql("DELETE FROM health_days WHERE date = '2027-01-17'")
     w.must("DELETE FROM events WHERE type = 'heartbeat'")  # a real alert condition
-    _broken(w, "/actions/runs?", "crash")
+    _broken(w, "/actions/runs?", "own_class")
     with _captured(w):
         w.alert_job(SLOT)
     row = w.day_row("2027-01-17")
     assert row["vitals"]["github"] is None
+    assert row["vitals"]["github_error"] == "M3Failure", "M4.4: why it failed, by code"
+    assert MARKER not in json.dumps(row), "M4.4: never the failure's text"
     assert {"check": "github", "code": "github_unread", "level": REC, "mark": None,
             "params": {}} in row["findings"]  # fmt: skip
     assert w.open_kinds() == {"kitchen_never"}, "M4.4: the alerts went on"
@@ -1624,7 +1870,32 @@ class Wire:
         self.status, self.body = 200, b'{"synthetic": [1]}'
         self.headers = {"Content-Type": "application/json"}
         self.down = False
+        self.length = True  # whether the answer says its length
+        self.waited: Callable[[int], None] = lambda size: None  # called with each part's size
         wire = self
+
+        class Answer(io.BytesIO):
+            """The bytes of one answer; the body takes `waited` time."""
+
+            def read(self, size: int | None = -1, /) -> bytes:
+                data = super().read(size)
+                wire.waited(len(data))
+                return data
+
+            def read1(self, size: int | None = -1, /) -> bytes:
+                return self.read(size)
+
+            def readinto(self, buffer: Any, /) -> int:
+                got = super().readinto(buffer)
+                wire.waited(got)
+                return got
+
+        class Parts(httpx.SyncByteStream):
+            def __iter__(self) -> Iterator[bytes]:
+                for at in range(0, len(wire.body), 10_000):
+                    part = wire.body[at : at + 10_000]
+                    wire.waited(len(part))
+                    yield part
 
         class Socket:
             def __init__(self, conn: Any) -> None:
@@ -1633,7 +1904,7 @@ class Wire:
             def sendall(self, data: bytes) -> None:
                 self.data += data
 
-            def makefile(self, *args: Any, **kwargs: Any) -> io.BytesIO:
+            def makefile(self, *args: Any, **kwargs: Any) -> Answer:
                 head, _, body = self.data.partition(b"\r\n\r\n")
                 first, *lines = head.decode().split("\r\n")
                 method, path, _ = first.split(" ")
@@ -1643,8 +1914,9 @@ class Wire:
                 wire.sent.append(Sent(method, url, headers, body, [self.conn.timeout]))
                 extra = "".join(f"{k}: {v}\r\n" for k, v in wire.headers.items())
                 reply = f"HTTP/1.1 {wire.status} Synthetic\r\n{extra}"
-                reply += f"Content-Length: {len(wire.body)}\r\nConnection: close\r\n\r\n"
-                return io.BytesIO(reply.encode() + wire.body)
+                if wire.length:
+                    reply += f"Content-Length: {len(wire.body)}\r\n"
+                return Answer(reply.encode() + b"Connection: close\r\n\r\n" + wire.body)
 
             def close(self) -> None:
                 pass
@@ -1662,7 +1934,8 @@ class Wire:
             wire.sent.append(
                 Sent(request.method, str(request.url), headers, request.read(), timeouts)
             )
-            return httpx.Response(wire.status, headers=wire.headers, content=wire.body)
+            said = {"Content-Length": str(len(wire.body))} if wire.length else {}
+            return httpx.Response(wire.status, headers=wire.headers | said, stream=Parts())
 
         mp.setattr(http.client.HTTPSConnection, "connect", connect)
         mp.setattr(httpx.HTTPTransport, "handle_request", handle)
@@ -1707,6 +1980,7 @@ def test_M4_4_anything_but_a_200_is_a_github_error(wire: Wire, status: int) -> N
     with pytest.raises(github.GitHubError):
         github.fetch(f"{REPO}/issues")
     assert len(wire.sent) == 1, "M4.4: one request, and no redirect to another host is followed"
+    assert _pair(github) == (None, f"http_{status}")
 
 
 def test_M4_4_an_answer_that_is_not_json_and_no_answer_are_github_errors(wire: Wire) -> None:
@@ -1714,9 +1988,61 @@ def test_M4_4_an_answer_that_is_not_json_and_no_answer_are_github_errors(wire: W
     wire.body = b"<html>synthetic</html>"
     with pytest.raises(github.GitHubError):
         github.fetch(f"{REPO}/issues")
+    assert re.fullmatch(CLASS_NAME, _pair(github)[1] or "")
     wire.down = True
     with pytest.raises(github.GitHubError):
         github.fetch(f"{REPO}/issues")
+    assert re.fullmatch(CLASS_NAME, _pair(github)[1] or "")
+
+
+@pytest.mark.parametrize("length", [True, False], ids=["with_length", "without_length"])
+def test_M4_4_an_answer_over_1_mb_is_too_big(wire: Wire, length: bool) -> None:
+    github = _need("app.github")
+    wire.length = length
+    wire.body = b'{"synthetic": [1]}'.ljust(1_000_000)
+    assert github.fetch(f"{REPO}/issues") == {"synthetic": [1]}, "M4.4: 1 MB is still read"
+    wire.body = b'{"synthetic": [1]}'.ljust(1024 * 1024 + 1)
+    with pytest.raises(github.GitHubError):
+        github.fetch(f"{REPO}/issues")
+    assert _pair(github) == (None, "too_big")
+
+
+class Stopwatch:
+    """Python's monotonic clocks, moved by hand."""
+
+    def __init__(self, mp: pytest.MonkeyPatch) -> None:
+        self.passed = 0.0
+        real, real_perf = time.monotonic, time.perf_counter
+        mp.setattr(time, "monotonic", lambda: real() + self.passed)
+        mp.setattr(time, "perf_counter", lambda: real_perf() + self.passed)
+
+
+def test_M4_4_a_body_that_takes_over_10_seconds_is_too_slow(
+    monkeypatch: pytest.MonkeyPatch, wire: Wire
+) -> None:
+    watch = Stopwatch(monkeypatch)
+
+    def waited(size: int) -> None:
+        watch.passed += size / 25_000  # 36 seconds for the whole body
+
+    wire.waited = waited
+    github = _need("app.github")
+    wire.body = b'{"synthetic": [1]}'.ljust(900_000)
+    assert _pair(github) == (None, "too_slow")
+    assert len(wire.sent) == 1
+
+
+def test_M4_4_a_whole_read_over_30_seconds_is_too_slow(
+    make: Make, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    watch = Stopwatch(monkeypatch)
+    w = make()
+
+    def slow() -> None:
+        watch.passed += 11
+
+    w.gh.probe = slow  # each of the four requests is within its own limits
+    assert _pair(w.github) == (None, "too_slow")
 
 
 # =========================================================================== texts and runbook

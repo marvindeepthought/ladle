@@ -118,6 +118,7 @@ class Readings:
     # The last daily GitHub read (11.7): not tried off Fly; tried and None when it failed.
     github: dict[str, Any] | None = None
     github_tried: bool = False
+    github_error: str | None = None  # why it failed: a code of github.read
 
 
 @dataclass(frozen=True)
@@ -181,10 +182,11 @@ def _read(db_path: Path) -> Readings:
     return Readings(free, total, _lowest(_memory_min, free), read_disk(db_path), backup.last_bytes)
 
 
-_github_read: tuple[date, dict[str, Any] | None] | None = None  # the IST date, and its reading
+# The IST date, and what github.read gave on it.
+_github_read: tuple[date, tuple[dict[str, Any] | None, str | None]] | None = None
 
 
-def _read_github(now: datetime) -> dict[str, Any] | None:
+def _read_github(now: datetime) -> tuple[dict[str, Any] | None, str | None]:
     """Today's one read of GitHub: a daily run that couldn't be stored doesn't read again."""
     global _github_read
     if _github_read is None or _github_read[0] != _ist_date(now):
@@ -658,19 +660,34 @@ def _clock(ctx: Context) -> list[Finding]:
     return [Finding("clock", "clock_off", ACTION, GLITCH, {"minutes": minutes})]
 
 
+def _new_bugs(ctx: Context) -> tuple[list[bugs.Bug], list[bugs.Bug]]:
+    """Bugs first seen in the last 7 days, and those of them seen in the last 24 hours. The weekly
+    message goes back to the one before it when that is longer ago, or to the start."""
+    start: datetime | None = ctx.now - WEEK
+    if ctx.weekly:
+        told = bugs.last_message(ctx.conn, ctx.now)
+        start = min(told, ctx.now - WEEK) if told else None
+    new = [
+        bug
+        for bug in bugs.stream(ctx.conn)
+        if bug.first_seen <= ctx.now and (start is None or bug.first_seen > start)
+    ]
+    return new, [bug for bug in new if bug.last_seen > ctx.now - DAY]
+
+
 def _new_errors(ctx: Context) -> tuple[int, int]:
-    """Bugs first seen in the last 7 days, and those of them seen in the last 24 hours."""
-    new = [b for b in bugs.stream(ctx.conn) if ctx.now - WEEK < b.first_seen <= ctx.now]
-    return len(new), sum(b.last_seen > ctx.now - DAY for b in new)
+    new, still = _new_bugs(ctx)
+    return len(new), len(still)
 
 
 def _errors(ctx: Context) -> list[Finding]:
-    total, still = _new_errors(ctx)
+    new, still = _new_bugs(ctx)
+    filed = bugs.filed(ctx.readings.github)
     found: list[Finding] = []
-    if still:
-        found.append(Finding("errors", "error_new", ACTION, GLITCH, {"n": still}))
-    if total > still:
-        found.append(Finding("errors", "error_stopped", RECOVERED, None, {"n": total - still}))
+    if n := sum(bug.key not in filed for bug in still):
+        found.append(Finding("errors", "error_new", ACTION, GLITCH, {"n": n}))
+    if stopped := len(new) - len(still):
+        found.append(Finding("errors", "error_stopped", RECOVERED, None, {"n": stopped}))
     return found
 
 
@@ -900,7 +917,11 @@ def _backups_7d(ctx: Context) -> tuple[int, int]:
 
 def _vitals(ctx: Context) -> dict[str, object]:
     good, due = _backups_7d(ctx)
-    read = {"github": ctx.readings.github} if ctx.readings.github_tried else {}
+    read: dict[str, object] = {}
+    if ctx.readings.github_tried:
+        read["github"] = ctx.readings.github
+    if ctx.readings.github_error:
+        read["github_error"] = ctx.readings.github_error
     return read | {
         "memory_free_mb": ctx.readings.memory_free_mb,
         "memory_min_mb": ctx.readings.memory_min_mb,
@@ -920,7 +941,8 @@ def _run_day(db_path: Path, now: datetime) -> bool:
             return False
     readings = _read(db_path)
     if github.enabled():  # with no connection open: it can take up to 30 seconds
-        readings = replace(readings, github=_read_github(now), github_tried=True)
+        reading, error = _read_github(now)
+        readings = replace(readings, github=reading, github_tried=True, github_error=error)
     with closing(_connect(db_path)) as conn:
         ctx = Context(conn, db_path, now, now - DAY, readings)
         findings = _run_checks(ctx)
@@ -1089,7 +1111,7 @@ _TEXTS: Mapping[str, Callable[[Mapping[str, object]], str]] = MappingProxyType(
             "Tap its Draft issue button, or ask Claude to file it if there is none."
         ),
         "error_stopped": lambda p: (
-            f"{_count(p['n'], 'new kind of error', 'new kinds of error')} came this week and "
+            f"{_count(p['n'], 'new kind of error', 'new kinds of error')} came and "
             "stopped. Nothing to do unless it returns."
         ),
         "regression": lambda p: (
