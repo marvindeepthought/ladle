@@ -538,6 +538,7 @@ The contract the K4 tests are written against (prd 4.1, prd 7 "Tamil audio", sec
 | POST /api/capture | capture bearer | `{account_label, orders:[...], run:{...}}` |
 | (no HTTP route) | Telegram user ID on the allow-list | bot actions, prd 5.7. Household routes /week, /add, /spend, /admin, /notes, /meals, /days, /plan and /h/ are removed |
 | GET /healthz | none | 200, or 503 when the kitchen heartbeat is stale in the 8 AM to 9 PM window; no data in the body. Fly's own check sends `X-Ladle-Probe: fly` and gets the app-only answer (11.3) |
+| 🆕 GET, HEAD /alive | none | 200 `ok`, or 503 `down` when the path that sends every other alert is down; no other text (M1, 11.5) |
 
 ### 8.1 Bot poller interface (B1, issue #21)
 
@@ -797,11 +798,11 @@ The contract the B4 tests are written against. Read replies are plain text (no p
 - **Model output is untrusted.** It is parsed only through the `choose_action` schema; unknown actions or fields are rejected; IDs are looked up, never interpolated. Text inside a bill photo or a note can't add actions, because the action list is code. Writes need a Confirm callback from an allowed ID whose proposal row matches.
 - **What Telegram sees:** every message, button and photo in the household chats sits on Telegram's servers. No secrets, logins or codes are ever sent through the bot.
 - Default deny: every route declares its roles; a test fails if any route lacks a declaration.
-- `ROUTE_ROLES` in `app/main.py` is the declaration and `tests/test_main.py` fails for a route missing from it (F1); since K1 an app-wide dependency enforces it on every request (next bullet). `/healthz` is the one `public` route: no auth, no data (section 8).
+- `ROUTE_ROLES` in `app/main.py` is the declaration and `tests/test_main.py` fails for a route missing from it (F1); since K1 an app-wide dependency enforces it on every request (next bullet). `/healthz` 🆕 and `/alive` (M1, 11.5) are the only `public` routes: no auth, no data (section 8).
 - **Kitchen pairing and auth (K1).**
   - Secret: environment variable `KITCHEN_SECRET` (a Fly secret, issue 02), at least 32 characters. Unset or shorter: no kitchen can pair and every kitchen route refuses (the app still starts, so `/healthz` works). Make one with `openssl rand -hex 32`.
   - `GET /k/{secret}`: the right secret (constant-time compare) → 303 to `/kitchen` that sets cookie `ladle_kitchen` = hex HMAC-SHA256 of the label `ladle-kitchen-cookie-v1` keyed with the secret; `HttpOnly`, `Secure`, `SameSite=Lax`, `Path=/`, `Max-Age` 400 days (the browser maximum). A wrong secret → 404 and no cookie. Both answers carry `Cache-Control: no-store` and `Referrer-Policy: no-referrer`, because the secret is in the URL. The cookie holds no secret and no expiry of its own; rotating `KITCHEN_SECRET` changes the expected value, so every paired screen is logged out. Pairing writes no event (prd 8.1 has no type for it; adding one is a prd change). uvicorn's access log shows the path as `/k/[redacted]`.
-  - Roles (`ROUTE_ROLES`, path → roles): `public` (`/healthz`), `pairing` (`/k/{secret}`, the secret in the path is the credential), `kitchen` (`/kitchen`, `/kitchen/week.json`, `POST /events`); `capture` comes with C1. Each kitchen route depends on `app.main.require_kitchen`: no cookie or a wrong one → 401.
+  - Roles (`ROUTE_ROLES`, path → roles): `public` (`/healthz`, 🆕 `/alive`), `pairing` (`/k/{secret}`, the secret in the path is the credential), `kitchen` (`/kitchen`, `/kitchen/week.json`, `POST /events`); `capture` comes with C1. Each kitchen route depends on `app.main.require_kitchen`: no cookie or a wrong one → 401.
   - Default deny, checked on every request by an app-wide dependency that reads `ROUTE_ROLES` at request time: a route with no declaration → 403; a request with a valid kitchen cookie on a route that is not `public`, `pairing` or `kitchen` → 403 (prd 12 K5). Unknown paths stay 404. A route declared for `kitchen` and another role still answers 403 to the kitchen cookie (the cookie may use only routes whose roles are all `public`, `pairing` or `kitchen`). FastAPI skips app-wide dependencies on mounted sub-apps (static files), so `tests/test_main.py` fails on any mount until the issue that adds one (K2) covers it with the role check. `tests/test_main.py` fails for a route that is undeclared, or whose roles don't match its auth dependency.
   - Unpaired `GET /kitchen` → 401 with a small HTML page whose only text is "Ask Kirushanth to set up this screen" (prd 4.1): no plan, dish or event data (prd 12 K7). An unpaired `GET /kitchen/week.json` → 401 with no plan data.
   - K1 builds the auth only: a paired `GET /kitchen` answers 200 with a placeholder page and `GET /kitchen/week.json` 200 with `{"version": 0, "days": []}`; K2 builds the page and the real `week.json`.
@@ -823,7 +824,7 @@ The contract the B4 tests are written against. Read replies are plain text (no p
 
 ## 11. Alerts, backups and recovery
 
-- Alerts: bot messages per PRD 9 (raise and clear, never repeated), checked every 15 minutes, plus a free external uptime checker on `/healthz` that emails Kirushanth (new service, Gate D), because when the app is down the bot is down too.
+- Alerts: bot messages per PRD 9 (raise and clear, never repeated), checked every 15 minutes, plus a free external uptime checker 🆕 on `/alive` (M1, 11.5; UptimeRobot, decisions.md 27 Dec) that messages Kirushanth, because when the app is down the bot is down too.
 - Backups: nightly SQLite online backup, gzip, uploaded to the bucket, 30 days kept. Photos and audio are in the same backup (small).
 - Restore: `scripts/restore.py` into a fresh volume; rehearsed once before 13 Dec (acceptance A4). 🆕 For dry run D6 the restore goes into a fresh path on the same volume and a second app copy starts from it (6.11, `specs/dry-runs.md`); the restore onto a new Fly volume from the bucket is rehearsed once after go-live (decisions.md 12 Dec).
 - Rollback: `fly deploy --image <previous>`; migrations are forward-only, so a bad migration means restore from the night before.
@@ -873,11 +874,11 @@ prd 9 and section 6 (job `alerts`). `app/alerts.py`; no migration (F4's `alerts`
 
 ### 11.3 Health check (A2, issue #43)
 
-prd 9 and acceptance A6. `GET /healthz` stays the one `public` route (section 9): no auth, no cookie, and a body that is fixed text only.
+prd 9 and acceptance A6. `GET /healthz` stays a `public` route (section 9): no auth, no cookie, and a body that is fixed text only.
 
 - **Kitchen answer (no probe header).** 503 with body `kitchen offline` exactly when A1's `kitchen_offline` raise condition (11.2) holds at `clock.now()`: the IST time is from 10:00 to 21:00, at least one `heartbeat` event was ever stored, and the newest one by `server_ts` is 2 hours old or more. So 503 only while a 2-hour gap lies inside the 8 AM to 9 PM window; the overnight gap never counts, and a new install that has never paired answers 200. Otherwise 200 with body `ok`. One function, `alerts.kitchen_offline(conn, now_utc) -> bool`, decides it for both `/healthz` and the `alerts` job, so the two never disagree. It reads `events` on every request (one indexed query on `events (type, server_ts)`), not the `alerts` table, because the alerts loop runs only when the bot secrets are set.
 - **Database unreadable.** 503 with body `unavailable` (error type logged, never the path): the app can't serve the kitchen either. `/healthz` opens the database read only, so a missing file stays missing and a restore at the next start (11.1) still runs.
-- **Fly's check (`X-Ladle-Probe: fly`).** `fly.toml`'s check on `/healthz` sends this header and gets 200 `ok` whenever the process answers, without reading the database. Reason: a failing Fly check may stop Fly's proxy routing to the only machine [guess, unverified: docs.fly.io is blocked from agent sessions], so a 503 for an offline kitchen could block the very heartbeat that clears it, and could fail a deploy made while the kitchen is off. The header is not a secret and unlocks nothing: anyone sending it learns only that the app is up. The external uptime checker (Gate D) sends no header, so it sees the kitchen answer and emails Kirushanth.
+- **Fly's check (`X-Ladle-Probe: fly`).** `fly.toml`'s check on `/healthz` sends this header and gets 200 `ok` whenever the process answers, without reading the database. Reason: a failing Fly check may stop Fly's proxy routing to the only machine [guess, unverified: docs.fly.io is blocked from agent sessions], so a 503 for an offline kitchen could block the very heartbeat that clears it, and could fail a deploy made while the kitchen is off. The header is not a secret and unlocks nothing: anyone sending it learns only that the app is up. 🆕 The external uptime checker opens `/alive` (11.5), not this route (decisions.md 27 Dec).
 - **Events.** None: a health check is not a household action (prd 8.1).
 
 ### 11.4 🆕 Error store and restarts (M2)
@@ -900,6 +901,30 @@ prd 9 and acceptance A6. `GET /healthz` stays the one `public` route (section 9)
 - **Limits.** Errors in the last 30 seconds before a crash are lost (the crash itself is counted). Errors swallowed without a log line aren't seen.
 - **Events.** None: prd 8.1 events are household and screen actions.
 
+### 11.5 🆕 Outside heartbeat (M1)
+
+🆕 Whole section new (M1; approved with the monitoring plan, decision cards 27 Dec). Every alert leaves through one machine and one bot, so an outside checker (UptimeRobot, free, every 5 minutes) opens `/alive` and messages Kirushanth when it fails. `/alive` fails only when that alert path is down. `app/alive.py`; no migration.
+
+- **Route.** `GET` and `HEAD /alive`, role `public`: 200 `ok` or 503 `down`, plain text, `Cache-Control: no-store`. The body never says why; the failing codes below go to the host log. It ignores cookies and headers (`X-Ladle-Probe` too).
+- **Up when all five hold at `clock.now()`.** Every limit is a first guess, reviewed 10 Jan 2027.
+
+| Code | Holds when |
+| --- | --- |
+| `alert_job` | a `job_slots` row of job `alerts` has outcome `ok` and `ended_at` in the last 45 minutes |
+| `telegram` | the bot's last completed `get_updates` call was in the last 10 minutes, or the app started in the last 5 minutes. With no bot running (a secret missing, or no lease) it fails once those 5 minutes are over |
+| `unsent_alert` | no row that `alerts.send_pending` would still send has waited more than 30 minutes: a raise counts from `raised_at`, a clear from `cleared_at` |
+| `crashes` | `errors.crashes_since` the last hour is under 3 |
+| `database` | the database can be read. It is opened read only, so a missing file stays missing (11.1) |
+
+- **Interface.**
+  - `alive.failing(conn, now, *, started_at, telegram_at) -> list[str]`: the codes that fail, in the table's order, without `database`; `[]` when up. `now` and `started_at` are aware datetimes, `telegram_at` one or None. Read only.
+  - `alerts.oldest_unsent(conn) -> datetime | None`: when the longest-waiting unsent raise or clear began to wait. It shares `send_pending`'s own query, so the two never disagree.
+  - `Poller.reached_at: datetime | None`: `clock.now()` after each `get_updates` that returned, also an empty one; a call that raised leaves it as it was. In memory only.
+  - `app.main` sets `app.state.started_at` (`clock.now()` at startup) and `app.state.telegram_at`, a function with no arguments that returns the running poller's `reached_at`, or None with no bot.
+- **Not in it.** The kitchen: offline or never paired changes nothing here (`kitchen_offline` alerts cover it, 11.2). Failed jobs, cost and capture have their own alerts. `/healthz` and Fly's check are unchanged (11.3).
+- **How fast.** With 5-minute checks, a dead machine shows in about 5 to 10 minutes, a bot that lost Telegram in about 15, a stuck alert job in about 50 [computed, not measured].
+- **Events.** None: a health check is not a household action (prd 8.1).
+
 ## 12. Testing
 
 - Unit (`tests/`, builder): rules, validation, dedupe, aliases, caps, event validation, route role declarations.
@@ -916,7 +941,7 @@ prd 9 and acceptance A6. `GET /healthz` stays the one `public` route (section 9)
 | ANTHROPIC_API_KEY (prod; app workspace Console limit $12, so `llm.py`'s $14 total binds first) | app | prod | pending (Gate D) |
 | ANTHROPIC_API_KEY (capture, own workspace, $6 limit) | capture agent | prod | pending (Gate D) |
 | ANTHROPIC_API_KEY (test, own workspace, $15 limit; likely needs $40 with Sonnet everywhere, thinking and the capture bake-off, your call at Gate D) | evals, capture development runs | test | pending (Gate D) |
-| Uptime checker account (free tier) | /healthz pings | prod | pending (Gate D) |
+| Uptime checker account (🆕 UptimeRobot, free tier) | 🆕 `/alive`, every 5 minutes (11.5) | prod | 🆕 approved by Kirushanth 27 Dec (decisions.md); he creates it once `/alive` is live |
 | SARVAM_API_KEY or Google TTS key | tts.py | prod | pending, after the week-1 voice test |
 | Fly.io account and app | hosting | prod | pending (Gate D) |
 | Backup bucket credentials (Fly secrets `BUCKET_NAME`, `AWS_ENDPOINT_URL_S3`, `AWS_REGION`, `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, set by `fly storage create` on `ladle-kitchen`) | backup.py | prod | approved by Kirushanth 10 Dec (decisions.md); bucket created by him 10 Dec; names verified with the Machines API secrets list (names only) |
