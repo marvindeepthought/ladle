@@ -40,7 +40,7 @@ def test_every_route_declares_roles() -> None:
     assert paths <= set(ROUTE_ROLES), f"routes without a role: {sorted(paths - set(ROUTE_ROLES))}"
     assert all(ROUTE_ROLES[p] for p in paths), "a route declares an empty role set"
     public = {p for p in paths if "public" in ROUTE_ROLES[p]}
-    assert public == {"/healthz"}, f"only /healthz may be public, found {sorted(public)}"
+    assert public == {"/healthz", "/alive"}, f"only these may be public, found {sorted(public)}"
 
 
 def test_no_mounts() -> None:

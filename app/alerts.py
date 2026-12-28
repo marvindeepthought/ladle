@@ -551,25 +551,35 @@ def _push_event(conn: sqlite3.Connection, user: BotUser, delivered: bool) -> Non
     )
 
 
+# Every raise and clear still to be sent, with the time it began to wait.
+_PENDING = (
+    "SELECT id, kind, message, 'raise', raised_at FROM alerts "
+    "WHERE cleared_at IS NULL AND notified_raise_at IS NULL "
+    "UNION ALL "
+    "SELECT id, kind, message, 'clear', cleared_at FROM alerts "
+    "WHERE cleared_at IS NOT NULL AND notified_raise_at IS NOT NULL "
+    "AND notified_clear_at IS NULL "
+    "ORDER BY id"
+)
+
+
+def oldest_unsent(conn: sqlite3.Connection) -> datetime | None:
+    """When the longest-waiting unsent raise or clear began to wait (/alive, 11.5)."""
+    waiting = [at for row in conn.execute(_PENDING) if (at := _parse(row[4])) is not None]
+    return min(waiting, default=None)
+
+
 async def send_pending(db_path: Path, client: TelegramClient, users: Mapping[int, BotUser]) -> int:
     """Send each raise and each clear not yet sent; returns how many messages went out."""
     path = Path(db_path)
     conn = db.connect(path)
     try:
-        pending = conn.execute(
-            "SELECT id, kind, message, 'raise' FROM alerts "
-            "WHERE cleared_at IS NULL AND notified_raise_at IS NULL "
-            "UNION ALL "
-            "SELECT id, kind, message, 'clear' FROM alerts "
-            "WHERE cleared_at IS NOT NULL AND notified_raise_at IS NOT NULL "
-            "AND notified_clear_at IS NULL "
-            "ORDER BY id"
-        ).fetchall()
+        pending = conn.execute(_PENDING).fetchall()
     finally:
         conn.close()
 
     sent = 0
-    for alert_id, kind, message, what in pending:
+    for alert_id, kind, message, what, _ in pending:
         text = f"Alert: {message}" if what == "raise" else f"Cleared: {message}"
         targets = recipients(kind, users)
         results: list[tuple[BotUser, bool]] = []
