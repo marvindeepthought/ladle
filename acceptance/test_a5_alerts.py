@@ -29,7 +29,8 @@ Test-author choices where the contract is open (stated so a reviewer can check t
 - Baseline: every Mon to Sat date from 30 Nov 2026 to 9 Jan 2027 has a lunch and a dinner main
   (`position = 0`), and there are no heartbeats, model calls or capture runs, so no alert holds.
   Each case changes one thing, and the test asserts the exact set of open kinds and messages,
-  so a spurious alert fails it too.
+  so a spurious alert fails it too. The plan row is dated after every time used, so M3's
+  `kitchen_never` (11.2: a plan 24 hours old and no heartbeat ever, issue #137) never holds.
 - Model spend (cost, bot loop, spend limit) is written by F3's real `LLM` with a fake client
   under `clock.frozen`, so `llm_calls.created_at` has whatever format F3 writes. As in the F3
   tests, a synthetic prompt file `zz_a5_acceptance_<hex>.md` is written to `app/prompts` for
@@ -397,7 +398,9 @@ def _baseline(env: Env) -> None:
         )
         conn.execute(
             "INSERT INTO plans (version, created_at, job, inputs)"
-            " VALUES (1, '2026-11-29T15:30:00+00:00', 'week_plan', '{}')"
+            # Dated after every time used here: a plan over 24 hours old with no heartbeat is
+            # M3's `kitchen_never` alert, which is not what these cases are about.
+            " VALUES (1, '2027-02-01T15:30:00+00:00', 'week_plan', '{}')"
         )
         day = PLAN_FROM
         rows = []

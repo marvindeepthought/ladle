@@ -17,7 +17,7 @@ from datetime import date
 from pathlib import Path
 
 from app import clock, jobs, week_plan
-from app.bot.poller import BotUser
+from app.bot.poller import BotUser, update_log
 from app.bot.proposals import Fields, ProposalSpec, long_day
 from app.bot.telegram import TelegramClient
 from app.llm import LLM
@@ -103,7 +103,7 @@ class PlanNow:
         except jobs.JobBusy:
             text = BUSY
         except Exception as exc:  # noqa: BLE001 (the job failed: log the type only)
-            log.warning("plan_now failed: %s", type(exc).__name__)
+            update_log.warning("plan_now failed: %s", type(exc).__name__)
             text = FAILED
         else:
             n = len(outcome.planned)

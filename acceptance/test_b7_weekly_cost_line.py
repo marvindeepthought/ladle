@@ -44,6 +44,9 @@ Test-author choices where the contract is open (stated so a reviewer can check t
   poller in `app.main` (they need real time and the bot secrets; only `CHECK_EVERY_S` and that
   `run_loop` is a coroutine function are checked), and the B4 /admin reply.
 
+- Since M3 (issue #137) the Sunday message carries a Health section under the line: these tests
+  compare the message's first block and check only that the section follows it.
+
 Every Telegram call goes to a fake client; every model call to a fake model client. No
 network (the H7 plugin would fail the run). IDs and amounts are synthetic.
 """
@@ -132,8 +135,25 @@ class FakeTelegram:
             raise RuntimeError(f"synthetic telegram failure {LEAK_MARKER}")
         self.sends.append((chat_id, text))
 
+    async def send_links(self, chat_id: int, text: str, links: Any) -> None:
+        """M4 (7.3, 11.7): the same message with draft-issue buttons, sent when there are new
+        bugs; a failed send in a test is one. It fails and is recorded as `send_message` is."""
+        await self.send_message(chat_id, text)
+
     async def answer_callback(self, callback_id: str) -> None:
         raise AssertionError("B7: the cost line must not answer callbacks")
+
+    def lines(self) -> list[tuple[int, str]]:
+        """Each message's cost line. Since M3 (7.3, 11.6) the same message goes on with a blank
+        line and the Health section, which `test_m3_daily_checks.py` checks."""
+        out = []
+        for chat, text in self.sends:
+            line, blank, health = text.partition("\n\n")
+            assert blank and health.startswith("Health: "), (
+                f"B7: the message is the cost line, a blank line and the Health section: {text!r}"
+            )
+            out.append((chat, line))
+        return out
 
 
 class FakeAPIError(Exception):
@@ -474,11 +494,11 @@ def test_B7_cost_line_sunday_2130_one_line_to_kirushanth_equals_llm_calls_sums(e
     sent = env.send(client, SLOT_20)
 
     assert sent == 1, "B7: one line is sent, to Kirushanth only"
-    assert client.sends == [(K_CHAT, MAIN_LINE)], (
+    assert client.lines() == [(K_CHAT, MAIN_LINE)], (
         "B7: Sunday 21:30 sends exactly one line, to the admin (K) and nobody else, with the"
         f" week's and month's llm_calls sums; got {client.sends!r}"
     )
-    (line,) = [text for _, text in client.sends]
+    (line,) = [text for _, text in client.lines()]
     assert "\n" not in line, "B7: the cost line is one line"
     week, bot, planner, intake, other, month, cap_shown = _amounts(line)
     assert week == round(want.week, 2)
@@ -604,7 +624,7 @@ def test_B7_cost_line_consecutive_weeks_and_new_month(env: Env) -> None:
     assert env.send(client, SLOT_20) == 1
     assert env.send(client, SLOT_27) == 1
     assert env.send(client, SLOT_JAN3) == 1
-    lines = [text for _, text in client.sends]
+    lines = [text for _, text in client.lines()]
     assert [chat for chat, _ in client.sends] == [K_CHAT] * 3
     assert lines == [line_for(expected(env, s), cap) for s in (SLOT_20, SLOT_27, SLOT_JAN3)]
 
@@ -626,7 +646,7 @@ def test_B7_cost_line_monday_catch_up_says_what_the_slot_said(env: Env) -> None:
     assert env.send(client, ist(2026, 12, 21, 6, 59)) == 0, "B7: nothing in quiet hours"
     assert client.sends == [] and env.cost_runs() == []
     assert env.send(client, ist(2026, 12, 21, 8, 0)) == 1
-    assert client.sends == [(K_CHAT, MAIN_LINE)], "B7: figures are taken at the slot"
+    assert client.lines() == [(K_CHAT, MAIN_LINE)], "B7: figures are taken at the slot"
     assert env.send(client, ist(2026, 12, 21, 9, 0)) == 0, "B7: once per slot"
     assert len(client.sends) == 1
 
@@ -685,7 +705,7 @@ def test_B7_cost_line_every_send_failed_writes_nothing_and_retries(
 
     client.fail_chats.clear()
     assert env.send(client, ist(2026, 12, 20, 21, 35)) == 1, "B7: retried while still due"
-    assert client.sends == [(K_CHAT, MAIN_LINE)]
+    assert client.lines() == [(K_CHAT, MAIN_LINE)]
     assert len(env.cost_runs()) == 1
 
 

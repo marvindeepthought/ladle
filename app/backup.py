@@ -55,6 +55,11 @@ KEY_RE = re.compile(r"^ladle-(\d{4})-(\d{2})-(\d{2})\.tar\.gz$")
 _SAFE_NAME = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_.-]*$")
 
 
+# Size of the newest archive this process stored, for the daily checks (11.6): asking the bucket
+# would load its client a second time. None until a backup has run since the start.
+last_bytes: int | None = None
+
+
 class BackupConfigError(RuntimeError):
     """No usable store is configured; the message names settings, never their values."""
 
@@ -242,6 +247,7 @@ def _add_file(tar: tarfile.TarFile, path: Path, arcname: str) -> None:
 
 def backup(db_path: Path, store: Store) -> str:
     """Back up the database and media to `store` once per IST date; return today's key."""
+    global last_bytes
     today = clock.now_ist().date()
     key = key_for(today)
     existing = store.keys()
@@ -259,6 +265,7 @@ def backup(db_path: Path, store: Store) -> str:
                 for path, arcname in _media_files(Path(db_path).parent / MEDIA_DIR):
                     _add_file(tar, path, arcname)
             store.put(key, archive)
+            last_bytes = archive.stat().st_size
     _prune(store, today, existing)
     return key
 

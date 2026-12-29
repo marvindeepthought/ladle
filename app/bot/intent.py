@@ -29,7 +29,7 @@ from pathlib import Path
 from typing import Any
 
 from app import __version__, alerts, clock, db, events
-from app.bot import actions
+from app.bot import actions, report
 from app.bot.actions import ACTIONS, FIELD_TYPES, Choice, Rejected
 from app.bot.poller import Incoming
 from app.bot.replies import Reads, parse_command
@@ -257,6 +257,7 @@ class Intent:
         *,
         handlers: Mapping[str, Handler] | None = None,
         commands: Reads | None = None,
+        reports: report.Reports | None = None,
     ) -> None:
         self.db_path = db_path
         self.llm = llm
@@ -267,6 +268,7 @@ class Intent:
             raise ValueError(f"handlers for unknown actions: {sorted(unknown)}")
         self._pending: dict[str, _Pending] = {}
         self.commands = commands
+        self.reports = reports
         # Model down, said once (B4, 8.5): when each role was last told; in memory only.
         self._down_told: dict[str, datetime] = {}
 
@@ -280,6 +282,16 @@ class Intent:
             pending = None
             del self._pending[role]
         outcome = _Outcome(action=ACTION_UNCLEAR)
+        if self.reports is not None and report.is_tap(incoming):
+            # The button under the chat (M5, 11.8): like a command, no run, no call, no guard.
+            self._pending.pop(role, None)
+            outcome.action = report.ACTION
+            try:
+                await self.reports.on_tap(incoming)
+                outcome.fields_ok = True
+            finally:
+                self._record(incoming, outcome)
+            return
         command = parse_command(incoming.text) if self.commands is not None else None
         if command is not None and self.commands is not None:
             # Slash commands never reach the model (B4, 8.5): no run, no call, no guard.

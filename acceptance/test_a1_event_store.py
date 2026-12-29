@@ -3,12 +3,12 @@
 Criterion A1 (specs/prd.md 12): an event with an unknown type or missing context field is
 rejected with 400; a repeated event_id is stored once.
 
-Specs read: prd 8.1 (the 20 event types, who writes each, payload fields), prd 8.2 (context
+Specs read: prd 8.1 (the 21 event types, who writes each, payload fields), prd 8.2 (context
 on every event), tech-design 4 (`events` table), 5 (event store) and 8 (`POST /events`).
 
 Interface contract (from the coordinator, names only):
 
-    app/events.py  EVENT_TYPES: frozenset of the 20 type names in prd 8.1.
+    app/events.py  EVENT_TYPES: frozenset of the 21 type names in prd 8.1.
                    EventError(ValueError).
                    validate(raw: dict) -> object: raises EventError for an unknown type, a
                    missing context field (event_id as a UUID string, type, device_role,
@@ -44,7 +44,7 @@ import pytest
 DB_ENV = "LADLE_DB_PATH"
 
 # prd 8.1, one name per row ("note_added / note_cancelled" and
-# "intake_confirmed / intake_discarded" are two types each): 20 types.
+# "intake_confirmed / intake_discarded" are two types each): 21 types since M5 (issue #139).
 PRD_EVENT_TYPES = frozenset(
     {
         "heartbeat",
@@ -64,6 +64,7 @@ PRD_EVENT_TYPES = frozenset(
         "line_corrected",
         "capture_run",
         "client_error",
+        "problem_report",
         "bot_message",
         "bot_proposal",
         "bot_push",
@@ -205,7 +206,7 @@ def _assert_rejected(response: Any, db_path: Path, why: str) -> None:
 # --- the event types --------------------------------------------------------------------
 
 
-def test_A1_event_types_are_the_20_in_prd() -> None:
+def test_A1_event_types_are_the_21_in_prd() -> None:
     events = _events_module()
     assert frozenset(events.EVENT_TYPES) == PRD_EVENT_TYPES, (
         "A1: EVENT_TYPES differs from prd 8.1: "

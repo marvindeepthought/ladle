@@ -1,5 +1,7 @@
 """The weekly cost line to Kirushanth (issue B7, prd 4.2, tech-design 7.3).
 
+The same message carries the Health section under the line (M3, tech-design 11.6).
+
 Sunday 21:30 IST, one plain line to each admin user: the week's model spend by purpose group
 and the month against the cap, as `llm_calls` has it. Figures are taken at the slot (the
 Sunday 21:30), so a line sent late by the Monday catch-up says the same thing.
@@ -25,7 +27,7 @@ from pathlib import Path
 from types import MappingProxyType
 from typing import TYPE_CHECKING
 
-from app import __version__, clock, db, events, llm
+from app import __version__, clock, db, errors, events, llm
 
 if TYPE_CHECKING:
     from app.bot.poller import BotUser
@@ -43,6 +45,8 @@ CATCH_UP = (time(7, 0), time(22, 0))
 
 RUN_KIND = "cost_weekly"
 CHECK_EVERY_S = 300
+LINKS_FAILED = "The Draft issue links failed. Ask Claude to file the new bugs."
+HEALTH_FAILED = "Health: not checked, the checks failed. Send /admin."
 
 # Purpose groups, in line order (cost-estimate.md, Tracking cost item 2). A purpose in no
 # group counts under OTHER, so the groups always add up to the week total.
@@ -171,8 +175,47 @@ def _push_event(
     )
 
 
+def _crash_loop(db_path: Path, slot: datetime) -> bool:
+    """Whether building the section may be what keeps killing the app (11.6)."""
+    try:
+        from app import health
+
+        return health.crash_loop(db_path, slot)
+    except Exception as exc:  # noqa: BLE001 (log by type only)
+        log.warning("crash count failed: %s", type(exc).__name__)
+        return False
+
+
+def _health_section(db_path: Path, slot: datetime, now: datetime) -> str:
+    """The Health section, or one line saying it failed: it must never cost him the cost line."""
+    try:
+        from app import health  # imported here: health reads this module's slots
+
+        return health.weekly_section(db_path, slot, now)
+    except Exception as exc:  # noqa: BLE001 (log by type only)
+        log.warning("health section failed: %s", type(exc).__name__)
+        return HEALTH_FAILED
+
+
+def _draft_links(db_path: Path, now: datetime) -> tuple[list[tuple[str, str]], str]:
+    """The (label, url) of each Draft issue button (11.7), and a line on bugs that got none."""
+    try:
+        from app import health
+
+        links, more = health.draft_links(db_path, now)
+        line = ""
+        if more == 1:
+            line = "1 more new bug has no link. Ask Claude to file it."
+        elif more:
+            line = f"{more} more new bugs have no link. Ask Claude to file them."
+        return [(link.label, link.url) for link in links], line
+    except Exception as exc:  # noqa: BLE001 (log by type only; the message goes out without them)
+        log.warning("draft links failed: %s", type(exc).__name__)
+        return [], LINKS_FAILED
+
+
 async def send_due(db_path: Path, client: TelegramClient, users: Mapping[int, BotUser]) -> int:
-    """Send this week's line to each admin if it is due and not yet sent; returns sends."""
+    """Send this week's message to each admin if it is due and not yet sent; returns sends."""
     now = clock.now()
     slot = due(now)
     if slot is None:
@@ -185,14 +228,29 @@ async def send_due(db_path: Path, client: TelegramClient, users: Mapping[int, Bo
     try:
         if _already_sent(conn, slot):
             return 0
-        text = render(figures(conn, slot))
+        line = render(figures(conn, slot))
     finally:
         conn.close()
+    # Errors wait in memory for up to 30 seconds; one from before `now` must be in this message,
+    # because the next one only links bugs first seen after it.
+    await asyncio.to_thread(errors.flush, path)
+    section, without = HEALTH_FAILED, ""
+    links: list[tuple[str, str]] = []
+    skip = await asyncio.to_thread(_crash_loop, path, slot)
+    if not skip:
+        section = await asyncio.to_thread(_health_section, path, slot, now)
+        links, without = await asyncio.to_thread(_draft_links, path, now)
+    text = f"{line}\n\n{section}"
+    if without:
+        text += f"\n{without}"
 
     results: list[tuple[BotUser, bool]] = []
     for user in targets:
         try:
-            await client.send_message(user.chat_id, text)
+            if links:
+                await client.send_links(user.chat_id, text, links)
+            else:
+                await client.send_message(user.chat_id, text)
         except Exception as exc:  # noqa: BLE001 (any client failure: log type only)
             log.warning("cost line send failed: %s", type(exc).__name__)
             results.append((user, False))
@@ -209,8 +267,8 @@ async def send_due(db_path: Path, client: TelegramClient, users: Mapping[int, Bo
         try:
             cur = conn.execute(
                 "INSERT INTO runs (kind, started_at, ended_at, cap_usd, spent_usd, outcome) "
-                "VALUES (?, ?, ?, 0, 0, 'sent')",
-                (RUN_KIND, stamp, stamp),
+                "VALUES (?, ?, ?, 0, 0, ?)",
+                (RUN_KIND, stamp, stamp, "sent_no_health" if skip else "sent"),
             )
             if cur.lastrowid is None:
                 raise RuntimeError("runs insert returned no id")

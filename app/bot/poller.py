@@ -27,6 +27,10 @@ from app import __version__, clock, db, events
 from app.bot.telegram import TelegramClient, Update
 
 log = logging.getLogger(__name__)
+# The stored-error area of a message, tap, bill photo or Plan now that ended in an error: what the
+# alert `bot_failing` counts (tech-design 11.2). A failed poll is not in it; a reply that
+# fails while its message is handled is.
+update_log = logging.getLogger("app.bot.update")
 
 MAX_TEXT_CHARS = 1000
 CUT_NOTE = "That message was long, so I read only the first 1,000 characters."
@@ -301,7 +305,7 @@ class Poller:
             try:
                 await self._handle(update)
             except Exception as exc:  # one bad update must not jam the queue (8.1 step 8)
-                log.warning("bot update failed: %s", type(exc).__name__)
+                update_log.warning("bot update failed: %s", type(exc).__name__)
             self._save_offset(update.update_id)
         return len(updates)
 

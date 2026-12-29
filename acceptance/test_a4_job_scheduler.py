@@ -410,7 +410,7 @@ class FakeTelegramClient:
     """Answers every client call with nothing; it never reaches Telegram."""
 
     def __init__(self, *args: Any, **kwargs: Any) -> None:
-        pass
+        self.under_chat: dict[int, str] = {}  # M5 (tech-design 11.8)
 
     def __getattr__(self, name: str) -> Any:
         async def noop(*args: Any, **kwargs: Any) -> Any:

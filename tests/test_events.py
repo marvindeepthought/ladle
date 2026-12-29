@@ -89,6 +89,12 @@ SAMPLES: dict[str, dict[str, Any]] = {
         "cost_usd": 0.31,
     },
     "client_error": {"message": "TypeError in render", "load_ms": None},
+    "problem_report": {
+        "release": "deployment-01ABC",
+        "last_actions": ["show_plan", "swap_meal"],
+        "kitchen_seen_at": None,
+        "open_alerts": ["job_failed:week_plan"],
+    },
     "bot_message": {
         "message_id": 77,
         "user_role": "k",
@@ -147,7 +153,7 @@ def client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[TestClie
 
 def test_every_type_has_a_sample_and_it_validates() -> None:
     assert set(SAMPLES) == events.EVENT_TYPES
-    assert len(events.EVENT_TYPES) == 20
+    assert len(events.EVENT_TYPES) == 21
     for event_type in SAMPLES:
         assert events.validate(_event(event_type)).type == event_type
 

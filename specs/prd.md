@@ -60,7 +60,8 @@ WhatsApp; voice notes to the bot (Tamil or English); a general house-manager bot
   - a one-line mirror to the other person when one confirms a change;
   - the weekly cost line to Kirushanth (below);
   - edits to its own proposal messages when they expire or go stale (no new message).
-- **Weekly cost line:** Sunday 9:30 PM, to Kirushanth only, one line of the week's model spend by purpose and the month against the cap [choice].
+- **Weekly cost line:** Sunday 9:30 PM, to Kirushanth only, one line of the week's model spend by purpose and the month against the cap [choice]. 🆕 A short Health section follows in the same message (M3, section 9), with a Draft issue button for each new bug (M4).
+- 🆕 **Report a problem** (M5): a button that stays under the chat, for Kirushanth only. One tap, no model call: it logs the time, the release, the last bot actions, the last kitchen contact and the open alerts, then offers a prefilled GitHub issue that he completes and submits. It is the only thing that catches a valid plan that is wrong for the household.
 - **What it answers when asked:** today's or tomorrow's meals, the week, the shopping list (5.8), this or last month's spend, open notes, and for Kirushanth only the admin summary (cost against cap, last job runs, kitchen heartbeat, capture runs).
 - **What it changes, only after a Confirm tap:** swap a meal, skip or unskip a day, 🆕 skip or unskip one meal, correct a meal's status, add or cancel a note, correct a bill line, save or discard a bill that failed its check, plan now, answer told-the-cook for one of the last 7 cook days. Rules in 5.7. The one exception is a bill photo that passes its check: it applies at once (4.3), because the Sunday plan needs it.
 - **States:**
@@ -220,7 +221,7 @@ On ask ("what do we need to buy?"): the usual weekly haul minus what's in the pa
 
 ### 8.1 Events (raw, append-only)
 
-Cut to 14 for a 26-hour build; now 20 with the bot and the bill events. Household actions are written by the server in the same transaction as the change (so history can't be lost to a client queue). Only the kitchen sends events from the browser, best effort.
+Cut to 14 for a 26-hour build; now 20 with the bot and the bill events, 🆕 21 with `problem_report` (M5). Household actions are written by the server in the same transaction as the change (so history can't be lost to a client queue). Only the kitchen sends events from the browser, best effort.
 
 | Event | Written by | Fields | Group |
 | --- | --- | --- | --- |
@@ -238,7 +239,8 @@ Cut to 14 for a 26-hour build; now 20 with the bot and the bill events. Househol
 | intake_confirmed / intake_discarded | server | purchase_id, how (looks_right, save_anyway, discard, auto_24h) | Intent |
 | line_corrected | server | purchase_id, line_id, field, old, new | AI in the loop |
 | capture_run | server | account_label, outcome, steps, orders_seen, orders_saved, cost_usd | AI in the loop |
-| client_error | kitchen | message (no personal data), load_ms | Quality |
+| client_error | kitchen | message (no personal data), load_ms, 🆕 line (optional: the line in the page, M5) | Quality |
+| 🆕 problem_report | server | release, last_actions (codes of the last 5 bot actions), kitchen_seen_at, open_alerts (kinds); never message text (M5) | Quality |
 | bot_message | server | message_id, user_role (k or w), action, fields_ok, model_ok, clarify_turn, cost_usd, 🆕 guide_topic (optional, issue B16: the area code the guide reply's examples were picked for, `none` when no area matched, or `all` for help; set only when the guide reply or help was sent; a code, never text) | Intent, AI in the loop |
 | bot_proposal | server | proposal_id, action, row_version, outcome (confirmed, cancelled, expired, stale, late_declined); a dish refused by the rules is logged on bot_message as rules_refused, since no proposal is made | Intent, AI in the loop |
 | bot_push | server | kind (fallback, alert, told_cook_question, mirror, cost_weekly), job_run_id, delivered, 🆕 user_role (k or w, optional; one event per recipient, so 8.3 can count per person) | Exposure |
@@ -303,6 +305,14 @@ Alerts go to Kirushanth as a bot message, once when raised and once when cleared
 | Login needed | capture run outcome = login_needed |
 | Capture gap | orders_seen > orders_saved |
 | Capture didn't run | no capture_run by Monday 9 AM (once gated in) |
+| 🆕 Kitchen never connected | a plan has existed for 24 hours and no kitchen screen ever connected |
+| 🆕 Kitchen page failing | 3 server errors on kitchen pages in 15 minutes |
+| 🆕 Bot failing | 3 bot messages or taps end in an error within an hour |
+| 🆕 No backup | the newest good backup is over 48 hours old |
+
+🆕 Daily checks (M3, tech-design 11.6; decisions.md 27 Dec): once a day, silently, Ladle checks its jobs, messages, kitchen, bot use, bills, model, spend, backups, memory, disk, media, settings, errors and dates. The result is a Health section under Sunday's cost line: whether Ladle worked each day, and what needs action, each with the first thing to do. Alerts that go only to Kirushanth no longer count toward the weekly limit of unprompted messages.
+
+🆕 Bugs (M4, tech-design 11.7; decisions.md 27 Dec): errors of the app and of the kitchen screen are one list. The Sunday message says which are new, which grew after a deploy and which came back after their issue was closed, and gives a button per new bug that opens a prefilled GitHub issue; Kirushanth submits it himself. Once a day Ladle also reads the public repo: failed runs on main, runs that passed only on a second try, open bugs and their age, and the last hardening run.
 
 ## 10. Non-functional requirements
 
